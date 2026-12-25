@@ -67,7 +67,7 @@ export function icon(name) {
 }
 
 export function openSpaceButton(space, action) {
-  const label = space.kataProject && !space.archived ? t("Tasks and files", "Zadania i pliki") : t("Files", "Pliki");
+  const label = t("Open", "Otwórz");
   const open = button(label, action, "accent", "open");
   open.ariaLabel = label + " · " + space.name;
   return open;

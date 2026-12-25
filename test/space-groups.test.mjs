@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
-import { groupOpenThreads, isWorkingMoveError, moveReviewLines, spaceFoldSummary, tetOfflineMoveNote, waitingCount, workingMoveNote } from "../client/view/integration.js";
+import { groupOpenThreads, isWorkingMoveError, moveReviewLines, spaceChoices, spaceFoldSummary, tetOfflineMoveNote, waitingCount, workingMoveNote } from "../client/view/integration.js";
 import { threadNavigation } from "../build/seszat/web/host.mjs";
 
 // Catches wrong heading thresholds, project rows shown as Spaces, lost catalog order, leaked hidden Spaces, or broken pinned/waiting/unknown placement.
@@ -26,7 +26,7 @@ test("groups open threads by Space with variant 2a rules and ignores projects an
   assert.equal(pending.showSingleSpace, false);
   assert.deepEqual(pending.singles.map(r => r.threadId), ["b", "a"]);
 
-  // One Space in use (Personal or filtered to one non-Personal Space): no headings.
+  // Only Personal in use: no headings.
   const oneSpace = groupOpenThreads([
     { threadId: "a", spaceId: "personal" },
     { threadId: "b", spaceId: "personal", waiting: true },
@@ -39,9 +39,11 @@ test("groups open threads by Space with variant 2a rules and ignores projects an
     { threadId: "n1", spaceId: "nostreka" },
     { threadId: "n2", spaceId: "nostreka", waiting: true },
   ], spaces);
-  assert.deepEqual(filteredOne.groups, []);
-  assert.equal(filteredOne.showSingleSpace, true);
-  assert.deepEqual(filteredOne.singles.map(r => r.threadId), ["n2", "n1"]);
+  // Only another Space in use: one heading that opens it, even above a single thread.
+  assert.deepEqual(filteredOne.groups.map(g => [g.space.id, g.rows.map(r => r.threadId)]), [["nostreka", ["n2", "n1"]]]);
+  assert.deepEqual(filteredOne.singles, []);
+  const alone = groupOpenThreads([{ threadId: "n1", spaceId: "kata-app" }], spaces);
+  assert.deepEqual(alone.groups.map(g => g.space.id), ["nostreka"]);
 
   // Multiple Spaces: >= 2 threads get headings in catalog order, project maps to its Space,
   // unknown/missing maps to Personal, hidden Space stays unlabelled with no heading, pinned stays on top, waiting comes first.
@@ -70,6 +72,16 @@ test("groups open threads by Space with variant 2a rules and ignores projects an
     ["c2", null],
   ]);
   assert.equal(multi.showSingleSpace, true);
+});
+
+// Catches a count on the wrong Space, an expired request that still counts, and projects or archived Spaces among the choices.
+test("lists the Spaces to open with what waits in each", () => {
+  const spaces = [{ id: "studio", name: "Studio" }, { id: "app", name: "App", parentId: "studio" }, { id: "old", name: "Old", archived: true },
+    { id: "personal", name: "Personal" }];
+  const later = new Date(Date.now() + 60_000).toISOString(), earlier = new Date(Date.now() - 60_000).toISOString();
+  assert.deepEqual(spaceChoices(spaces, [{ spaceId: "studio" }, { spaceId: "app" }, { tet: true },
+    { spaceId: "personal", action: { status: "pending", expiresAt: earlier } }, { spaceId: "studio", action: { status: "pending", expiresAt: later } }]),
+  [{ id: "studio", name: "Studio", waiting: 3 }, { id: "personal", name: "Personal", waiting: 0 }]);
 });
 
 // Catches threadNavigation dropping pinned or settled flags needed to keep pinned threads on top and settled threads out of open Space groups.

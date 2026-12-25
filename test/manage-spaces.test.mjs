@@ -72,7 +72,7 @@ test("Manage Spaces keeps projects inside their Space and unfolds one an agent t
     row.tag === "details" ? names(row.children.slice(1).map(line => line.children[0])) : names([row.children[0]])[0]));
   view.update({ ...state, spaces, activeProjects: ["app"] });
   // An older project that no Space holds yet is still listed like one.
-  assert.deepEqual(names(main.querySelectorAll("h3")), ["Personal", "Work", "old"]);
+  assert.deepEqual(names(names(main.querySelectorAll("h3"))), ["Personal", "Work", "old"]);
   assert.deepEqual(shown(), [["app", ["site"]]]);
   view.update({ ...state, spaces, activeProjects: ["app", "site"] });
   assert.deepEqual(shown(), [["app", "site"]]);

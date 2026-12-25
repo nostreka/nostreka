@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { applyViewDelta, bind, forgetGuidance, publish } from "./bridge.js";
 import { fileDraft, fileDraftKey, forgetSessionDrafts } from "./profile.js";
-import { freshNotices, groupOpenThreads, isWorkingMoveError, jobKey, jobRequest, moveReviewLines, noticeDefault, noticeKinds, noticeText, pageNeed, pageRequestOf, sees, spaceActivity, spaceFoldSummary, tetOfflineMoveNote, waitingAction, waitingCount, workingMoveNote } from "./integration.js";
+import { freshNotices, groupOpenThreads, isWorkingMoveError, jobKey, jobRequest, moveReviewLines, noticeDefault, noticeKinds, noticeText, pageNeed, pageRequestOf, sees, spaceActivity, spaceChoices, spaceFoldSummary, tetOfflineMoveNote, waitingAction, waitingCount, workingMoveNote } from "./integration.js";
 import { jobPages, normalize, remoteAddress, searchTerms, waitingRows, waitingTabs } from "./exchange.js";
 import { button, confirm, dialog, el, field, flash, icon, locale, noBrowserAccess, noConfirmation, notice, notSent, openSpaceButton, report, reset, t, tool } from "./ui.js";
 
@@ -1134,38 +1134,55 @@ async function openRemotely(url, thread) {
   if (problem) report(problem);
 }
 
-function linkMenu(link, url, { clientX, clientY }) {
+// A menu under `anchor`, or at the pointer. An item is [label, symbol, action, note].
+function openMenu(anchor, items, { clientX, clientY } = {}) {
   document.querySelector(".link-menu")?.remove();
-  const { mode, threadId, parentThreadId, environmentId } = current;
-  const thread = mode === "thread" && threadId && !current.readOnly && !current.archived && { environmentId, threadId: parentThreadId || threadId };
-  const item = (label, symbol, action) => {
+  const menu = el("div", "link-menu", ...items.filter(Boolean).map(([label, symbol, action, note]) => {
     const node = button(label, () => { menu.hidePopover(); return action(); }, "", symbol);
     node.role = "menuitem";
+    if (note) node.append(el("small", "", note));
     return node;
-  };
-  const menu = el("div", "link-menu", item(t("Open in a new tab", "Otwórz w nowej karcie"), "open", () => window.open(url, "_blank", "noopener,noreferrer")),
-    item(t("Open in a remote tab", "Otwórz w zdalnej karcie"), "globe", () => openRemotely(url)),
-    thread && item(t("Open remotely with this thread", "Otwórz zdalnie z tym wątkiem"), "threads", () => openRemotely(url, thread)),
-    item(t("Copy address", "Kopiuj adres"), "file", async () => {
-      await navigator.clipboard.writeText(url);
-      flash(t("Copied", "Skopiowano"));
-    }));
+  }));
   menu.role = "menu";
   menu.popover = "auto";
   menu.addEventListener("toggle", event => { if (event.newState === "closed") menu.remove(); });
   menu.onkeydown = event => {
     if (!["ArrowDown", "ArrowUp"].includes(event.key)) return;
     event.preventDefault();
-    const items = [...menu.children];
-    items.at((items.indexOf(document.activeElement) + (event.key === "ArrowDown" ? 1 : -1)) % items.length).focus();
+    const nodes = [...menu.children];
+    nodes.at((nodes.indexOf(document.activeElement) + (event.key === "ArrowDown" ? 1 : -1)) % nodes.length).focus();
   };
   document.body.append(menu);
   menu.showPopover();
   // The keyboard opens it without a pointer.
-  const { left, bottom } = link.getBoundingClientRect(), pointer = clientX || clientY;
+  const { left, bottom } = anchor.getBoundingClientRect(), pointer = clientX || clientY;
   menu.style.left = Math.max(8, Math.min(pointer ? clientX : left, innerWidth - menu.offsetWidth - 8)) + "px";
   menu.style.top = Math.max(8, Math.min(pointer ? clientY : bottom, innerHeight - menu.offsetHeight - 8)) + "px";
   menu.firstChild.focus();
+  return menu;
+}
+
+function spacesMenu(anchor) {
+  const menu = openMenu(anchor, [
+    ...spaceChoices(nav.spaces, nav.waiting).map(({ id, name, waiting: count }) =>
+      [name, "", () => open({ mode: "space", spaceId: id }), count && t(count + " waiting", "czeka " + count)]),
+    [t("Manage Spaces", "Zarządzaj Spaces"), "", () => open({ mode: "spaces", section: "spaces" })],
+  ]);
+  menu.classList.add("spaces-menu");
+}
+
+function linkMenu(link, url, event) {
+  const { mode, threadId, parentThreadId, environmentId } = current;
+  const thread = mode === "thread" && threadId && !current.readOnly && !current.archived && { environmentId, threadId: parentThreadId || threadId };
+  openMenu(link, [
+    [t("Open in a new tab", "Otwórz w nowej karcie"), "open", () => window.open(url, "_blank", "noopener,noreferrer")],
+    [t("Open in a remote tab", "Otwórz w zdalnej karcie"), "globe", () => openRemotely(url)],
+    thread && [t("Open remotely with this thread", "Otwórz zdalnie z tym wątkiem"), "threads", () => openRemotely(url, thread)],
+    [t("Copy address", "Kopiuj adres"), "file", async () => {
+      await navigator.clipboard.writeText(url);
+      flash(t("Copied", "Skopiowano"));
+    }],
+  ], event);
 }
 
 function rowRoute({ environmentId, threadId, originRef, spaceId }) {
@@ -1870,8 +1887,9 @@ function refreshSelection() {
     actions.append(tabs);
   }
   if (nav.home) {
-    const library = button("Spaces", () => open({ mode: "spaces", section: "spaces" }), "", "spaces");
+    const library = button("Spaces", () => spacesMenu(library), "", "spaces");
     library.title = "Spaces";
+    library.ariaHasPopup = "menu";
     if (mode === "spaces" || mode === "space") library.ariaCurrent = "page";
     actions.append(library);
   }

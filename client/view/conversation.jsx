@@ -108,9 +108,9 @@ function Header({ state, details, select, canDetail, preview, toggle, focus, pan
           </select>
         </label> : null}
         {(!chooseHost || lost) && <span className="truncate" title={subtitle} role={lost ? "status" : undefined}>{subtitle}</span>}
-        {!lost && space && <button title={space.name + (state.threadId ? t(" · Move to…", " · Przenieś do…") : t(" · Choose Space", " · Wybierz Space"))}
-          disabled={offline || !!state.parentThreadId || state.readOnly || (!!state.threadId && busy)}
-          onClick={e => run(e.currentTarget, () => chooseSpace(state))}>
+        {!lost && space && <button title={state.threadId ? t("Open ", "Otwórz ") + space.name : space.name + t(" · Choose Space", " · Wybierz Space")}
+          disabled={offline || (!state.threadId && state.readOnly)}
+          onClick={e => run(e.currentTarget, () => state.threadId ? request("openSpace", { spaceId: space.id }) : chooseSpace(state))}>
           <Layers /><span className="truncate">{space.name}</span>
         </button>}
         {!lost && !tet && details && !recordKind && (!web || state.threadId || state.projectId) && (!state.readOnly || state.projectId) &&

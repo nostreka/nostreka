@@ -193,7 +193,7 @@ function settings(state, disclosures) {
     disclosures.set(space.id, details);
     (space.archived ? archived : list).append(el("section", "item space-row",
       el("div", "row wrap", el("div", "grow",
-        el("h3", "", space.name),
+        el("h3", "", button(space.name, () => request("openSpace", { spaceId: space.id }), "accent")),
         space.description ? el("p", "truncate", space.description) : null, location), actions),
       details, projectList(state, space, true, disclosures)));
   }

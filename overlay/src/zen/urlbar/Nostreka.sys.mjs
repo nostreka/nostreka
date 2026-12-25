@@ -5247,6 +5247,12 @@ function localMatches(query, win) {
       }
     }
   }
+  if (!filter && text) {
+    for (const { id, name, parentId, archived } of catalog?.spaces ?? []) {
+      if (parentId || archived || !name.toLowerCase().includes(text)) continue;
+      matches.push({ label: name, icon, space: true, command: window => openSpace(window, id), extraPayload: { prettyName: "Space" } });
+    }
+  }
   for (const owner of owners)
     for (const thread of owner.threads.values()) {
       const key = JSON.stringify([owner.environmentId, thread.id]);
@@ -5339,6 +5345,7 @@ function localMatches(query, win) {
   return matches.sort(
     (a, b) =>
       Number(!!b.exact) - Number(!!a.exact) ||
+      Number(!!b.space) - Number(!!a.space) ||
       Number(!!b.current) - Number(!!a.current) ||
       Number(!!a.archived) - Number(!!b.archived) ||
       (a.thread && b.thread ? b.recent - a.recent : 0)

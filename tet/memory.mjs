@@ -49,12 +49,12 @@ function saved(item, project, terms) {
     const at = terms.map(term => body.indexOf(term)).find(i => i >= 0) ?? 0;
     const start = Math.max(0, at - 240, item.text.lastIndexOf('\n', at) + 1);
     const line = item.text.slice(0, at).split('\n').length;
-    return { ref, title: `${item.name}:${line}`, sourceLabel: project, files: [], before: [], after: [],
+    return { ref, spaceId: item.spaceId, title: `${item.name}:${line}`, sourceLabel: project, files: [], before: [], after: [],
       text: item.text.slice(start, start + 1100), author: '', createdAt: item.createdAt };
   }
   const files = item.kind === 'note' ? [] : [{ ref, id: item.revisionId, name: item.name,
     mime: item.mime, sha256: item.sha256, searchable: item.searchable }];
-  return { ref, title: item.name, sourceLabel: 'Spaces', files, before: [], after: [],
+  return { ref, spaceId: item.spaceId, title: item.name, sourceLabel: 'Spaces', files, before: [], after: [],
     text: item.text ?? item.statement?.text ?? '', author: item.statement?.author ?? '',
     role: item.statement?.role, createdAt: item.statement?.createdAt ?? item.createdAt };
 }
@@ -118,7 +118,7 @@ Use the exact file revision and statement when known. A filename is not evidence
 State material gaps. If ambiguous, say what is uncertain and ask one concrete question if useful.
 If no claim is supported return empty answer and citations.`;
 
-function evidenceFor(hits, terms) {
+function evidenceFor(hits, terms, archived) {
   // Neighbours can supply the actual decision, so give each its own citation target.
   const byKey = new Map(hits.map(hit => [key(hit.ref), hit]));
   for (const hit of hits) {
@@ -136,7 +136,7 @@ function evidenceFor(hits, terms) {
     const start = Math.max(0, at - Math.min(300, Math.floor(width / 3)));
     const text = (start ? '…' : '') + hit.text.slice(start, start + width) +
       (start + width < hit.text.length ? '…' : '');
-    return { id: id(hit), source: hit.sourceLabel, title: hit.title.slice(0, 180),
+    return { id: id(hit), source: hit.sourceLabel, ...(archived(hit) && { archivedSpace: true }), title: hit.title.slice(0, 180),
       author: hit.author, role: hit.role, createdAt: hit.createdAt, text,
       files: hit.files.map(({ id, name, missing }) => ({ id, name, missing })),
       before: hit.before.map(id), after: hit.after.map(id) };
@@ -190,6 +190,9 @@ export function createMemory({ db, contact, lib, hosts, home, embeddings }) {
     const tet = contact?.();
     return tet ? { ...options, contact: tet, canReadPost: readablePost(sql, spaceId, tet.threadId) } : options;
   };
+  // People and agents see which results come from a Space filed away.
+  const inArchive = ({ ref, spaceId = lib.spaceOf(ref) }) => !!spaceId && lib.space(spaceId).archived;
+  const marked = ({ spaceId, ...hit }) => inArchive({ ...hit, spaceId }) ? { ...hit, archivedSpace: true } : hit;
   const unavailable = 'Tet cannot answer from memory right now. Use Search history, or check Tet’s model in Settings.';
   function requireGeneration() {
     if (home.config?.environment?.capabilities?.ephemeralGeneration !== true) {
@@ -512,7 +515,7 @@ export function createMemory({ db, contact, lib, hosts, home, embeddings }) {
     const { hits, gaps, partial, missed } = await interruptible(retrieve(spaceId, [terms.join(' ')], { ...options, terms, phrase: query,
       ...meaning && { question: query, canReadPost: () => true } }, 'manual'), options.signal);
     options.signal?.throwIfAborted();
-    return { hits, gaps, partial, ...(missed.length && { missed }) };
+    return { hits: hits.map(marked), gaps, partial, ...(missed.length && { missed }) };
   }
 
   // The threads closest in meaning, best first, for a list that already shows word matches.
@@ -531,7 +534,7 @@ export function createMemory({ db, contact, lib, hosts, home, embeddings }) {
     const queries = [...new Set(input.map(word => stem(checkQuery(word))))];
     const { hits: matches, terms, gaps } = await interruptible(retrieve(spaceId, queries, within(spaceId, options), 'history'), options.signal);
     options.signal?.throwIfAborted();
-    const { originals, evidence } = evidenceFor(matches, terms);
+    const { originals, evidence } = evidenceFor(matches, terms, inArchive);
     const passages = evidence.map((row, i) => ({ ...row, ref: originals[i].ref,
       files: row.files.slice(0, 5), match: i < matches.length }));
     return { passages, gaps };
@@ -576,7 +579,7 @@ export function createMemory({ db, contact, lib, hosts, home, embeddings }) {
     authorized();
     const used = hits.slice(0, 18);
     if (!used.length) return { answer: '', citations: [], gaps: [...gaps, 'No supporting passages found.'] };
-    const { originals, evidence } = evidenceFor(used, terms);
+    const { originals, evidence } = evidenceFor(used, terms, inArchive);
     const prompt = `${synthesize}\n${JSON.stringify({ question, evidence, gaps })}`;
     if (prompt.length > 128000) fail('Too much evidence. Narrow the question.', 400);
     const result = await run(prompt, answerSchema);
@@ -588,7 +591,7 @@ export function createMemory({ db, contact, lib, hosts, home, embeddings }) {
     authorized();
     if (!unchanged) fail('Memory sources changed. Search again.');
     if (!citations.length) gaps.push('No supporting passages found.');
-    return { answer: answer.trim(), citations: [...new Set(citations)].map(id => originals[id - 1]),
+    return { answer: answer.trim(), citations: [...new Set(citations)].map(id => marked(originals[id - 1])),
       gaps, modelSelection: result.modelSelection };
   }
   return { search, similar, history, ask, requireGeneration };

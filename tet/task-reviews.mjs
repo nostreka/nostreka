@@ -106,7 +106,7 @@ export function createTaskReviews(db, { home, kata, spaces, changed }) {
     try {
       const current = issue => {
         signal.throwIfAborted();
-        if (!granted(home) || !spaces().some(p => p.id === space.id && !p.archived && p.kataProject === space.kataProject))
+        if (!granted(home) || !spaces().some(p => p.id === space.id && p.kataProject === space.kataProject))
           fail(403, "Project unavailable.");
         return matches(row, issue) && sql.get`SELECT 1 FROM tet_task_reviews WHERE uid=${row.uid} AND proposal=${row.proposal}`;
       };
@@ -118,7 +118,12 @@ export function createTaskReviews(db, { home, kata, spaces, changed }) {
   }
 
   return { review, tasks, resolve,
-    waiting: () => pending().map(row => ({ spaceId: row.spaceId, ref: row.ref, title: JSON.parse(row.proposal).title })),
+    // Tet's own proposals stay out of the way while a project is archived. Its page still shows them.
+    waiting() {
+      const quiet = new Set(spaces().filter(space => space.archived).map(space => space.id));
+      return pending().filter(row => !quiet.has(row.spaceId))
+        .map(row => ({ spaceId: row.spaceId, ref: row.ref, title: JSON.parse(row.proposal).title }));
+    },
     async refresh(signal) {
       // Check one pending item per project discovery so external edits clear the inbox too.
       const rows = pending();

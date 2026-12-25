@@ -178,7 +178,9 @@ test("a thread in another Space keeps the integrations connected in Personal whi
   assert.equal(parsed(await call("call_integration", forecast)).sky, "clear");
   // What it does there belongs to the thread's own Space. The owner's list names it although Personal cannot see it, and
   // only the owner's: any other reader learns that something waits.
-  await home.call("editSpace", "personal", { id: space.id, visibleToOthers: false }, t.signal, true);
+  // Filing the Space away changes nothing here.
+  await home.call("editSpace", "personal", { id: space.id, visibleToOthers: false, archived: true }, t.signal, true);
+  assert.deepEqual(await names(), ["forecast", "open_gate"]);
   const { actionId } = parsed(await call("call_integration", { integration: "house", tool: "open_gate", args: { gate: "front" } }));
   const action = async (from, owner = true) => (await home.call("catalog", from, {}, t.signal, owner)).integrationActions.find(row => row.id === actionId);
   assert.deepEqual([(await action("personal", false)).spaceId, (await action("personal", false)).summary], [space.id, undefined]);
@@ -192,7 +194,7 @@ test("a thread in another Space keeps the integrations connected in Personal whi
   await assert.rejects(approve(actionId, false), { status: 403 });
   await Promise.all([approve(actionId), approve(actionId)]);
   assert.equal((await approve(actionId)).status, "done");
-  assert.deepEqual([fake.gates, (await action("personal")).status, home.getSpace(space.id).visibleToOthers], [["front"], "done", false]);
+  assert.deepEqual([fake.gates, (await action("personal")).status, home.getSpace(space.id).visibleToOthers, home.getSpace(space.id).archived], [["front"], "done", false, true]);
   // The Space loses the integration while the next request is on screen.
   const late = parsed(await call("call_integration", { integration: "house", tool: "open_gate", args: { gate: "back" } }));
   await home.call("editSpace", "personal", { id: space.id, seesOthers: false }, t.signal, true);

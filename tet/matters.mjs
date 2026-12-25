@@ -1034,7 +1034,7 @@ export function createMatters(db, {
   // offline work host delays it and a restart never starts it twice. A newer occurrence replaces
   // one that has not started, and skips starting while an earlier run waits for the person.
   // Old runs that told nothing leave the ledger, so a daily task does not grow it.
-  function plan(row, data, at) {
+  function plan(row, data, at, asked = false) {
     dropUnstarted(row.id);
     if (waitingOccurrence(row.spaceId, row.id)) return false;
     for (const { id, status, data } of occurrences(row.spaceId, row.id).slice(10)) {
@@ -1044,7 +1044,7 @@ export function createMatters(db, {
     }
     const id = occurrenceId(row.id, at);
     put(id, "job", row.spaceId, JSON.parse(row.origin), { delegated: true, taskId: row.id, due: iso(at), commandId: commandOf(id),
-      ...occurrenceFields(data), cardAt: now() }, now());
+      ...(asked && { asked }), ...occurrenceFields(data), cardAt: now() }, now());
     return true;
   }
   const occurrenceFields = ({ title, task, onlyNews, lookups, environmentId, duringQuietHours }) =>
@@ -1072,12 +1072,11 @@ export function createMatters(db, {
     if (action === "run") {
       const data = JSON.parse(row.data);
       if (!data.task || !["active", "paused"].includes(row.status)) fail(400, "Choose a recurring task to run.");
-      if (dormant(s)) fail(409, "Restore this Space to run its tasks.");
       if (!await allowed(s, JSON.parse(row.origin))) fail(403, "Source unavailable.");
       if (!current(row)) fail(409, "The task changed.");
       if (waitingOccurrence(s, row.id)) return { ...view(row), waiting: true };
       const at = now();
-      plan(row, data, at);
+      plan(row, data, at, true);
       soon(occurrenceId(row.id, at));
       changed();
       return view(row);
@@ -1274,7 +1273,8 @@ export function createMatters(db, {
   }
 
   function afterMessage(s, origin) {
-    if (!initiative(s)) return;
+    // Work the person does in an archived Space starts none of Tet's own there.
+    if (!initiative(s) || dormant(s)) return;
     atomic(() => observe(s, origin));
     void updateWake().catch(unavailable);
   }
@@ -1413,7 +1413,7 @@ export function createMatters(db, {
       if (next) data.at = iso(next);
       let saved;
       atomic(() => {
-        // Tasks of an archived Space wait until it is restored.
+        // Recurring tasks of an archived Space wait until it is restored. The person can still run one.
         if (!dormant(s)) plan(row, data, at);
         saved = sql.run`UPDATE tet_matters SET data=${JSON.stringify(data)},nextCheck=${next},status=${next ? "active" : "delivered"},
           risk=NULL,revision=revision+1 WHERE id=${row.id} AND revision=${row.revision}`.changes > 0;
@@ -1772,13 +1772,15 @@ export function createMatters(db, {
   }
 
   // Start a task's occurrence with the exact text saved for it, so another attempt repeats the same command.
-  // Until then it follows the task: an edit counts, and an archived Space or a deleted task ends it.
+  // Until then it follows the task: an edit counts, and a deleted task ends it. So does an archived Space, unless
+  // the person asked for this run. That holds for every attempt, not only the first.
   async function begin(row, data, signal, valid, post) {
     const s = row.spaceId;
+    const resting = () => dormant(s) && !data.asked;
     try {
       if (!data.text) {
         const task = get(data.taskId);
-        if (dormant(s) || !task || task.status === "cancelled" || waitingOccurrence(s, data.taskId)) return void dropUnstarted(data.taskId);
+        if (resting() || !task || task.status === "cancelled" || waitingOccurrence(s, data.taskId)) return void dropUnstarted(data.taskId);
         Object.assign(data, occurrenceFields(JSON.parse(task.data)));
         data.environmentId = taskHost(data.environmentId);
         const text = await taskBrief(s, data, earlierRuns(s, data.taskId, row.id), signal);
@@ -1786,10 +1788,19 @@ export function createMatters(db, {
         data.text = text;
         Object.assign(row, saveJob(row, data, row.risk));
       }
+      if (resting()) {
+        // An attempt whose answer was lost may have started the helper. Look it up, and never send it again from here.
+        const work = data.reservedRef && await recoverJob(s, data);
+        const { status, runId } = work ? await readResult(s, work, signal, { inputsOnly: true }) : { status: "deleted" };
+        if (runId) return work;
+        if (status !== "deleted") fail(503, "The start has not been confirmed.");
+        sql.run`DELETE FROM tet_matters WHERE id=${row.id} AND revision=${row.revision}`;
+        return void changed();
+      }
       return await startTask(s, data, signal, reserveHelper(row, data));
     } catch (error) {
       signal.throwIfAborted();
-      if (now() - Date.parse(data.due) > 30 * minute) await post("task-late/" + row.id, lateNotice(data));
+      if (!resting() && now() - Date.parse(data.due) > 30 * minute) await post("task-late/" + row.id, lateNotice(data));
       throw error;
     }
   }

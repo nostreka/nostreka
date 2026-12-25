@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
-import { groupOpenThreads, spaceChoices, spaceFoldSummary, waitingAction, waitingCount } from "./NostrekaIntegration.sys.mjs";
+import { groupOpenThreads, spaceChoices, spaceFoldSummary, spaceLabel, waitingAction, waitingCount } from "./NostrekaIntegration.sys.mjs";
 import { matchesShortcut, shortcutTooltip } from "./NostrekaShortcuts.sys.mjs";
 import { polish as pl, t } from "./NostrekaLanguage.sys.mjs";
 
@@ -289,8 +289,8 @@ export function installConversations(win, { locale, remoteTabs, parentOf, expand
     // Tet's own question belongs to the conversation with Tet, not to a Space.
     const pending = waitingRows(new Set()).rows.filter(row => !row.tet || row.action);
     const separate = event => event.metaKey || event.ctrlKey;
-    for (const { id, name, waiting: count } of spaceChoices(spaces(), pending)) {
-      const item = add(name, event => openSpace(id, separate(event)));
+    for (const { id, waiting: count, ...choice } of spaceChoices(spaces(), pending)) {
+      const item = add(spaceLabel(choice, t), event => openSpace(id, separate(event)));
       if (count) item.setAttribute("acceltext", t(count + " waiting", "czeka " + count));
     }
     if (popup.childElementCount) popup.append(doc.createXULElement("menuseparator"));
@@ -607,15 +607,15 @@ export function installConversations(win, { locale, remoteTabs, parentOf, expand
         entry.fold.setAttribute("aria-expanded", String(!shut));
         entry.fold.setAttribute("aria-label", foldLabel);
         entry.fold.setAttribute("tooltiptext", foldLabel);
-        if (entry.name.textContent !== spaceItem.name) entry.name.textContent = spaceItem.name;
-        entry.name.setAttribute("tooltiptext", spaceItem.name);
+        const label = spaceLabel(spaceItem, t);
+        if (entry.name.textContent !== label) entry.name.textContent = label;
+        entry.name.setAttribute("tooltiptext", label);
         entry.sum.hidden = !shut;
         if (shut) {
           const { waiting: w, text } = spaceFoldSummary(families, f => f.waiting, t);
           if (entry.sum.textContent !== text) entry.sum.textContent = text;
           entry.sum.classList.toggle("ask", w > 0);
         }
-        entry.plus.hidden = !!spaceItem.archived;
         entry.plus.setAttribute("aria-label", newLabel);
         entry.plus.setAttribute("tooltiptext", newLabel);
         desiredBoxChildren.push(entry.node);
@@ -718,6 +718,7 @@ export function installConversations(win, { locale, remoteTabs, parentOf, expand
   }
   function showTray(tab) {
     if (draggedTab !== tab || doc.documentElement.getAttribute("zen-sidebar-expanded") !== "true") return;
+    // An archived Space stays out of this quick choice. “Move to…” offers it.
     const availableSpaces = (groupSpaces ? groupSpaces() : []).filter(s => !s.archived);
     const currentSpace = spaceOfTab?.(tab);
     const rest = availableSpaces.filter(s => !headNodes.has(s.id) && s.id !== currentSpace);
@@ -738,8 +739,7 @@ export function installConversations(win, { locale, remoteTabs, parentOf, expand
   function onDragStart(event) {
     const tab = event.target?.closest?.(".tabbrowser-tab[nostreka-thread]");
     if (!tab || tab.hasAttribute("nostreka-tet") || tab.multiselected) return;
-    const availableSpaces = (groupSpaces ? groupSpaces() : []).filter(s => !s.archived);
-    if (availableSpaces.length < 2) return;
+    if ((groupSpaces?.() ?? []).length < 2) return;
     draggedTab = tab;
     win.clearTimeout(trayTimer);
     trayTimer = win.setTimeout(() => showTray(tab), 0);
@@ -755,8 +755,7 @@ export function installConversations(win, { locale, remoteTabs, parentOf, expand
     }
     const targetId = target.dataset.spaceDrop;
     const currentSpace = spaceOfTab?.(draggedTab);
-    const availableSpaces = (groupSpaces ? groupSpaces() : []).filter(s => !s.archived);
-    if (!availableSpaces.some(s => s.id === targetId) || targetId === currentSpace) {
+    if (!(groupSpaces?.() ?? []).some(s => s.id === targetId) || targetId === currentSpace) {
       clearDrop();
       return;
     }
@@ -922,7 +921,7 @@ export function installConversations(win, { locale, remoteTabs, parentOf, expand
   }
 
   function marker(space) {
-    const label = element("span", "space-marker clip", space.name);
+    const label = element("span", "space-marker clip", spaceLabel(space, t));
     label.style.setProperty("--hue", space.hue ?? 215);
     return label;
   }
@@ -939,7 +938,7 @@ export function installConversations(win, { locale, remoteTabs, parentOf, expand
       showChoices(false);
       filterToggle.focus();
     };
-    choicesBox.replaceChildren(all, ...spaces().filter(s => !s.parentId).map(space => {
+    choicesBox.replaceChildren(all, ...spaces().filter(s => !s.parentId).sort((a, b) => !!a.archived - !!b.archived).map(space => {
       const check = element("input");
       check.type = "checkbox";
       check.checked = selected.has(space.id);
@@ -1017,7 +1016,8 @@ export function installConversations(win, { locale, remoteTabs, parentOf, expand
   function refresh(id = select.value, preserve = false) {
     const pending = updateCount();
     const all = spaces();
-    const choices = all.length ? all.filter(s => !s.archived && !s.parentId) : [{ id: "personal", name: "Personal" }];
+    const choices = all.length ? all.filter(s => !s.parentId).sort((a, b) => !!a.archived - !!b.archived)
+      .map(s => ({ id: s.id, name: spaceLabel(s, t) })) : [{ id: "personal", name: "Personal" }];
     if (sharing && choices.length > 1) choices.unshift({ id: "", name: pl ? "Wszystkie Spaces" : "All Spaces" });
     const byId = new Map(all.map(space => [space.id, space]));
     // A project that moved into a Space is no longer a choice.
@@ -1220,7 +1220,7 @@ export function installConversations(win, { locale, remoteTabs, parentOf, expand
       highlight(sample, hit ? hit.text : draft || row.preview || (sharing ? "" : row.source) || "", query,
         hit ? undefined : draft ? row.searchDraft : row.preview ? row.searchPreview : undefined);
       const excerpt = hit ? sample : element("span", "excerpt", sample);
-      const unavailable = sharing && (row.shareUnavailable || row.space?.archived || row.status === "offline");
+      const unavailable = sharing && (row.shareUnavailable || row.status === "offline");
       const state = draft ? "draft" : row.status;
       if (sharing) {
         const prefix = row.status === "offline" ? labels.offline : unavailable ? (pl ? "Niedostępny" : "Unavailable") : "";

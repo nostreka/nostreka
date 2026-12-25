@@ -349,7 +349,7 @@ test("an imported chat and its continuation share one draft in the same tab", { 
   assert.deepEqual(texts(work), ["Pierwsza", "Druga"]);
 });
 
-// Catches an isolated Space taking the owner's Rules & Skills from a continued chat, and a reply slipping into an archived one.
+// Catches an isolated Space taking the owner's Rules & Skills from a continued chat, and an archived one that refuses a reply.
 test("a continued chat keeps the rules of its Space", { timeout: 20_000 }, async t => {
   const { tet, lib, space } = importedHome(t, { isolated: true });
   const work = workHost(t);
@@ -367,9 +367,10 @@ test("a continued chat keeps the rules of its Space", { timeout: 20_000 }, async
   lib.updateSpace(space, { archived: true });
   portal.rearchive(space);
   page.type("Trzecia");
-  await assert.rejects(page.send(), { status: 409 });
-  assert.deepEqual(texts(work), ["Pierwsza", "Druga"]);
-  assert.equal(page.text(), "Trzecia");
+  await page.send();
+  assert.deepEqual(texts(work), ["Pierwsza", "Druga", "Trzecia"]);
+  assert.equal(work.sent[1][1].context?.excludePersonalGuidance, undefined);
+  assert.equal(lib.space(space).archived, true);
 });
 
 // Catches an offline computer claiming the chat for good before anything could be sent.

@@ -62,6 +62,7 @@ test("an isolated Space keeps the owner's turns and subagents, and nobody else's
     assert.deepEqual(excluded({ createdBy: "agent", linkedSender: { environmentId: "other", threadId: "theirs" }, context: { senderLinkId: "link" } }), [true, true]);
     assert.deepEqual(excluded({ createdBy: "user", context: { guest: { guestMessageId: "guest" } } }), [true, true]);
 
+    // Filing the Space away takes nothing from the work that goes on there.
     await home.call("editSpace", "personal", { id: space.id, archived: true }, t.signal, true);
-    assert.deepEqual(await library(), [false, false]);
+    assert.deepEqual(await library(), [true, true]);
   });

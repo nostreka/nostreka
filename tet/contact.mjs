@@ -156,7 +156,7 @@ export function createContactReader({ home, lib, conversation, assistant }) {
     }
     if (method === "contact" && !ref) {
       return { ref: null, version: "empty", title: "Tet", messages: [], workLog: [], requests: [],
-        running: false, readOnly: !!space.archived, hasOlder: false };
+        running: false, readOnly: false, hasOlder: false };
     }
     check();
     const { threadId } = ref;
@@ -173,7 +173,7 @@ export function createContactReader({ home, lib, conversation, assistant }) {
         check();
         const { thread } = projection;
         if (thread.id !== threadId || thread.deletedAt || thread.archivedAt ||
-            !lib.spaces().some(row => row.id === s && !row.archived)) stale();
+            !lib.spaces().some(row => row.id === s)) stale();
         const found = questions(projection).find(question => question.id === requestId);
         if (!found || (dismiss && !found.dismissible)) stale();
         return found;
@@ -236,7 +236,6 @@ export function createContactReader({ home, lib, conversation, assistant }) {
       }
       const { projection } = await client.threads.getSnapshot(threadId, { bounded: true });
       check();
-      if (lib.spaces().find(row => row.id === s)?.archived) fail(409, "Restore this Space to make changes.");
       const run = projection.runs.find(r => r.threadId === threadId && r.id === targetRunId);
       const message = projection.messages.find(m => m.id === messageId);
       if (projection.thread.id !== threadId || projection.thread.deletedAt || projection.thread.archivedAt ||
@@ -261,7 +260,6 @@ export function createContactReader({ home, lib, conversation, assistant }) {
         const { thread } = state.projection;
         available(thread.id === threadId && !thread.deletedAt);
         const data = await view(ref, state, params, check);
-        data.readOnly ||= !!lib.spaces().find(row => row.id === s)?.archived;
         const version = createHash("sha256").update(JSON.stringify(data)).digest("base64url");
         if (version !== after || older) return { ...data, version };
       }

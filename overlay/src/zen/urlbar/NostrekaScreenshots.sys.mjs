@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 
 import { BrowserUtils } from "resource://gre/modules/BrowserUtils.sys.mjs";
-import { polish as pl } from "./NostrekaLanguage.sys.mjs";
+import { spaceLabel } from "./NostrekaIntegration.sys.mjs";
+import { polish as pl, t } from "./NostrekaLanguage.sys.mjs";
 import { shortcutTooltip } from "./NostrekaShortcuts.sys.mjs";
 import { ScreenshotsUtils } from "moz-src:///browser/components/screenshots/ScreenshotsUtils.sys.mjs";
 
@@ -327,7 +328,7 @@ export function installScreenshots(win, targetsFor) {
       refresh = () => {
         const spaces = targets.spaces();
         select.replaceChildren(...spaces.map(s => {
-          const option = element("option", "", s.name);
+          const option = element("option", "", spaceLabel(s, t));
           option.value = s.id;
           return option;
         }));
@@ -374,7 +375,8 @@ export function installScreenshots(win, targetsFor) {
         picker();
       }, "target picked", "selectable/chat");
       target.append(element("bdi", "", title || newLabel), element("small", "", pl ? "Zmień" : "Change"));
-      const details = [targets.spaces().find(s => s.id === spaceId)?.name, host].filter(Boolean).join(" · ");
+      const space = targets.spaces().find(s => s.id === spaceId);
+      const details = [space && spaceLabel(space, t), host].filter(Boolean).join(" · ");
       const files = element("div", "files");
       const message = () => include.checked ? [text.value, metadata].filter(Boolean).join("\n\n") : text.value;
       keepMetadata = () => !include.checked || update(null, message());

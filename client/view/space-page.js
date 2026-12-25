@@ -244,11 +244,11 @@ export function spacePage(main) {
       el("p", "muted", page ? pageNeed(page, t) : statuses.waiting)));
   }
 
-  function decisionRow({ issue, project, name, title, accept }) {
+  function decisionRow({ issue, project, name, title, accept, archived }) {
     const entry = button(title || t("Task", "Zadanie") + " #" + issue, () => openTask({ ref: issue, project }), "space-link");
     return el("div", "space-item", mark({ status: "waiting" }), el("div", "grow", entry,
-      el("p", "muted", accept ? t(`A task in the project ${name} is ready for you to try.`, `Zadanie w projekcie ${name} jest gotowe do wypróbowania.`) :
-        t(`A task in the project ${name} is waiting for your decision.`, `Zadanie w projekcie ${name} czeka na Twoją decyzję.`))));
+      el("p", "muted", (archived && !space.archived ? t("Archived.", "W archiwum.") + " " : "") + (accept ? t(`A task in the project ${name} is ready for you to try.`, `Zadanie w projekcie ${name} jest gotowe do wypróbowania.`) :
+        t(`A task in the project ${name} is waiting for your decision.`, `Zadanie w projekcie ${name} czeka na Twoją decyzję.`)))));
   }
 
   async function answer(ref, question, first, option) {
@@ -347,11 +347,13 @@ export function spacePage(main) {
 
   // Tasks
   const held = () => heldSpaces(state.spaces, space);
+  // A decision can also wait in a project that is folded away in the archive.
+  const inside = id => state.spaces.some(s => s.id === id && s.parentId === space.id);
   async function openTask(task, direct = false) {
     // An older home shows a project's task only on the page of that project.
     if (task.project && taskError === "update") return request("openSpace", { spaceId: task.project, document: { issue: task.ref } });
     const id = ++selection;
-    const current = () => id === selection && page.isConnected && (!task.project || held().has(task.project));
+    const current = () => id === selection && page.isConnected && (!task.project || inside(task.project));
     try {
       const box = await details(task, current, () => Promise.all([load(), showing === "tasks" && board.load()]), canStart() ? handOver : undefined, care.on);
       if (!box) return;
@@ -366,7 +368,7 @@ export function spacePage(main) {
   }
 
   // An unconfirmed text in the field keeps the thread it is meant for, so nothing else may start from here.
-  const canStart = () => !space.parentId && !space.archived && !starting && !sending && !state.unconfirmed;
+  const canStart = () => !space.parentId && !starting && !sending && !state.unconfirmed;
   const handOver = ({ project, ref, title }) => request("startThread", { spaceId: space.id,
     text: t("Take on the task ", "Zajmij się zadaniem ") + `${state.spaces.find(s => s.id === project)?.kataProject}#${ref}: ${title}` });
 
@@ -399,13 +401,14 @@ export function spacePage(main) {
   taskSection.node.append(el("div", "space-pick", segment, select), taskRows.list, taskNote, more, retry, allTasks);
 
   function drawTasks() {
-    const inside = held();
-    const rows = (tasks?.projects ?? []).filter(row => inside.has(row.id));
-    if (opened?.project && !inside.has(opened.project)) opened.box.close();
-    board?.keep(inside);
+    const shown = held();
+    const rows = (tasks?.projects ?? []).filter(row => shown.has(row.id));
+    if (opened?.project && !inside(opened.project)) opened.box.close();
+    board?.keep(shown);
     const all = rows.some(row => tabs.some(([key]) => row[key].length));
-    const any = isProject ? !space.archived : state.spaces.some(s => s.parentId === space.id && !s.archived);
-    care.show(any && !isProject);
+    const any = isProject || shown.size > 1;
+    // The caretaker rests while the Space is archived.
+    care.show(any && !isProject && !space.archived);
     tellable = any && !isProject;
     drawField();
     taskSection.node.hidden = !any || taskError === "update" || (!!tasks && !all && !tasks.partial && !rows.some(row => row.open));
@@ -461,7 +464,7 @@ export function spacePage(main) {
     const counts = new Map(tasks?.projects.map(row => [row.id, row.open]));
     const active = new Set(state.activeProjects);
     // Quiet are the ones without open tasks. Before the tasks arrive, the ones no thread or decision touches.
-    const calm = p => p.archived || (counts.has(p.id) ? !counts.get(p.id) : !tasks && !active.has(p.id));
+    const calm = p => (p.archived && !space.archived) || (counts.has(p.id) ? !counts.get(p.id) : !tasks && !active.has(p.id));
     const line = ({ id, name, description, archived }) => ({ key: id, name, description, archived: !!archived && !space.archived, open: counts.get(id) });
     const byName = (a, b) => a.name.localeCompare(b.name);
     const rest = inside.filter(calm).sort((a, b) => a.archived - b.archived || byName(a, b));
@@ -513,7 +516,7 @@ export function spacePage(main) {
       if (current === generation && failure?.name !== "AbortError") use(value, failure);
     };
     await Promise.all([
-      !(isProject && space.archived) && settle(readTasks, (value, failure) => {
+      settle(readTasks, (value, failure) => {
         if (value) tasks = value;
         taskError = !failure ? undefined : failure.status === 403 && !isProject ? "update" :
           t("Couldn’t load the tasks.", "Nie udało się wczytać zadań.");
@@ -655,7 +658,7 @@ export function spacePage(main) {
         fileArea.replaceChildren();
         boardArea.replaceChildren();
         reset();
-        compose.hidden = !!space.parentId || space.archived;
+        compose.hidden = !!space.parentId;
         if (state.folder !== undefined && first) showing = "files";
         if (first) {
           if (state.draft?.text) write(state.draft.text);
@@ -672,7 +675,7 @@ export function spacePage(main) {
           entered = showing;
         }
         void load();
-        if (isProject && !space.archived && state.issue) openTask({ ref: state.issue }, true).catch(report);
+        if (isProject && state.issue) openTask({ ref: state.issue }, true).catch(report);
       }
       lead.textContent = [space.archived && t("Archived.", "W archiwum."), space.description || (space.parentId &&
         t("A project where agents keep the tasks and documents of this repository.", "Projekt, w którym agenci trzymają zadania i dokumenty tego repo."))].filter(Boolean).join(" ");

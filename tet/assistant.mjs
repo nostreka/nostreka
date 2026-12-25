@@ -583,7 +583,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
   // conversation, the person's other threads and imported history.
   async function lookup(s, query, signal) {
     const thread = conversation.contact();
-    if (!thread || !lib.spaces().some(space => space.id === s && !space.archived)) return [];
+    if (!thread || !lib.spaces().some(space => space.id === s)) return [];
     const terms = searchTerms(query).filter(term => term.length > 1).slice(0, 8);
     if (!terms.length) return [];
     const { passages } = await memory.history(s, terms, { signal, question: query, visibleThreads: [thread], workHosts: true });
@@ -829,7 +829,8 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
   // What Tet knows of Space s besides its pages and guidance, for a turn's context and the home tool.
   // Integration actions carry their receipts, so an approval or a decline on a card reaches Tet's next turn.
   function spaceState(s) {
-    return { space: lib.spaces().find(space => space.id === s).name, memory: pages.state(s), initiative: matters.initiative(s), people: people.list(s),
+    const { name, archived } = lib.spaces().find(space => space.id === s);
+    return { space: name, ...(archived && { spaceArchived: true }), memory: pages.state(s), initiative: matters.initiative(s), people: people.list(s),
       ...(quietHours && { quietHours: quietHours.start === quietHours.end ? "off" : quietHours.start + "–" + quietHours.end }),
       integrations: integrations.list(s).map(({ id, name, observer, needsSignIn }) => ({ id, name, observer, needsSignIn })),
       releaseFeeds: watches.feeds, workHosts: work.list(), matters: matters.list(s),
@@ -854,6 +855,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
     const prefix = {
       ...guidance,
       space: state.space,
+      ...(state.spaceArchived && { spaceArchived: true }),
       "O tobie": state["O tobie"],
       timeZone,
       note: STATE_NOTE,
@@ -1517,7 +1519,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
         const jobs = panel.jobs.filter(permitted);
         const watchesVisible = panel.watches.filter(permitted);
         recordReadThreads([...jobs.map(row => row.ref), ...watchesVisible.map(row => row.ref)]);
-        const helperSpaces = ownerTurn ? helpers.visible(s).map(({ id, name, kataProject }) => ({ id, name, kataProject })) : undefined;
+        const helperSpaces = ownerTurn ? helpers.visible(s).filter(row => !row.archived || [row.id, row.parentId].includes(s)).map(({ id, name, kataProject }) => ({ id, name, kataProject })) : undefined;
         return { ...data, helpers: panel.helpers, helperSpaces, watches: watchesVisible, jobs };
       }
       case "space_status": return call("agentSpaceStatus", s, args, signal, ownerTurn);
@@ -1640,9 +1642,9 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
     // Integrations waiting for a new sign-in. One used only in Spaces that this client may not see keeps
     // its name to itself.
     integrationSignIns(visible) {
-      const active = new Set(lib.spaces().filter(space => !space.archived).map(space => space.id));
+      const known = new Set(lib.spaces().map(space => space.id));
       return integrations.signIns().flatMap(({ id, name, spaces }) => {
-        const used = spaces.filter(space => active.has(space));
+        const used = spaces.filter(space => known.has(space));
         const spaceId = used.find(visible);
         return used.length ? [{ id, spaceId: spaceId ?? used[0], ...(spaceId && { name }) }] : [];
       });
@@ -1655,7 +1657,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
       const action = integrations.action(id);
       const allowed = () => {
         const spaces = lib.spaces();
-        const reader = spaces.find(space => space.id === s && !space.archived);
+        const reader = spaces.find(space => space.id === s);
         const source = spaces.find(space => space.id === action.spaceId);
         return granted(home) && !!reader && !!source;
       };

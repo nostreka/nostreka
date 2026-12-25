@@ -15,6 +15,7 @@ async function renderSpaces(t, language = "", spaces = [{ id: "personal", name: 
   function node(tag) {
     return { tag, children: [], dataset: {}, isConnected: true, setAttribute(name, value) { this[name] = value; }, addEventListener(type, fn) { this["on" + type] = fn; },
       get firstElementChild() { return this.children[0]; },
+      get childElementCount() { return this.children.filter(child => child.tag).length; },
       focus() { document.activeElement = this; },
       append(...items) {
         for (const item of items) if (item.tag) item.parentElement = this;
@@ -109,6 +110,22 @@ test("restoring a project closes its form", async t => {
   await press(boxes.at(-1), "Restore");
   assert.deepEqual(sent.at(-1), ["editSpace", { id: "app", archived: false }]);
   assert.equal(boxes.at(-1).open, false);
+});
+
+// Catches archived Spaces mixed into everyday choices, or missing where the person deliberately picks a place.
+test("choosing a Space offers the archived ones under their own fold", async t => {
+  await renderSpaces(t);
+  const { boxes, sent, press } = dialogs(t);
+  const { chooseSpace } = await import("../client/view/spaces.js");
+  const spaces = [{ id: "personal", name: "Personal" }, { id: "flat", name: "Flat", archived: true }, { id: "work", name: "Work" },
+    { id: "app", name: "app", parentId: "flat", kataProject: "app", archived: true }];
+  chooseSpace({ mode: "thread", spaceId: "personal", spaces, libraryAvailable: true });
+  const box = boxes.at(-1), [fold] = box.querySelectorAll("details");
+  const names = node => node.querySelectorAll("button").filter(button => button.className.includes("grow")).map(button => button.children.at(-1));
+  assert.deepEqual([names(box), names(fold)], [["Personal", "Work", "Flat"], ["Flat"]]);
+  assert.deepEqual(fold.querySelectorAll("summary")[0].children, ["Archived Spaces (1)"]);
+  await press(fold, "Flat");
+  assert.deepEqual([sent.at(-1), box.open], [["switchSpace", { spaceId: "flat" }], false]);
 });
 
 // Catches switches that speak only of searching, a list of Spaces that disagrees with what agents can reach, and a form

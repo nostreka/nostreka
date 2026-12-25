@@ -111,9 +111,9 @@ export function createDynamicHelpers(db, { home, lib, projectDocumentOp, changed
   const sql = db.createTagStore();
   function visible(s) {
     const spaces = lib.spaces();
-    const current = spaces.find(row => row.id === s && !row.archived);
+    const current = spaces.find(row => row.id === s);
     if (!granted(home) || !current) fail(403, "Helper unavailable in this Space.");
-    return spaces.filter(row => !row.archived && sees(current, row));
+    return spaces.filter(row => sees(current, row));
   }
   function access(s, target = s) {
     const other = visible(s).find(row => row.id === target);

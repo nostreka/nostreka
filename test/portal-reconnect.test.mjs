@@ -345,8 +345,8 @@ test("a new Tet grant starts without the placements of the previous one", { time
   assert.deepEqual(sent, [["send", "open", false]]);
 });
 
-// Catches Rules & Skills missing where threads follow them whatever the Space's switches say, or offered in an archived Space.
-test("the portal offers Rules & Skills for threads in every active Space", { timeout: 10_000 }, async t => {
+// Catches Rules & Skills missing where threads follow them whatever the Space's switches say, also in an archived one.
+test("the portal offers Rules & Skills for threads in every Space", { timeout: 10_000 }, async t => {
   const { portal, nav, open, known } = await placedPage(t);
   nav.spaces.push({ id: "archived", name: "archived", open: false, seesOthers: true, visibleToOthers: true, archived: true });
   nav.assignments.push({ ref: { environmentId: "env", threadId: "old" }, spaceId: "archived" });
@@ -356,7 +356,7 @@ test("the portal offers Rules & Skills for threads in every active Space", { tim
     await open(threadId);
     access[threadId] = portal.guidanceAccess({ mode: "thread", environmentId: "env", threadId })?.spaceId;
   }
-  assert.deepEqual(access, { open: "personal", hidden: "personal", closed: "personal", old: undefined });
+  assert.deepEqual(access, { open: "personal", hidden: "personal", closed: "personal", old: "personal" });
 });
 
 // Catches a portal move not reaching the home, losing the preview digest, or leaving an open thread treated as Personal after moving into a hidden Space.

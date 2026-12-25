@@ -322,8 +322,8 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
 
   const openSpace = id => id === "personal" || (knownSpaces.has(id) && isOpen(knownSpaces.get(id)));
 
-  // A thread follows the Rules & Skills of Personal in every active Space. The switches limit only what its agents find.
-  const guided = id => id === "personal" || (knownSpaces.has(id) && !knownSpaces.get(id).archived);
+  // A thread follows the Rules & Skills of Personal in every Space. The switches limit only what its agents find.
+  const guided = id => id === "personal" || knownSpaces.has(id);
   const guidanceSpace = v => v.mode === "thread" ? "personal" : currentSpace(v);
 
   // A restored tab or a cross-thread link may name the live thread behind
@@ -480,8 +480,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     return !!v.prefix && !isDocument(v.prefix) && !!(v.ref || v.prefix.context);
   }
   function readOnly(v) {
-    return !!(v.live.readOnly || catalog?.spaces.find(item => item.id === currentSpace(v))?.archived ||
-      isDocument(v.prefix) || (imported(v) && !v.prefix) ||
+    return !!(v.live.readOnly || isDocument(v.prefix) || (imported(v) && !v.prefix) ||
       (pairedArchive(v) && !(canContinue(v) && granted(hosts.get(v.environmentId)))));
   }
   // Some cards offer choices only the host knows. Read them once per connection. A refusal is final,
@@ -514,8 +513,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
   }
   // The home cannot run threads. A client with its own work host may still reply there and take this chat along.
   function continuable(v) {
-    return pairedArchive(v) && canContinue(v) && !v.live.readOnly &&
-      !catalog?.spaces.find(item => item.id === currentSpace(v))?.archived;
+    return pairedArchive(v) && canContinue(v) && !v.live.readOnly;
   }
   // Only versions of the same view with unchanged access may share a live preview.
   // The host independently evaluates the actual provider policy on every request.
@@ -579,7 +577,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
   function editorFor(v) {
     if (!home || homeOffline || !homeConfig?.remote || !catalog?.available ||
         !guidanceHome(v)?.remote || v.contactOffline || readOnly(v) ||
-        !catalog.spaces.some(s => s.id === guidanceSpace(v) && !s.archived)) return;
+        !catalog.spaces.some(s => s.id === guidanceSpace(v))) return;
     if (homeConfig.guidance) return home;
     return [...editors.values()].find(({ guidance }) =>
       guidance.homeEnvironmentId === catalog.homeEnvironmentId && guidance.spaceId === guidanceSpace(v));
@@ -634,10 +632,10 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     if (!localOwner(owner, !!home)) return;
     if (tet) {
       const space = !homeOffline && !homeConfig?.remote && catalog?.spaces.find(s => s.id === currentSpace(v));
-      return space && !space.archived ? [{ name: space.name, unified: true }] : undefined;
+      return space ? [{ name: space.name, unified: true }] : undefined;
     }
     if (v.parentThreadId || v.live.modelLocked || !guided(currentSpace(v))) return;
-    if (home && !homeOffline && catalog?.spaces.some(s => s.id === "personal" && !s.archived))
+    if (home && !homeOffline && catalog?.spaces.some(s => s.id === "personal"))
       return [{ name: host.name, unified: true }];
     if (!home && hasStandaloneLibrary(host)) return [{ name: host.name, unified: true, standalone: true }];
   }
@@ -2310,7 +2308,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
   async function addHelper(space, ref, { matterId, commandId }, signal) {
     const helper = catalog?.assignments.find(a => a.spaceId === space && same(a.ref, ref))?.helper;
     if (homeOffline || !catalog?.contact || !matterId || helper?.matterId !== matterId ||
-        !catalog.spaces.some(s => s.id === space && !s.archived)) fail(409, "This matter changed.");
+        !catalog.spaces.some(s => s.id === space)) fail(409, "This matter changed.");
     const result = await library("writeMatter", space, { targetThreadId: catalog.contact.threadId,
       id: matterId, spaceId: space, commandId, addToChats: true }, signal);
     await refresh();
@@ -2700,7 +2698,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       // The page of a Space opens the tasks of its projects in place.
       const project = params.project === undefined ? space :
         catalog.spaces.find(s => s.id === params.project && s.parentId === v.spaceId);
-      if (!["projectTasks", "projectDocuments", "resolveTaskProposal"].includes(method) || !project?.kataProject || project.archived)
+      if (!["projectTasks", "projectDocuments", "resolveTaskProposal"].includes(method) || !project?.kataProject)
         fail(403, "Project unavailable.");
       if (method === "resolveTaskProposal")
         return library(method, project.id, { id: params.id, action: params.action }, v.cancel.signal);

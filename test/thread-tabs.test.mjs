@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
-import { groupOpenThreads, pageRequestOf, sees, tetOfflineMoveNote } from "../client/view/integration.js";
+import { groupOpenThreads, pageRequestOf, sees, spaceLabel, tetOfflineMoveNote } from "../client/view/integration.js";
 import { setImmediate } from "node:timers/promises";
 import { backgroundCommands, controlCommand } from "../client/background-commands.mjs";
 import { threadStates } from "../build/seszat/client/hosts.mjs";
@@ -29,7 +29,7 @@ function sidebar(restored = new Promise(() => {})) {
   const catalog = { account: "home", threadSpaces: { [key]: "personal" }, assignments: [],
     spaces: [{ id: "personal", name: "Personal", visibleToOthers: true }] };
   // This computer's own local AI, which is not set up here.
-  const context = { host: { environmentId: "" }, catalog, catalogPending: false, homeOffline: false, sees, tetOfflineMoveNote, hostFor: id => remotes.get(id), hostRoutes: new Set(["route"]),
+  const context = { host: { environmentId: "" }, catalog, catalogPending: false, homeOffline: false, sees, spaceLabel, tetOfflineMoveNote, hostFor: id => remotes.get(id), hostRoutes: new Set(["route"]),
     viewOrigin: "local", sync: { computerNames: {} }, updateNotifications() {}, browserStopped() {}, browserParent() {}, detachBrowserTabs() {}, locale: "en", pl: false, t: en => en,
     Services: { locale: { acceptLanguages: "en-US, en" }, obs: { addObserver() {}, notifyObservers() {} }, prefs: { deleteBranch() {} } }, PathUtils: { join() {} },
     settingsURL: "about:preferences", isSettings: () => false, isScreen: () => false, wantsTab: () => false, hideScreen() {},
@@ -358,6 +358,14 @@ test("the invite picker filters unverified threads and unauthorized peers and of
   catalog.spaces[0].visibleToOthers = false;
   assert.equal(api.pickInvite(win).create, true);
   assert.deepEqual(choices, ["New thread · Hephaistos", "Work · Hephaistos"]);
+  // A thread of an archived Space follows the others and says where it is.
+  const second = JSON.stringify([ref.environmentId, "second"]);
+  owner.threads.set("second", { id: "second", title: "Everyday" });
+  catalog.spaces.push({ id: "old", name: "Flat", archived: true });
+  Object.assign(catalog.threadSpaces, { [key]: "old", [second]: "personal" });
+  api.pickInvite(win);
+  assert.deepEqual(choices, ["New thread · Hephaistos", "Everyday · Hephaistos", "Work · Flat · Archived · Hephaistos"]);
+  owner.threads.delete("second");
   catalog.threadSpaces[key] = null;
   assert.equal(api.pickInvite(win).create, true);
   assert.deepEqual(choices, ["New thread · Hephaistos"]);

@@ -62,7 +62,7 @@ export function files(items, parent, getMessages) {
 export function result(hit) {
   const open = button("", () => request("openRef", { ref: hit.ref }), "result");
   open.append(el("strong", "", hit.title), el("span", "snippet", hit.text),
-    el("small", "", [hit.author, date(hit.createdAt), hit.sourceLabel].filter(Boolean).join(" · ")));
+    el("small", "", [hit.author, date(hit.createdAt), hit.sourceLabel, hit.archivedSpace && t("Archived Space", "Space w archiwum")].filter(Boolean).join(" · ")));
   return el("div", "source", open, ...files(hit.files, hit.ref));
 }
 

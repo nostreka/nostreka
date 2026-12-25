@@ -244,8 +244,13 @@ test("Tet uses one conversation across Spaces while keeping each reminder's Spac
   const catalog = createCatalog(lib, hosts);
   const conversation = createConversations(db, { lib, catalog, hosts, home, memory: {}, changed() {} });
   const starts = [];
-  const assistant = createAssistant(db, { home, hosts, lib, catalog, conversation, memory: {},
-    work: { list: () => [{ environmentId: "laptop", ready: true, result: true }] },
+  const memory = { async history(space, terms) {
+    const ref = { source: "seszat", environmentId: "home", threadId: "bench", messageId: "words" };
+    return { passages: space === workshop.id && terms.includes("lathe") ?
+      [{ ref, match: true, role: "user", author: "You", title: "Bench", text: "The lathe takes ISO 68 oil.", createdAt: new Date().toISOString() }] : [] };
+  } };
+  const assistant = createAssistant(db, { home, hosts, lib, catalog, conversation, memory,
+    work: { list: () => [{ environmentId: "laptop", ready: true, result: true }], taskHost: () => "laptop" },
     config: {}, changed() {}, call(method, space, params) {
       starts.push({ method, space, params });
       return { ref: { source: "seszat", environmentId: "laptop", threadId: "job" }, messageId: "work" };
@@ -296,6 +301,8 @@ test("Tet uses one conversation across Spaces while keeping each reminder's Spac
 
   const secondReminder = await tool(reply.messageId, "remind",
     { title: "Oil spindle", at: new Date(Date.now() + 2000).toISOString() });
+  const service = await tool(reply.messageId, "remind", { title: "Service", task: "Order the oil.", lookups: ["Which oil does the lathe take?"],
+    repeat: { days: [1, 2, 3, 4, 5, 6, 7], time: "08:00", timeZone: "Europe/Warsaw" } });
 
   // Answering a choice from another Space starts work in the question's original Space.
   const threadId = first.ref.threadId;
@@ -320,6 +327,14 @@ test("Tet uses one conversation across Spaces while keeping each reminder's Spac
   db.prepare("UPDATE tet_matters SET nextCheck = 0 WHERE id = ?").run(secondReminder.id);
   await assistant.background.check(signal);
   assert.deepEqual(notifications.map(row => row.text), ["Check lathe", "Oil spindle"]);
+
+  // “Do it now” there tells the helper what the person said before, as in any other Space.
+  lib.assign({ source: "seszat", environmentId: "home", threadId: "bench" }, workshop.id);
+  starts.length = 0;
+  await assistant.background.manage(workshop.id, service.id, "run");
+  await assistant.background.check(signal);
+  assert.equal(starts[0].space, workshop.id);
+  assert.match(starts[0].params.text, /Order the oil\.[^]*The lathe takes ISO 68 oil\./);
 });
 
 // Upgrading a database with two per-Space contacts must keep Personal, leave the other thread in its Space and deliver pending reminders into the one conversation.

@@ -40,7 +40,7 @@ import { installScreenshots } from "./NostrekaScreenshots.sys.mjs";
 import { locale, polish as pl, t } from "./NostrekaLanguage.sys.mjs";
 import { installShortcuts } from "./NostrekaShortcuts.sys.mjs";
 import { installMenu, menuAction } from "./NostrekaMenu.sys.mjs";
-import { jobKey, jobRequest, pageBackText, pageNeed, pageRequestOf, sees, spaceActivity } from "./NostrekaIntegration.sys.mjs";
+import { jobKey, jobRequest, pageBackText, pageNeed, pageRequestOf, sees, spaceActivity, spaceLabel } from "./NostrekaIntegration.sys.mjs";
 import { updateNotifications } from "./NostrekaNotifications.sys.mjs";
 import { guidanceRevokedTopic, statusTopic, sync } from "./NostrekaSync.sys.mjs";
 import { guidanceAccess } from "./NostrekaGuidance.sys.mjs";
@@ -740,8 +740,9 @@ function mark(tab) {
       marker.className = "nostreka-space";
       content.querySelector(".tab-label-container")?.after(marker);
     }
-    if (marker.textContent !== groupSpace.name) marker.textContent = groupSpace.name;
-    if (tab.getAttribute("nostreka-space-name") !== groupSpace.name) tab.setAttribute("nostreka-space-name", groupSpace.name);
+    const label = spaceLabel(groupSpace, t);
+    if (marker.textContent !== label) marker.textContent = label;
+    if (tab.getAttribute("nostreka-space-name") !== label) tab.setAttribute("nostreka-space-name", label);
     if (tab.getAttribute("nostreka-space-id") !== groupSpace.id) tab.setAttribute("nostreka-space-id", groupSpace.id);
     if (catalog && !catalogPending) lastTabSpace.set(tab, { account: catalog.account, spaceId: groupSpace.id });
   }
@@ -1887,7 +1888,7 @@ async function handle(entry, method, params, current = () => valid(entry)) {
         attachmentId: ref.fileId || ref.messageId });
     }
     case "switchSpace": {
-      if (!catalog?.spaces.some(space => space.id === params.spaceId && !space.archived)) break;
+      if (!catalog?.spaces.some(space => space.id === params.spaceId)) break;
       if ((view.mode && view.mode !== "spaces") || view.threadId || view.threadTab || view.originRef || view.sending) break;
       view.spaceId = params.spaceId;
       if (view.mode === "spaces") {
@@ -2635,7 +2636,7 @@ async function moveTabToSpace(win, tab, targetSpaceId, notify) {
     notify?.(tetOfflineMoveNote(t));
     return false;
   }
-  const target = catalog.spaces.find(s => s.id === targetSpaceId && !s.parentId && !s.archived);
+  const target = catalog.spaces.find(s => s.id === targetSpaceId && !s.parentId);
   const currentSpaceId = tabSpaceId(tab) || spaceOf(view);
   if (!target || currentSpaceId === targetSpaceId) return false;
   const workingNote = workingMoveNote(t);
@@ -2771,7 +2772,7 @@ function threadTabKey(tab) {
 
 function taskThreads(spaceId, ids) {
   const reader = listedSpace(spaceId);
-  if (!reader || reader.archived || catalogPending) return [];
+  if (!reader || catalogPending) return [];
   return allHosts().flatMap(owner => {
     if (!owner.ready || owner.denied) return [];
     const { environmentId, threads } = owner;
@@ -2805,7 +2806,7 @@ function taskTabs(view, thread, space) {
   }
   const label = t("Tasks", "Zadania");
   return Array.from(rows.values(), row => ({ ...row, title: [label,
-    row.spaceId !== id && catalog.spaces.find(s => s.id === row.spaceId)?.name, row.open].filter(Boolean).join(" · ") }));
+    row.spaceId !== id && spaceLabel(listedSpace(row.spaceId), t), row.open].filter(Boolean).join(" · ") }));
 }
 
 function threadTabDescriptor(view, ref = view.threadTab) {
@@ -3354,7 +3355,7 @@ function visibleThread(owner, thread) {
   const space = catalog?.spaces.find(s => s.id === (placement || "personal"));
   return !catalogPending && (catalog || !(selectedHome || sync.tetRouteId || sync.hasHomePin)) &&
     placement !== null && (!catalog?.threadSpaces || placement !== undefined) &&
-    !space?.archived && (!placement || !!space);
+    (!placement || !!space);
 }
 
 function remotePageMeta(page) {
@@ -3371,7 +3372,7 @@ function remotePageHidden({ remote, environmentId }, owner, threadId = remote.th
   const placement = raw !== undefined ? raw :
     catalog.assignments?.find(({ ref }) => ref.environmentId === environmentId && ref.threadId === threadId)?.spaceId;
   const space = placement && catalog.spaces.find(s => s.id === placement);
-  if (space && !space.archived) return false;
+  if (space) return false;
   return catalog.spaces.some(s => s.visibleToOthers === false);
 }
 
@@ -3529,7 +3530,7 @@ function publicAddress(value) {
 }
 
 function pickInvite(win, from) {
-  const choices = [];
+  const choices = [], filed = [];
   if (from) choices.push({ label: t("Personal · Only you", "Osobista · Tylko Ty"), target: null });
   for (const owner of allHosts()) {
     const peer = browserPeer(owner);
@@ -3545,11 +3546,13 @@ function pickInvite(win, from) {
           catalog?.hiddenHelpers?.[JSON.stringify([environmentId, thread.id])] ||
           isContactThread(owner, thread.id) || !visibleThread(owner, thread)) continue;
       const target = { environmentId, routeId, peer, threadId: thread.id };
-      const row = { label: (thread.title || title) + " · " + owner.name, target };
+      const space = listedSpace(catalog?.threadSpaces?.[JSON.stringify([environmentId, thread.id])]);
+      const row = { label: [thread.title || title, space?.archived && spaceLabel(space, t), owner.name].filter(Boolean).join(" · "), target };
       if (from?.threadId === thread.id && from.environmentId === environmentId) choices.splice(1, 0, row);
-      else choices.push(row);
+      else (space?.archived ? filed : choices).push(row);
     }
   }
+  choices.push(...filed);
   const title = t("Invite agent", "Zaproś agenta");
   if (!choices.length) {
     if (Services.prompt.confirm(win, title, t("No computer with browser access is online. Open Fleet?",
@@ -4211,7 +4214,7 @@ function screenshotTargets(win, browser) {
   let destination = ownerOf(source);
   const allowed = owner => canDraft(owner) && accounts.has(owner) && accounts.get(owner) === owner.account &&
     (!destination || destination === owner) && (!source || ownerOf(source) === owner);
-  const spaces = () => catalog?.spaces.filter(s => !s.archived && !s.parentId) || [{ id: "personal", name: "Personal" }];
+  const spaces = () => catalog?.spaces.filter(s => !s.parentId).sort((a, b) => !!a.archived - !!b.archived) || [{ id: "personal", name: "Personal" }];
 
   function list(spaceId) {
     const rows = [];
@@ -4350,8 +4353,7 @@ function pickSelection(win, pick, browser, quote) {
   const available = owner => canDraft(owner) && accounts.has(owner) && accounts.get(owner) === owner.account;
   pick(quote, available(primary), async (spaceId, row, beside) => {
     const currentPage = () => windows.has(win) && pageTab.isConnected && !pageTab.closing &&
-      pageTab.linkedBrowser === browser && browser.browsingContext?.currentWindowGlobal === current &&
-      !catalog?.spaces.some(space => space.id === spaceId && space.archived);
+      pageTab.linkedBrowser === browser && browser.browsingContext?.currentWindowGlobal === current;
     if (!currentPage()) return;
     let tab;
     if (!row) {
@@ -4722,8 +4724,7 @@ function installThreadMenu(win) {
     const current = () => tab.isConnected && !tab.closing && viewFor(tab) === view && ownerOf(view) === owner &&
       owner.ready && view.threadId === threadId && owner.threads.has(threadId);
     const canOrganize = () => current() && owner.threadMenu?.operate && !owner.threads.get(threadId).readOnly &&
-      !view.sending && !view.resuming && !closing.has(view) &&
-      !catalog?.spaces.some(space => space.id === spaceOf(view) && space.archived);
+      !view.sending && !view.resuming && !closing.has(view);
     const writable = () => canOrganize() && !owner.threads.get(threadId).recipient;
     // The home ties an imported chat to this thread for good. Without it here, nobody could reply to that chat again.
     const tied = !!view.originRef;
@@ -5003,8 +5004,7 @@ function installBrowserAccess(win, pickThread) {
       const thread = owner?.threads.get(threadId);
       if (catalogPending || !owner?.ready || owner.denied || !accounts.has(owner) || accounts.get(owner) !== owner.account ||
           !thread || thread.nested || thread.createdBy === "system" || thread.archivedAt || thread.settledAt ||
-          isContactThread(owner, threadId) || spaceOf(row.refs[0]) !== row.spaceId ||
-          catalog?.spaces.some(space => space.id === row.spaceId && space.archived)) return failed();
+          isContactThread(owner, threadId) || spaceOf(row.refs[0]) !== row.spaceId) return failed();
       const key = JSON.stringify([environmentId, threadId]);
       if (catalog?.threadSpaces && catalog.threadSpaces[key] !== row.spaceId) return failed();
       const parent = openTabFor(win, owner, threadId) ?? openView(win, threadView(owner, thread), true);
@@ -5413,8 +5413,9 @@ function localMatches(query, win) {
   }
   if (!filter && text) {
     for (const { id, name, parentId, archived } of catalog?.spaces ?? []) {
-      if (parentId || archived || !name.toLowerCase().includes(text)) continue;
-      matches.push({ label: name, icon, space: true, command: window => openSpace(window, id), extraPayload: { prettyName: "Space" } });
+      if (parentId || !name.toLowerCase().includes(text)) continue;
+      matches.push({ label: name, icon, space: !archived, archived, command: window => openSpace(window, id),
+        extraPayload: { prettyName: spaceLabel({ name: "Space", archived }, t) } });
     }
   }
   for (const owner of owners)
@@ -5426,11 +5427,12 @@ function localMatches(query, win) {
       if (!thread.nested && thread.title.toLowerCase().includes(text) &&
           owner.environmentId + "/" + thread.id !== contactKey) {
         const group = threadGroup(thread, cutoff);
+        const filed = !!listedSpace(catalog?.threadSpaces?.[key])?.archived;
         matches.push({
           label: thread.title,
           icon,
-          current: group === "Thread",
-          archived: group === "Archived",
+          current: group === "Thread" && !filed,
+          archived: group === "Archived" || filed,
           recent: Date.parse(thread.lastMessageAt),
           thread,
           owner,
@@ -5440,7 +5442,7 @@ function localMatches(query, win) {
               : openThread(window, owner, thread.id).catch(unavailable),
           extraPayload: {
             prettyName:
-              (away(owner) ? "Offline" : groupNames[group]) +
+              (away(owner) ? "Offline" : groupNames[group]) + (filed ? " · " + t("Archived Space", "Space w archiwum") : "") +
               (owner === host && owners.length === 1 ? "" : " · " + owner.name),
           },
         });
@@ -5480,7 +5482,8 @@ function localMatches(query, win) {
       matches.push({ label: file.name, icon,
         command: window => viewFile(window, homeHost(), { spaceId: file.spaceId,
           item: { id: file.id }, attachmentId: "saved-" + file.id, title: file.name }),
-        extraPayload: { prettyName: file.kind === "note" ? t("Saved note", "Zapisana notatka") : t("Saved file", "Zapisany plik") } });
+        extraPayload: { prettyName: (file.kind === "note" ? t("Saved note", "Zapisana notatka") : t("Saved file", "Zapisany plik")) +
+          (listedSpace(file.spaceId)?.archived ? " · " + t("Archived Space", "Space w archiwum") : "") } });
     }
   }
   const byName = Map.groupBy(matches, (match) => match.label.toLowerCase());

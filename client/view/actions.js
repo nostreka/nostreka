@@ -178,7 +178,7 @@ export function menu(state, focus, more = []) {
       }
     }
   } else if (state.spaceMove && !tet && state.threadId && !state.offline && !state.readOnly && !active && !state.parentThreadId &&
-      onlySpaces(state.spaceMove.spaces).filter(s => !s.archived).length > 1) {
+      onlySpaces(state.spaceMove.spaces).length > 1) {
     add(t("Move to…", "Przenieś do…"), "spaces", () => chooseSpace(state));
   }
   if (!tet && !state.parentThreadId && !state.readOnly && !state.recordKind && !state.offline && !active) {

@@ -124,6 +124,8 @@ export function createCaretaker(db, { kata, spaces, projectsIn, readers, taskHos
   const controller = new AbortController();
   const { signal } = controller;
   const settings = id => sql.get`SELECT * FROM tet_care WHERE spaceId=${id}` ?? { mode: "off", rest: 0 };
+  // The person can switch the caretaker off or archive the Space while a round is on.
+  const off = id => settings(id).mode === "off" || !spaces().some(space => space.id === id);
   const slots = setting => setting.threads ?? SLOTS;
   const atWork = id => sql.all`SELECT id,data FROM tet_care_work WHERE spaceId=${id} AND ended IS NULL ORDER BY rowid`
     .map(row => ({ id: row.id, spaceId: id, ...JSON.parse(row.data) }));
@@ -209,10 +211,8 @@ export function createCaretaker(db, { kata, spaces, projectsIn, readers, taskHos
 
   // Settles what a thread did. Returns whether it takes up one of the places.
   async function follow(job, board, projects, { states }) {
-    // The person can switch the caretaker off while a round is on.
-    const off = () => settings(job.spaceId).mode === "off";
     if (!job.ref || job.message) {
-      if (off()) end(job);
+      if (off(job.spaceId)) end(job);
       else await dispatch(job);
       return true;
     }
@@ -246,7 +246,7 @@ export function createCaretaker(db, { kata, spaces, projectsIn, readers, taskHos
     // The person wrote there and leads the work now.
     const theirs = found.inputs?.some(input => !job.sent.includes(input.id));
     if (status === "completed" && !open.length && !theirs) save(Object.assign(job, { settled: true }));
-    if (!open.length || theirs || off() || status === "unknown" || status === "away") return void end(job, status);
+    if (!open.length || theirs || off(job.spaceId) || status === "unknown" || status === "away") return void end(job, status);
     if (status === "cancelled") {
       // Stopped by the person, so it waits until they resume the task.
       const { failed } = await kata.change(projects, open.map(({ project, ref }) => ({ project, ref, set: { paused: true } })), signal);
@@ -298,7 +298,7 @@ export function createCaretaker(db, { kata, spaces, projectsIn, readers, taskHos
     let used = 0;
     for (const job of jobs) if (await follow(job, board, projects, threads)) used++;
     const setting = settings(space.id);
-    if (setting.mode === "off" || setting.rest > now()) return;
+    if (off(space.id) || setting.rest > now()) return;
     const running = atWork(space.id);
     // The board is older than what just happened to these tasks. The next round sees them as they are.
     const taken = new Set(jobs.flatMap(job => job.tasks.map(task => task.uid)));
@@ -313,7 +313,7 @@ export function createCaretaker(db, { kata, spaces, projectsIn, readers, taskHos
     const plan = planWork(board.tasks, { mode: setting.mode, now: now(), taken, left, reviewed, active: task => of(task).some(state => state.active) });
     for (const { reason, project, tasks } of plan) {
       const current = settings(space.id);
-      if (signal.aborted || current.mode === "off") break;
+      if (signal.aborted || off(space.id)) break;
       const visit = visits.includes(reason);
       if (visit && running.some(job => job.reason === reason && (reason !== "release" || job.tasks[0].project === project))) continue;
       const owner = projects.find(row => row.id === project), [first] = tasks;

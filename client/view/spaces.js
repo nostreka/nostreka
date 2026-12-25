@@ -5,7 +5,7 @@ import { storageTitle, storageView } from "./storage.js";
 import { note, result } from "./content.js";
 import { showMemory } from "./memory.js";
 import { tetSettings, tetSettingsTitle } from "./tet-settings.js";
-import { sees } from "./integration.js";
+import { sees, spaceLabel } from "./integration.js";
 
 function names(spaces) {
   return spaces.map(s => s.name).join(", ");
@@ -66,8 +66,8 @@ function restore({ id }, done) {
 function holderChoice(state, { parentId }) {
   const space = el("select");
   if (!parentId) space.append(new Option(t("A Space of its own", "Osobny Space"), ""));
-  for (const s of onlySpaces(state.spaces)) {
-    if (s.id === parentId || (!s.archived && !s.kataProject)) space.append(new Option(s.name, s.id));
+  for (const s of onlySpaces(state.spaces).sort((a, b) => !!a.archived - !!b.archived)) {
+    if (s.id === parentId || !s.kataProject) space.append(new Option(spaceLabel(s, t), s.id));
   }
   space.value = parentId ?? "";
   return space;
@@ -99,7 +99,7 @@ export function projectList(state, space, manage, disclosures) {
     return el("div", "project-line row", open, el("small", "truncate grow",
       [project.archived && !space.archived && t("Archived", "W archiwum"), project.description].filter(Boolean).join(" · ")), edit);
   }
-  const shown = projects.filter(p => !p.archived && active.has(p.id));
+  const shown = projects.filter(p => (space.archived || !p.archived) && active.has(p.id));
   const quiet = projects.filter(p => !shown.includes(p)).sort((a, b) => a.archived - b.archived);
   const fold = quiet.length > 0 && el("details", "", el("summary", "", (!quiet.some(p => p.archived && !space.archived) ?
     t("Quiet projects", "Nieaktywne projekty") : t("Quiet and archived projects", "Projekty nieaktywne i w archiwum")) + ` (${quiet.length})`),
@@ -164,6 +164,8 @@ export function currentSpace(state) {
   return source.spaces.find(s => s.id === source.spaceId);
 }
 
+const archivedTitle = count => t("Archived Spaces", "Zarchiwizowane Spaces") + ` (${count})`;
+
 export function chooseSpace(state, item, onMoved) {
   const source = item ? state : (state.spaceMove ?? state);
   const thread = state.mode === "thread" && state.threadId;
@@ -190,17 +192,17 @@ export function chooseSpace(state, item, onMoved) {
       box.close();
     });
   };
-  const choices = el("div", "choices");
+  const choices = el("div", "choices"), archived = el("div", "choices");
   for (const space of onlySpaces(source.spaces)) {
-    if (space.archived) continue;
     const choice = button(space.name, () => destination(space), "choice grow", "spaces");
     choice.disabled = space.id === source.spaceId;
-    choices.append(el("div", "row", choice, openSpaceButton(space, async () => {
+    (space.archived ? archived : choices).append(el("div", "row", choice, openSpaceButton(space, async () => {
       await request("openSpace", { spaceId: space.id });
       box.close();
     })));
   }
   if (state.libraryAvailable) choices.append(button(t("Create a Space", "Utwórz Space"), () => edit(state, null, destination), "choice", "add"));
+  if (archived.childElementCount) choices.append(el("details", "archived-spaces", el("summary", "", archivedTitle(archived.childElementCount)), archived));
   const box = dialog(moving ? t("Move to…", "Przenieś do…") : t("Choose Space", "Wybierz Space"), choices);
 }
 
@@ -234,7 +236,7 @@ function settings(state, disclosures) {
       details, projectList(state, space, true, disclosures)));
   }
   if (archived.childElementCount) {
-    archived.prepend(el("summary", "", t("Archived Spaces", "Zarchiwizowane Spaces") + ` (${archived.childElementCount})`));
+    archived.prepend(el("summary", "", archivedTitle(archived.childElementCount)));
     disclosures.set(null, archived);
     list.append(archived);
   }
@@ -458,9 +460,9 @@ function helperRow(state, helper) {
     const project = el("select");
     project.ariaLabel = t("Project", "Projekt");
     const space = currentSpace(state);
-    const projects = state.spaces.filter(s => s.kataProject && !s.archived && sees(space, s));
-    for (const s of projects.sort((a, b) => (b.id === space.id) - (a.id === space.id)))
-      project.append(new Option(s.name, s.id));
+    const projects = state.spaces.filter(s => s.kataProject && sees(space, s));
+    for (const s of projects.sort((a, b) => (b.id === space.id) - (a.id === space.id) || !!a.archived - !!b.archived))
+      project.append(new Option(spaceLabel(s, t), s.id));
     const file = field(t("Markdown file", "Plik Markdown"));
     confirm(name, [permission(), ...(unbound ? [project, file] : []),
       el("pre", "passage", draft.code), el("details", "", el("summary", "", t("Input and sample tests", "Dane wejściowe i testy")),
@@ -668,7 +670,7 @@ export function spacesView(main, initial) {
         t(`Spaces is unavailable on ${state.host}.`, `Spaces jest niedostępne na ${state.host}.`))));
       return;
     }
-    header.append(button(space.name, () => chooseSpace({ ...state, section }), "secondary", "spaces"));
+    header.append(button(spaceLabel(space, t), () => chooseSpace({ ...state, section }), "secondary", "spaces"));
     const spaceId = state.spaceId;
     header.append(button("Tet", () => request("openTet", { spaceId })),
       button(t("New thread", "Nowy wątek"), () => request("newThread", { spaceId }), "accent", "add"));

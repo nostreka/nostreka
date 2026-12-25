@@ -99,7 +99,7 @@ test("a saved built-in secret is write-only across settings edits", async t => {
   const spaceChoices = form => find(form, "fieldset").children[1].children;
   const choices = spaceChoices(form);
   const { t: translate } = await import("../client/view/ui.js");
-  assert.deepEqual(choices.map(label => label.children[1]), ["Personal", "Project", translate("Past · Archived", "Past · W archiwum")]);
+  assert.deepEqual(choices.map(label => label.children[1]), ["Personal", "Project", translate("Archive · Archived", "Archive · W archiwum"), translate("Past · Archived", "Past · W archiwum")]);
   find(choices[1], "checkbox").checked = true;
   const password = find(form, "password");
   assert.equal(password.value, "");
@@ -109,7 +109,8 @@ test("a saved built-in secret is write-only across settings edits", async t => {
   assert.deepEqual(update.spaces, ["personal", "work", "past"]);
   assert.deepEqual(Object.keys(update.secrets), []);
   const next = find(root, "form");
-  find(spaceChoices(next)[2], "checkbox").checked = false;
+  find(spaceChoices(next)[2], "checkbox").checked = true;
+  find(spaceChoices(next)[3], "checkbox").checked = false;
   const replacement = find(next, "password");
   replacement.value = "fixture";
   offline = true;
@@ -119,7 +120,9 @@ test("a saved built-in secret is write-only across settings edits", async t => {
   offline = false;
   next.onsubmit({ preventDefault() {} });
   await setImmediate();
-  assert.deepEqual(update.spaces, ["personal", "work"]);
+  // An archived Space can be turned on, and one turned off stays in the list.
+  assert.deepEqual(update.spaces, ["personal", "work", "old"]);
+  assert.equal(spaceChoices(find(root, "form")).length, 4);
   assert.equal(update.secrets.tokenEnv, "fixture");
   assert.equal(replacement.value, "");
   assert.equal(find(root, "password").value, "");

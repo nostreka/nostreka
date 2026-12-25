@@ -425,9 +425,6 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     const resolved = movedOrAssigned ? lastSpace(view) : fromHistory;
     view.space = resolved === null ? null : (resolved ?? view.space);
     if (!view.space) throw failure(503, t("Tet is offline.", "Tet jest offline.") + draftStays());
-    if (view.space.archived) {
-      throw failure(409, t("This Space is archived. Restore it to reply.", "Ten Space jest w archiwum. Przywróć go, żeby odpowiedzieć.") + draftStays());
-    }
     return view.space;
   }
 

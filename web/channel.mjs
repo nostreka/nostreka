@@ -39,6 +39,17 @@ export function serveDevice(channel, device, service, current, onHostHello) {
   };
 }
 
+// Track in-flight moves per (Tet home, device) across channel reconnects so a reconnected
+// page cannot read a pre-move catalog while an earlier move from the same device is still settling.
+const deviceMoves = new WeakMap();
+function movesFor(tet, device) {
+  let byDevice = deviceMoves.get(tet);
+  if (!byDevice) { byDevice = new Map(); deviceMoves.set(tet, byDevice); }
+  let state = byDevice.get(device);
+  if (!state) { state = { moving: new Set(), ended: 0 }; byDevice.set(device, state); }
+  return state;
+}
+
 // Each grant owns a separate workspace, even when both services run on one computer.
 function servePage(channel, device, host, tet, current, hostClient) {
   if (Boolean(host) === Boolean(tet)) throw new Error("Serve exactly one host or Tet home.");
@@ -49,12 +60,22 @@ function servePage(channel, device, host, tet, current, hostClient) {
   const app = connect({ hosts: host ? [host] : [], tet: home, remote: true }, authorized, channel.close);
   // The page trusts a list it asks for after a move. One read before the move ended, in either way, must not answer it.
   // A refused preview counts too: it can be the first sign that another device moved the thread.
-  const moving = new Set();
-  let ended = 0, read = 0;
-  async function readMoves() {
-    await Promise.allSettled(moving);
-    if (read === ended) return;
-    const seen = ended;
+  const moves = tet ? movesFor(tet, device) : null;
+  let read = moves ? moves.ended : 0;
+  async function readMoves(signal) {
+    while (moves.moving.size) {
+      let stop;
+      const aborted = new Promise((_, reject) => {
+        stop = () => reject(signal.reason);
+        if (signal.aborted) stop();
+        else signal.addEventListener("abort", stop, { once: true });
+      });
+      try { await Promise.race([Promise.allSettled(moves.moving), aborted]); }
+      finally { signal.removeEventListener("abort", stop); }
+      signal.throwIfAborted();
+    }
+    if (read === moves.ended) return;
+    const seen = moves.ended;
     await app.refreshHome();
     read = seen;
   }
@@ -66,7 +87,7 @@ function servePage(channel, device, host, tet, current, hostClient) {
       signal.throwIfAborted();
       if (!ready) fail(503, "This computer is offline.");
     }
-    if (tet && action === "navigation") await readMoves();
+    if (tet && action === "navigation") await readMoves(signal);
     if (tet && ["navigation", "open", "search", "resolve"].includes(action)) await app.ensureHome();
     if (!authorized(client)) return channel.close();
     if (action === "finishHandoff" && home) {
@@ -76,11 +97,14 @@ function servePage(channel, device, host, tet, current, hostClient) {
     }
     if ((action === "previewMove" || action === "move") && home) {
       const { spaceId, ref, to, preview } = data;
-      const answer = home.request({ method: action, spaceId, params: { ref, to, preview } }, signal);
+      // Keep an in-flight move attached to the home until it settles so a reconnected channel waits for its outcome.
+      const answer = home.request({ method: action, spaceId, params: { ref, to, preview } },
+        action === "move" ? AbortSignal.timeout(190_000) : signal);
       const done = answer.then(({ status }) => action === "move" || status !== 200, () => true)
-        .then(changed => { if (changed) ended++; moving.delete(done); });
-      if (action === "move") moving.add(done);
+        .then(changed => { if (changed) moves.ended++; moves.moving.delete(done); });
+      if (action === "move") moves.moving.add(done);
       await done;
+      signal.throwIfAborted();
       const { status, data: reply } = await answer;
       if (status !== 200) fail(status, reply.error);
       return reply.value;

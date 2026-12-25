@@ -6,6 +6,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { runInNewContext } from "node:vm";
 import * as exchanges from "../build/seszat/web/page/exchange.js";
 import { readHosts } from "../build/seszat/shared/transport.mjs";
+import { serveDevice } from "../build/seszat/web/channel.mjs";
 
 // A portal page over fake channels. `reply(host, action, data)` is what each computer answers.
 function portalPage(t, { routes, names = new Map(), status = {}, reply, browserTabs, opened: asked }) {
@@ -834,4 +835,137 @@ test("a continued import moved to a hidden Space on another device excludes pers
   const viewId = await open("closed", undefined, { source: "chatgpt", environmentId: "home-env", threadId: "chat2" });
   await call(viewId);
   assert.deepEqual(sent.splice(0), [["send", "closed", true]]);
+});
+
+// Catches a disconnect and reconnect during an in-flight move reading the pre-move Space, then sending while Tet is offline (nostreka#c4az).
+test("reconnecting during an in-flight move waits for the move before answering navigation", { timeout: 10_000 }, async t => {
+  const gate = Promise.withResolvers(), moveStarted = Promise.withResolvers();
+  const sent = [];
+  const space = (id, seesOthers, visibleToOthers) => ({ id, name: id, open: seesOthers && visibleToOthers, seesOthers, visibleToOthers });
+  let spaceOfOpen = "open", catalogReads = 0;
+  const tetHome = {
+    homeEnvironmentId: "home-env",
+    async request({ method, params }, signal) {
+      if (method === "changes") return new Promise(() => {});
+      if (method === "panel") return { status: 200, data: { value: { notifications: [] } } };
+      if (method === "catalog") {
+        catalogReads++;
+        return { status: 200, data: { value: {
+          homeEnvironmentId: "home-env",
+          spaces: [space("personal", true, true), space("open", true, true), space("secret", false, false)],
+          assignments: [{ ref: { source: "seszat", environmentId: "env", threadId: "open" }, spaceId: spaceOfOpen }],
+          history: [],
+        } } };
+      }
+      if (method === "previewMove") return { status: 200, data: { value: { readers: [], unavailable: [], preview: "p-" + params.to } } };
+      if (method === "move") {
+        moveStarted.resolve();
+        // Simulate a home that commits even if the original channel closed while checking whether the thread is busy.
+        assert.equal(signal?.aborted, false, "move request must not abort on channel close");
+        await gate.promise;
+        spaceOfOpen = params.to;
+        return { status: 200, data: { value: { readers: [], unavailable: [], preview: "p-" + params.to } } };
+      }
+      throw new Error("unexpected tet method: " + method);
+    },
+  };
+  const tet = { id: "grant-home", host: "home", service: "tet", web: true, mode: "control", expires: Date.now() + 60_000 };
+  const mac = hostRoute("mac"), routes = [mac, tet];
+  const homeServers = [];
+  const window = new EventTarget();
+  const document = Object.assign(new EventTarget(), { hidden: false });
+  const channels = [];
+  t.after(() => {
+    window.dispatchEvent(new Event("pagehide"));
+    for (const c of channels) c.stop(4000);
+  });
+  const client = { id: "browser", unlocked: true, attach() {}, routes: async () => routes.map(r => ({ ...r })), async status() { return {}; } };
+  function connectRoute({ host }, options) {
+    if (host === "home") {
+      let active = true;
+      const server = { binary: true, close() { channel.stop(4000); }, async send(msg) { if (active) channel.onmessage?.(JSON.parse(JSON.stringify(msg))); } };
+      serveDevice(server, "browser", { tet: tetHome, web: true }, () => active);
+      homeServers.push(server);
+      const channel = { binary: true, host, get active() { return active; }, relayOnly() {}, recordUse() {},
+        stop(code) {
+          if (!active) return;
+          active = false;
+          channel.onclose?.(code);
+          server.onclose?.(code);
+          options.onclose(code, "offline");
+        },
+        close: () => channel.stop(4000),
+        async send(msg) { if (active) server.onmessage?.(JSON.parse(JSON.stringify(msg))); } };
+      channels.push(channel);
+      setTimeout(() => options.onopen(channel), 1);
+      return channel;
+    }
+    const channel = { binary: true, host, active: true, relayOnly() {}, recordUse() {},
+      stop(code) { if (!channel.active) return; channel.active = false; channel.onclose?.(code); options.onclose(code, "offline"); },
+      close: () => channel.stop(4000),
+      async send({ request, action, data }) {
+        await delay(1);
+        let value;
+        if (action === "navigation") value = { environments: [{ environmentId: "env", ready: true }], threads: [{ environmentId: "env", threadId: "open", title: "Title open" }] };
+        else if (action === "call") { sent.push([data.method, data.id, data.params.excludePersonalGuidance === true]); value = { ref: { environmentId: "env", threadId: "open" } }; }
+        else value = { id: data.threadId ?? "open", version: 1, state: { environmentId: "env", threadId: data.threadId ?? "open" } };
+        channel.onmessage({ request, status: 200, value });
+      } };
+    channels.push(channel);
+    setTimeout(() => options.onopen(channel), 1);
+    return channel;
+  }
+  async function attachControl(origin, info, { onlost }) {
+    return { close() { for (const c of channels) c.stop(4000); }, subscribe() {}, lose(code) { this.close(); onlost(code, this); } };
+  }
+  const source = readFileSync(new URL("../build/seszat/web/page/portal.js", import.meta.url), "utf8");
+  const connectPortal = runInNewContext(source.replace(/^import .*$/gm, "").replace("export function", "function")
+    .replace('import("./browser.js")', "Promise.resolve({})") + "\nconnectPortal", { ...exchanges, connectRoute, readHosts, attachControl, document, window, crypto, AbortController, AbortSignal,
+    BroadcastChannel: class { close() {} }, isSecureContext: true, location: {}, setTimeout, clearTimeout, setInterval, clearInterval,
+    localStorage: { getItem() {} }, forgetDevice() {}, t: en => en, button() {},
+    device: async () => ({ client, names: new Map() }) });
+  const opened = Promise.withResolvers();
+  let view = null;
+  const portal = connectPortal({ gate() {}, resetView() { view = null; }, renderNav() {}, guidanceChanged() {},
+    forget() {}, pause() {}, active: () => view, restore: () => ({}),
+    async open(route) {
+      const next = { ...route, environmentId: "env", threadId: "open", mode: "thread" };
+      portal.target(next);
+      const { value } = await portal.post("open", next);
+      view = { route: next, id: value.id };
+      opened.resolve();
+    } });
+  await portal.start();
+  await opened.promise;
+  const known = async is => { while (portal.navigation().home !== is) await delay(5); };
+  const refresh = () => { document.hidden = true; document.dispatchEvent(new Event("visibilitychange")); document.hidden = false; document.dispatchEvent(new Event("visibilitychange")); };
+  await known(true);
+
+  // 1. Move the thread into a hidden Space; the home is still checking before committing.
+  await portal.post("call", { id: view.id, method: "previewMove", params: { spaceId: "secret" } });
+  const moveCall = portal.post("call", { id: view.id, method: "move", params: { spaceId: "secret" } });
+  moveCall.catch(() => {});
+  await moveStarted.promise;
+
+  // 2. The home channel drops and reconnects before the move commits.
+  const readsBefore = catalogReads;
+  const firstHome = channels.findLast(c => c.host === "home");
+  firstHome.stop(4000);
+  while (channels.filter(c => c.host === "home").length < 2) await delay(5);
+
+  // 3. The reconnected channel must wait for the in-flight move rather than returning the pre-move Space.
+  await delay(20);
+  assert.equal(catalogReads, readsBefore, "reconnected navigation must wait for the in-flight move");
+  gate.resolve();
+  await assert.rejects(moveCall);
+  while (catalogReads <= readsBefore) await delay(5);
+  await delay(20);
+  assert.equal(portal.navigation().threads.find(r => r.threadId === "open").spaceId, "secret");
+
+  // 4. Tet goes offline before any separate push arrives; the page must hold back sends.
+  tet.mode = "offline";
+  refresh();
+  await known(false);
+  await assert.rejects(portal.post("call", { id: view.id, method: "send", params: { text: "Hello" } }), { status: 503 });
+  assert.deepEqual(sent, []);
 });

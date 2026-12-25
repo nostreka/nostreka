@@ -837,7 +837,7 @@ Use a matching [Connect server](https://github.com/nostreka/connect) and extract
 
 Operators register on `/v2/control`. An idle operator needs no inbound port. Preserve WebSocket upgrades for control and `/v2/relay`, the complete binary `/v2/` API and unrelated proxy routes. Clients try WebRTC and can use an encrypted relay.
 
-[Open the trusted web client](connect/README.md#open-a-personal-host-on-the-web), sign in and unlock Fleet in the same tab. You get access to Tet, conversations and Space files. Choose **Remember this browser** on a private profile or **Don’t remember** for access that survives reloads until you close the tab. No approval on the first computer is required. Drafts and attachments stay in memory until the tab is closed, locked, reloaded or access ends.
+[Open the trusted web client](connect/README.md#open-a-personal-host-on-the-web), sign in and unlock Fleet in the same tab. You get access to Tet, conversations, Space files and Fleet management. Choose **Remember this browser** on a private profile or **Don’t remember** for access that survives reloads only in that tab. No approval on the first computer is required. Ordinary conversation drafts and attachments stay in memory until the tab is closed, locked, reloaded or access ends; in a remembered browser, unsaved Space file edits and sealed reply drafts are encrypted in browser storage to survive reload and are cleared when locked or access ends.
 
 For a separate local web app, run `./nostreka-ai web` alongside `serve` with the same `NOSTREKA_HOME`. Add `--host-only` if `serve` used it. By default it listens on `http://127.0.0.1:4822`. Use `--port PORT` to change the port.
 

@@ -673,9 +673,9 @@ function closeTabs() {
   if (nav && current) refreshSelection();
 }
 
-async function listTabs(source, id) {
+async function listTabs(source, id, background = false) {
   try {
-    const [tabs, { personalTabs }] = await Promise.all([source.list(id), source.capabilities(id)]);
+    const [tabs, { personalTabs }] = await Promise.all([source.list(id, background), source.capabilities(id, background)]);
     return { tabs, personal: personalTabs };
   } catch (error) {
     return { problem: error.code === "browser-access" ? noBrowserAccess :
@@ -692,7 +692,7 @@ async function readTabs(fresh = true) {
   const read = tabsReading = ++tabsRead;
   renderTabs();
   await Promise.all(source?.browsers.map(async ({ id }) => {
-    const list = await listTabs(source, id);
+    const list = await listTabs(source, id, !fresh);
     if (read !== tabsRead) return;
     tabLists.set(id, list);
     renderTabs();
@@ -885,10 +885,11 @@ const tabsSetup = () => el("section", "tabs-setup", el("h2", "", t("Browse on on
   el("p", "muted", t("Remote tabs run in your own Browser on a server. They don’t get the sign-ins of this browser. A page can close after a long break or a restart.",
     "Zdalne karty działają w Twojej usłudze Browser na serwerze. Nie dostają logowań z tej przeglądarki. Strona może się zamknąć po dłuższej przerwie lub restarcie.")),
   el("h3", "", t("You already have Browser", "Masz już usługę Browser")), el("p", "", noBrowserAccess),
-  link(t("Manage devices", "Zarządzaj urządzeniami"), "/login"),
+  portal && button(t("Open Fleet", "Otwórz Flotę"), () => fleetSettings(), "secondary"),
   el("h3", "", t("You don’t have it yet", "Jeszcze jej nie masz")),
-  el("p", "", t("Install it on a Linux computer that stays on. In Nostreka on a computer, choose Fleet → Add computer → Remote browser.",
-    "Zainstaluj ją na stale włączonym komputerze z Linuksem. W Nostrece na komputerze wybierz Flota → Dodaj komputer → Zdalna przeglądarka.")),
+  el("p", "", t("Install it on a Linux computer that stays on, then pair it in Fleet.",
+    "Zainstaluj ją na stale włączonym komputerze z Linuksem, a potem sparuj we Flocie.")),
+  portal && button(t("Add remote browser", "Dodaj zdalną przeglądarkę"), () => fleetSettings("add-browser"), "primary"),
   link(t("Installation guide", "Instrukcja instalacji"), "https://github.com/nostreka/nostreka/blob/main/HOST.md#browse-with-an-agent"));
 
 function renderTabs() {
@@ -1477,8 +1478,8 @@ function showSearch(query) {
 
 function executorHelp() {
   if (!portal) return t("No computer is available.", "Żaden komputer nie jest dostępny.");
-  return t("To open agent threads, choose Account → " + portal.lockLabel() + ". Sign in and unlock Fleet again to reach newly added computers.",
-    "Aby otworzyć wątki agentów, wybierz Konto → " + portal.lockLabel() + ". Zaloguj się i odblokuj Fleet ponownie, żeby uzyskać dostęp do nowych komputerów.");
+  return t("To reach a newly added computer, open Account → Fleet and unlock it.",
+    "Żeby uzyskać dostęp do nowo dodanego komputera, otwórz Konto → Flota i ją odblokuj.");
 }
 
 // The portal's own storage is private to this document. Its choice of computer has to survive a reload.
@@ -2864,14 +2865,22 @@ function openScheduledTasks() {
     } });
 }
 
-function computerSettings(section) {
+function computerSettings(section, operator = view?.route?.operator) {
   browse(false);
   publish({ type: "computerSettings", section, computers: portal.computers,
-    operator: view?.route?.operator, openIntegrations: nav.home && (() => openIntegrations()),
+    operator, openIntegrations: nav.home && (() => openIntegrations()),
     closed: () => { if (current.mode === "tet") portal.findVoices(); } });
 }
 
+function fleetSettings(initialStep) {
+  browse(false);
+  publish({ type: "fleetSettings", fleet: portal.fleet, initialStep,
+    openComputerSettings: id => computerSettings("providers", id),
+    closed: () => { if (current?.mode === "tet") portal.findVoices(); } });
+}
+
 const profile = button("", () => dialog(account,
+  portal && button(t("Fleet", "Flota"), () => fleetSettings(), "secondary", "fleet"),
   portal && button(t("Computer settings", "Ustawienia komputerów"), () => computerSettings("providers"), "secondary", "terminal"),
   (nav.home || portal?.signIns()?.browsers.length) && button(t("Integrations", "Integracje"), () => openIntegrations(), "secondary", "spaces"),
   nav.environments.length > 0 && button(t("Limits & usage", "Limity i zużycie"), () => {
@@ -2890,10 +2899,11 @@ const profile = button("", () => dialog(account,
   window.Notification && !/Android/.test(navigator.userAgent) &&
     button(t("Notifications", "Powiadomienia"), openNotifications, "secondary", "watch"),
   nav.home && button(t("Storage", "Dysk"), () => open({ mode: "spaces", section: "storage" }), "secondary", "folder"),
-  ...nav.environments.map(host => el("p", "", host.name + (host.ready ? " · Online" : " · Offline"))),
-  portal && Object.assign(el("a", "devices", t("Manage devices", "Zarządzaj urządzeniami")),
+  button(portal ? portal.lockLabel() : t("Sign out", "Wyloguj się"), leave, "secondary"),
+  portal && Object.assign(el("a", "devices", t("Sign out of your account…", "Wyloguj z konta…")),
     { href: "/login", target: "_blank", rel: "noopener noreferrer" }),
-  button(portal ? portal.lockLabel() : t("Sign out", "Wyloguj się"), leave, "secondary")), "grow", "account");
+  portal && el("small", "muted", t("Signing out also locks Nostreka in this browser.",
+    "Wylogowanie z konta blokuje też Nostrekę w tej przeglądarce."))), "grow", "account");
 profile.id = "account";
 profile.title = account;
 profile.append(el("span", "truncate", account, el("small", "truncate")));
@@ -2980,7 +2990,7 @@ document.addEventListener("contextmenu", event => {
   event.preventDefault();
   linkMenu(link, url, event);
 });
-document.addEventListener("visibilitychange", () => { if (!document.hidden) void readTabs(); });
+document.addEventListener("visibilitychange", () => { if (!document.hidden) void readTabs(false); });
 window.addEventListener("hashchange", () => {
   if (tabLink() && portal?.remoteTabs()) return void showTabs();
   if (!view) return;

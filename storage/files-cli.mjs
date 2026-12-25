@@ -382,6 +382,8 @@ async function runStdioMcp(env = process.env) {
         caretaker: z.enum(["off", "care", "act"]).optional().describe("Who sees to the tasks in a Space with projects. Only when the person asks. " +
           "off: nobody. care: the caretaker finishes started work, checks what looks done and releases changes. " +
           "act: it also picks the next tasks by itself, for when they say to get on with a topic without naming a task."),
+        caretakerThreads: z.number().int().min(1).max(10).optional()
+          .describe("At most this many caretaker threads at once in the Space, 1 to 10. Only when the person asks."),
       }),
       annotations: { readOnlyHint: false },
     },

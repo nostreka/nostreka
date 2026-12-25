@@ -75,6 +75,8 @@ async function openSpace(t, titles) {
       row.result = { ...row.result, status };
     },
     async mode(mode) { caretaker.set(space, { mode }); await caretaker.check(); },
+    async most(threads) { caretaker.set(space, { threads }); await caretaker.check(); },
+    setting: () => (({ mode, threads }) => [mode, threads])(caretaker.read(space)),
     async pass(time = 0) { clock.now += time; await caretaker.check(); },
     async restart() { caretaker.close(); caretaker = open(); },
     hidden(id) {
@@ -244,6 +246,29 @@ test("a task outlives its thread", { timeout: 30000 }, async t => {
   await pass(minute);
   assert.deepEqual([sent.length, sent[2].nudge], [3, undefined]);
   assert.notEqual(sent[2].id, sent[1].id);
+});
+
+// Catches a number the person chose that switches the mode, is lost over a restart, stops running work, or holds up their answer.
+test("the person sets how many threads work at once", { timeout: 30000 }, async t => {
+  const { refs, sent, set, most, setting, stop, join, answer, mode, pass, restart } = await openSpace(t, ["A", "B", "C", "D", "E", "Asked"]);
+  for (const ref of refs.slice(0, 5)) await set(ref, { priority: 0 });
+  await most(1);
+  assert.deepEqual([setting(), sent.length], [["off", 1], 0]);
+  await mode("care");
+  assert.equal(sent.length, 1);
+  await restart();
+  await most(4);
+  assert.deepEqual([setting(), sent.length], [["care", 4], 4]);
+  await most(2);
+  stop(sent[0].id, "cancelled");
+  await pass(minute);
+  await pass(6 * minute);
+  assert.equal(sent.length, 4);
+  await join(refs[5], "mine");
+  await answer(refs[5], "Yes.");
+  await pass(minute);
+  assert.deepEqual([sent.length, sent[4].id], [5, "mine"]);
+  for (const threads of [0, 11, 2.5, "4"]) await assert.rejects(most(threads), { status: 400 });
 });
 
 // Catches the caretaker restarting what the person stopped, or writing over a conversation they lead.

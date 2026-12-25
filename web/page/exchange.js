@@ -231,7 +231,7 @@ export function guidanceSpace(nav, state) {
   return id && nav.spaces.find(space => space.id === id && !space.archived);
 }
 
-// Split-portal host views have no Tet catalog; resolve Space isolation from portal navigation.
+// Split-portal host views have no Tet catalog. Personal guidance needs a Space that portal navigation knows and that is active.
 export function excludesPersonalGuidance(nav, { environmentId, threadId, spaceId } = {}) {
   if (!nav?.home) return false;
   const assigned = threadId && nav.assignments?.find(({ ref }) =>
@@ -239,7 +239,7 @@ export function excludesPersonalGuidance(nav, { environmentId, threadId, spaceId
   const resolvedId = assigned || spaceId || "personal";
   if (resolvedId === "personal") return false;
   const space = nav.spaces?.find(s => s.id === resolvedId);
-  return !space || space.archived === true || space.seesOthers === false;
+  return !space || space.archived === true;
 }
 
 // The person's computers that can transcribe for Tet now. The one that did it last stays first.

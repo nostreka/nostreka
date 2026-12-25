@@ -7,6 +7,8 @@ export const browserSlot = "nostreka.browser";
 export const signInSlot = "nostreka.sign-in";
 const hostSlot = "nostreka.default-host.";
 const viewSlot = "nostreka.thread-views.";
+const tabHiddenSlot = "nostreka.tab-hidden.";
+const tabReloadWindowMs = 15_000;
 const utf8 = new TextEncoder();
 
 async function access(action) {
@@ -67,13 +69,62 @@ export function saveThreadView(id, trusted, threadId, details, threadOnly) {
   try { (trusted ? localStorage : sessionStorage).setItem(viewSlot + id, value); } catch {}
 }
 
+export function clearTemporaryTab(id) {
+  if (sessionStorage.getItem(signInSlot) === id) sessionStorage.removeItem(signInSlot);
+  sessionStorage.removeItem(signInSlot + id);
+  sessionStorage.removeItem(hostSlot + id);
+  sessionStorage.removeItem(viewSlot + id);
+  sessionStorage.removeItem(tabHiddenSlot + id);
+}
+
+export function markTemporaryTabHidden(id) {
+  if (id && sessionStorage.getItem(signInSlot) === id) {
+    sessionStorage.setItem(tabHiddenSlot + id, String(Date.now()));
+  }
+}
+
+// A temporary session belongs to one live tab. Reloading or resuming a browser-discarded
+// tab keeps it; duplicating a tab, restoring a closed tab or restarting the browser does not.
+export async function claimTemporaryTab(id, signal, { fresh = false } = {}) {
+  if (!navigator.locks?.request) return { ok: true };
+  let claimed = false;
+  const decided = Promise.withResolvers();
+  void navigator.locks.request("nostreka.tab." + id, { ifAvailable: true }, lock => {
+    if (!lock) {
+      decided.resolve("duplicate");
+      return;
+    }
+    claimed = true;
+    decided.resolve("claimed");
+    return new Promise(resolve => {
+      if (signal.aborted) return resolve();
+      signal.addEventListener("abort", resolve, { once: true });
+    });
+  }).catch(() => decided.resolve("claimed"));
+  const state = await decided.promise;
+  if (state === "duplicate") return { ok: false, reason: "duplicate" };
+  if (fresh) {
+    sessionStorage.removeItem(tabHiddenSlot + id);
+    return { ok: true };
+  }
+  const nav = performance.getEntriesByType?.("navigation")?.[0];
+  const isReload = nav?.type === "reload";
+  sessionStorage.removeItem(tabHiddenSlot + id);
+  const wasDiscarded = document.wasDiscarded === true;
+  if (claimed && !isReload && !wasDiscarded) return { ok: false, reason: "restored" };
+  return { ok: true };
+}
+
 export function forgetDevice(id, trusted) {
   const slot = trusted ? browserSlot : signInSlot;
   const storage = trusted ? localStorage : sessionStorage;
   if (storage.getItem(slot) === id) storage.removeItem(slot);
   storage.removeItem(hostSlot + id);
   storage.removeItem(viewSlot + id);
-  if (!trusted) sessionStorage.removeItem(slot + id);
+  if (!trusted) {
+    sessionStorage.removeItem(slot + id);
+    sessionStorage.removeItem(tabHiddenSlot + id);
+  }
   return access(store => store.delete(slot + id)).catch(() => {});
 }
 

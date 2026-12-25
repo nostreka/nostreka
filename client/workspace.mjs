@@ -245,7 +245,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     if (!catalog || (v.originRef && !hasThread(v)) || readOnly(v) || v.parentThreadId) return;
     if (v.mode === "tet" || v.mode === "guidance") {
       if (v.ref && !contactRef(v.ref)) return;
-    } else if (v.mode !== "thread" || !openSpace(currentSpace(v)) || v.live.modelLocked) return;
+    } else if (v.mode !== "thread" || !guided(currentSpace(v)) || v.live.modelLocked) return;
     return { environmentId: catalog.homeEnvironmentId, threadId: catalog.contact?.threadId, remote: !!homeConfig?.remote };
   }
   function memoryRevision(v) {
@@ -322,7 +322,8 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
 
   const openSpace = id => id === "personal" || (knownSpaces.has(id) && isOpen(knownSpaces.get(id)));
 
-  // A thread follows the Rules & Skills of Personal, whichever open Space it is in.
+  // A thread follows the Rules & Skills of Personal in every active Space. The switches limit only what its agents find.
+  const guided = id => id === "personal" || (knownSpaces.has(id) && !knownSpaces.get(id).archived);
   const guidanceSpace = v => v.mode === "thread" ? "personal" : currentSpace(v);
 
   // A restored tab or a cross-thread link may name the live thread behind
@@ -635,7 +636,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       const space = !homeOffline && !homeConfig?.remote && catalog?.spaces.find(s => s.id === currentSpace(v));
       return space && !space.archived ? [{ name: space.name, unified: true }] : undefined;
     }
-    if (v.parentThreadId || v.live.modelLocked || !openSpace(currentSpace(v))) return;
+    if (v.parentThreadId || v.live.modelLocked || !guided(currentSpace(v))) return;
     if (home && !homeOffline && catalog?.spaces.some(s => s.id === "personal" && !s.archived))
       return [{ name: host.name, unified: true }];
     if (!home && hasStandaloneLibrary(host)) return [{ name: host.name, unified: true, standalone: true }];
@@ -2124,8 +2125,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
   ];
   function compose(text, context, spaceId, excludePersonalGuidance) {
     const message = contextMessage(text, context);
-    const space = knownSpaces.get(spaceId);
-    if (excludePersonalGuidance || (spaceId !== "personal" && (!space || space.archived || space.seesOthers === false))) {
+    if (excludePersonalGuidance || !guided(spaceId)) {
       message.context = { version: 1, records: [], ...message.context, excludePersonalGuidance: true };
     }
     return message;

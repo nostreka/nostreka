@@ -1146,7 +1146,7 @@ test("another client confirms a moved thread in its original Space", async t => 
   app.dispose();
   const [move] = lib.handoffs();
   assert.deepEqual(calls.at(-1), { method: "threadHandoff.start", input: { threadId: "main", environmentId: "office",
-    handoffId: move.handoffId, excludePersonalGuidance: true, addProject } });
+    handoffId: move.handoffId, addProject } });
   assert.equal(lib.finishHandoff({ ...move, environmentId: "other", arrived: false }), false);
   home.db.exec("UPDATE lib_handoffs SET expires=0");
   const target = { ...host, environmentId: "office", threads: new Map([[move.threadId, { id: move.threadId, arrived: true }]]) };

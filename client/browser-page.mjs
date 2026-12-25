@@ -11,7 +11,7 @@ const noAccess = () => Object.assign(failure(403, "No Browser access."), { code:
 export function browserTabs(dial) {
   const services = new Map(), viewers = new Map();
 
-  function connect(route) {
+  function connect(route, background = false) {
     const known = services.get(route.id);
     if (known) return known;
     const lost = new AbortController(), ready = Promise.withResolvers();
@@ -40,11 +40,11 @@ export function browserTabs(dial) {
       },
     };
     // Without a control connection dial throws. Forget the entry, or every later try would wait for it.
-    try { entry.channel = dial(route, handlers); } catch (error) { entry.end(undefined, error); }
+    try { entry.channel = dial(route, handlers, { background }); } catch (error) { entry.end(undefined, error); }
     return entry;
   }
-  async function use(route, run) {
-    const entry = connect(route);
+  async function use(route, run, { background = false } = {}) {
+    const entry = connect(route, background);
     clearTimeout(entry.idle);
     entry.users++;
     let kept = false;
@@ -53,7 +53,7 @@ export function browserTabs(dial) {
     };
     try {
       const service = await entry.ready;
-      service.channel.recordUse?.();
+      if (!background) service.channel.recordUse?.();
       return await run(service, () => { kept = true; return release; });
     } finally { if (!kept) release(); }
   }
@@ -92,8 +92,8 @@ export function browserTabs(dial) {
     }),
     end: (route, remote, environmentId) => use(route, service => closeRemoteTab(service, remote, environmentId)),
     reopen: (route, remote) => use(route, service => reopenRemoteTab(service, remote)),
-    catalog: route => use(route, remoteTabCatalog),
-    capabilities: route => use(route, ({ info }) => ({ personalTabs: info.personalTabs === true })),
+    catalog: (route, options) => use(route, remoteTabCatalog, options),
+    capabilities: (route, options) => use(route, ({ info }) => ({ personalTabs: info.personalTabs === true }), options),
     personal: (route, url, ref) => use(route, service => personalTab(service, url, ref)),
     invite: (route, page, target, ref) => use(route, service => inviteTab(service, page, target, ref)),
     signIns: (route, action, target) => use(route, service =>

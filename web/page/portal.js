@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { device, leaveDevice } from "./device.js";
-import { browserSlot, defaultHost, forgetDevice, saveDefaultHost, saveDevice, saveThreadView, signInSlot, threadViews } from "./profile.js";
+import { browserSlot, defaultHost, forgetDevice, loadDevice, markTemporaryTabHidden, saveDefaultHost, saveDevice, saveThreadView, signInSlot, threadViews } from "./profile.js";
 import { connectRoute, readHosts, reconcileHandoffs, storageRoute } from "./transport.mjs";
 import { attachControl } from "./control.mjs";
 import { binaryExchange, excludesPersonalGuidance, guidanceSpace, dictationHosts, portalNavigation, remoteTabPlace, searchResults, storageExchange } from "./exchange.js";
@@ -107,7 +107,14 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     stop();
     forget();
     if (id) await leaveDevice(id, remember, client);
-    location.replace("/app/");
+    const offlineNote = typeof navigator === "object" && navigator.onLine === false
+      ? " " + t("This session stays listed in Fleet until you log it out there or 30 days pass.",
+        "Ta sesja pozostanie na liście we Flocie, dopóki nie wylogujesz jej z innego urządzenia lub nie minie 30 dni.")
+      : "";
+    gate(remember ? t("This browser is locked", "Ta przeglądarka jest zablokowana")
+      : t("This tab is locked", "Ta karta jest zablokowana"),
+      t("You’re still signed in to your account.", "Nadal jesteś zalogowany na konto.") + offlineNote,
+      button(t("Sign in", "Zaloguj się"), () => location.reload(), "primary"));
   }
   const lockLabel = () => trusted || !client && localStorage.getItem(browserSlot)
     ? t("Lock this browser", "Zablokuj przeglądarkę") : t("Lock this tab", "Zablokuj kartę");
@@ -758,7 +765,8 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     if (!route) throw Object.assign(failure(403, "No Browser access."), { code: "browser-access" });
     if (!control) await reattached(signal);
     if (route.mode === "offline") throw failure(503, "Browser unavailable.");
-    browserModule ??= import("./browser.js").then(m => m.browserTabs((route, options) => connectRoute(route, { control, ...options })));
+    browserModule ??= import("./browser.js").then(m => m.browserTabs((route, options, { background = false } = {}) =>
+      connectRoute(route, { control, background, ...options })));
     browser = await browserModule.catch(() => {
       browserModule = null;
       throw failure(426, "This tab opens in Nostreka on a computer.");
@@ -1379,6 +1387,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       syncManagement(routes);
       verify();
       await saveDevice(client, trusted, signal, true);
+      if (trusted) localStorage.setItem("nostreka.scope." + client.id, String(Date.now()));
     },
     get authorized() { return client.authorized; },
     proof(id, challenge) {
@@ -1521,13 +1530,34 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
         return gate(t("Secure connection required", "Wymagane bezpieczne połączenie"),
           t("Open this page over HTTPS.", "Otwórz tę stronę przez HTTPS."));
       }
-      window.addEventListener("pagehide", stop, { once: true });
+      window.addEventListener("pagehide", () => {
+        try {
+          if (!trusted && client?.id && typeof markTemporaryTabHidden === "function") {
+            markTemporaryTabHidden(client.id);
+          }
+        } finally {
+          stop();
+        }
+      }, { once: true });
       const tabs = new BroadcastChannel("nostreka.sign-out");
       signal.addEventListener("abort", () => tabs.close(), { once: true });
       tabs.onmessage = end;
       window.addEventListener("storage", event => {
-        if (trusted && (event.key === browserSlot || event.key === null) &&
-            localStorage.getItem(browserSlot) !== client.id) end();
+        if (!trusted || !client) return;
+        if ((event.key === browserSlot || event.key === null) &&
+            localStorage.getItem(browserSlot) !== client.id) return end();
+        if (event.key === "nostreka.scope." + client.id && !client.canManageFleet && typeof loadDevice === "function") {
+          const current = client;
+          void loadDevice(current.id, true).then(async profile => {
+            if (!profile?.hosts || signal.aborted || client !== current || client.canManageFleet) return;
+            const next = await current.constructor.restore(profile.credentials);
+            await next.resumeWeb(profile.hosts, signal);
+            if (signal.aborted || client !== current || client.canManageFleet) { next.lock(); return; }
+            client = next;
+            names = new Map(profile.hosts.map(h => [h.id, h.name]));
+            verify();
+          }).catch(() => {});
+        }
       }, { signal });
       const access = await device(gate, signal);
       if (!access || signal.aborted) return;
@@ -1569,10 +1599,109 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
   }
   async function hostLoad(routeId, signal) {
     const host = hosts.get(routeId);
-    if (!client?.unlocked || !["host", "tet"].includes(host?.route.service) || !host.request || document.hidden) return null;
+    if (!client?.unlocked || !["host", "tet", "storage"].includes(host?.route.service) || !host.request || document.hidden) return null;
     const value = await host.request("hostLoad", {}, signal).catch(() => null);
     return client.unlocked && hosts.get(routeId) === host && host.request && !document.hidden ? value : null;
   }
+  async function syncSessionRoutes(stop) {
+    if (!client?.canManageFleet) return;
+    const routes = await client.syncSessionRoutes(stop).catch(() => null);
+    if (!routes || signal.aborted) return;
+    ++revision;
+    names = new Map(client.webProfile().hosts.map(h => [h.id, h.name]));
+    syncManagement(routes);
+    verify();
+    await saveDevice(client, trusted, signal, true).catch(() => {});
+    if (trusted) localStorage.setItem("nostreka.scope." + client.id, String(Date.now()));
+  }
+  const fleet = {
+    signal,
+    origin: typeof location === "object" ? location.origin : "",
+    selfId: () => client?.id,
+    trusted: () => trusted,
+    canManage: () => !!client?.canManageFleet,
+    authorized: () => !!client?.authorized,
+    supported: () => sessionManage === 1,
+    lockLabel,
+    leave,
+    knownNames: () => new Map(names),
+    subscribe(update, stop) {
+      settings.add(update);
+      stop.addEventListener("abort", () => settings.delete(update), { once: true });
+    },
+    status: stop => client.status(stop, { sessionManage: 1 }),
+    refresh: () => client.refreshFleet(),
+    async unlock(phrase, attempt) {
+      const stop = AbortSignal.any([signal, attempt]);
+      const before = new Set(client.webProfile().hosts.map(h => h.id));
+      let changed = false;
+      if (client.canManageFleet) {
+        const res = await client.confirmFleet(phrase, stop);
+        changed = !!res.changed;
+        await syncSessionRoutes(stop);
+      } else {
+        const routes = await client.confirmWeb(phrase, stop);
+        stop.throwIfAborted();
+        ++revision;
+        names = new Map(client.webProfile().hosts.map(h => [h.id, h.name]));
+        syncManagement(routes);
+        verify();
+        await saveDevice(client, trusted, signal, true);
+        if (trusted) localStorage.setItem("nostreka.scope." + client.id, String(Date.now()));
+      }
+      const after = client.webProfile().hosts;
+      const added = after.filter(h => !before.has(h.id)).map(h => h.name);
+      return { changed, added };
+    },
+    inspectHost: id => client.inspectFleetHost(id),
+    async addHost(input, stop) {
+      const result = await client.addFleetHost(input);
+      await client.grantComputers(input.id).catch(() => {});
+      await client.reconcileFleetRoles().catch(() => {});
+      await syncSessionRoutes(stop);
+      return result;
+    },
+    async setDevice(id, meta) {
+      const result = await client.setFleetDevice(id, meta);
+      if (names.has(id) && meta.name) names.set(id, meta.name);
+      for (const update of settings) update();
+      return result;
+    },
+    async removeDevice(id, stop) {
+      const result = await client.removeFleetDevice(id);
+      await syncSessionRoutes(stop);
+      return result;
+    },
+    async removeComputer(id, stop) {
+      await client.removeComputer(id);
+      await client.removeFleetDevice(id);
+      await syncSessionRoutes(stop);
+    },
+    fleetStatus: () => client.fleetStatus(),
+    setStun: enabled => client.setStun(enabled),
+    async saveRoles(changes, stop) {
+      await client.saveFleetRoles(changes);
+      const roles = await client.reconcileFleetRoles();
+      await syncSessionRoutes(stop);
+      return roles;
+    },
+    async reconcileRoles(stop) {
+      const roles = await client.reconcileFleetRoles();
+      await syncSessionRoutes(stop);
+      return roles;
+    },
+    async saveBrowserAccess(changes, stop) {
+      await client.saveBrowserAccess(changes);
+      await syncSessionRoutes(stop);
+    },
+    personContacts: () => client.personContacts(),
+    withdrawPerson: id => client.withdrawPerson(id),
+    hostLoad(hostId, stop) {
+      const match = [...hosts.values()].find(h => h.route.host === hostId &&
+        ["host", "tet", "storage"].includes(h.route.service) && h.request);
+      return match ? hostLoad(match.route.id, stop) : Promise.resolve(null);
+    },
+  };
   function guidanceAccess(state) {
     const view = active();
     const nav = navigation();
@@ -1592,8 +1721,8 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     }
     if (!nav.homeId || !(work || state.mode === "tet" && state.contactOnly && selected(contact) && nav.homeId === state.environmentId)) return;
     const placed = guidanceSpace(nav, state);
-    // A thread in an open Space follows the Rules & Skills of Personal. Any other Space keeps its threads out of them.
-    const space = work ? placed?.open && nav.spaces.find(s => s.id === "personal") : placed;
+    // A thread in any active Space follows the Rules & Skills of Personal.
+    const space = work ? placed && nav.spaces.find(s => s.id === "personal") : placed;
     if (!space) return;
     // Tet access is enough for a current home. An older one needs a separate 30-minute grant per Space.
     const direct = contact.nav.guidance === true;
@@ -1702,8 +1831,8 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
   const watcher = {};
   const remoteTabs = () => browserSessions === 1 ? {
     browsers: browserNames(),
-    list: id => onBrowser(id, route => browser.catalog(route)),
-    capabilities: id => onBrowser(id, route => browser.capabilities(route)),
+    list: (id, background = false) => onBrowser(id, route => browser.catalog(route, { background })),
+    capabilities: (id, background = false) => onBrowser(id, route => browser.capabilities(route, { background })),
     personal: (id, url, ref) => onBrowser(id, route => browser.personal(route, url, ref)),
     invite: (id, tab, target, ref) => onBrowser(id, route => browser.invite(route, tab, target, ref)),
     end: (id, { remote, environmentId }) => onBrowser(id, route => browser.end(route, remote, environmentId)),
@@ -1727,7 +1856,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       });
     },
   } : undefined;
-  return { start, post, wake, target, resume: refresh, browserAccess, signIns, remoteTabs, leave, lockLabel, unavailable, lead, navigation, hostLoad, guidance, computers,
+  return { start, post, wake, target, resume: refresh, browserAccess, signIns, remoteTabs, leave, lockLabel, unavailable, lead, navigation, hostLoad, guidance, computers, fleet,
     replyHost, homeGrant: () => grants("tet")[0]?.route.grant, spaceOf: archive => historyRow(archive)?.spaceId,
     defaultHost: () => defaultHost(client.id, trusted),
     saveDefaultHost: environmentId => saveDefaultHost(client.id, trusted, environmentId),

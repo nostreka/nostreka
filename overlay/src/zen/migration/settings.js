@@ -778,8 +778,8 @@ export function start(mark) {
     const code = element("code", id);
     code.dir = "ltr";
     code.setAttribute("aria-label", "Host ID");
-    pairPanel.append(code, label, element("p", t("Your other computers get access right away. On the web and phone, sign in again.",
-      "Twoje pozostałe komputery od razu dostaną dostęp. W przeglądarce internetowej i na telefonie zaloguj się ponownie.")));
+    pairPanel.append(code, label, element("p", t("Your other computers get access right away. On other web and phone sessions, unlock Fleet to reach it.",
+      "Twoje pozostałe komputery od razu dostaną dostęp. Na innych sesjach webowych i telefonach odblokuj Flotę, żeby z niego korzystać.")));
     const browserHosts = new Map();
     if (services.includes("browser")) {
       pairPanel.append(element("p", t("Remote tabs have their own sign-ins. Personal tabs stay yours until you invite an agent.",

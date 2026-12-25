@@ -204,6 +204,11 @@ subscribe(event => {
       if (!cleared && !event.computers.signal.aborted) webComputers(event);
     }).catch(report);
   }
+  else if (event.type === "fleetSettings") {
+    import("./web-fleet.js").then(({ webFleet }) => {
+      if (!cleared && !event.fleet.signal.aborted) webFleet(event);
+    }).catch(report);
+  }
   else if (event.type === "usageSettings") {
     const root = el("div");
     const box = dialog(t("Limits & usage", "Limity i zużycie"), root);

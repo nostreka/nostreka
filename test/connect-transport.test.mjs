@@ -490,6 +490,10 @@ test("encrypted tools sync follows Tet revisions until a work host overrides the
 test("channels wait out a silent connection and move to the first one that answers", { timeout: 10_000 }, async t => {
   const { attachControl } = await import("../shared/control.mjs");
   const tick = clock(t), sockets = [];
+  // Pages load the same file, and there a timer is a number.
+  const { setTimeout, clearTimeout } = globalThis, timers = [];
+  t.mock.property(globalThis, "setTimeout", (...args) => timers.push(setTimeout(...args)));
+  t.mock.property(globalThis, "clearTimeout", id => clearTimeout(timers[id - 1]));
   t.mock.property(globalThis, "WebSocket", function (url) {
     const socket = Object.assign(this, { url, readyState: 1, bufferedAmount: 0, sent: [],
       send: data => socket.sent.push(typeof data === "string" ? JSON.parse(data) : data),
@@ -530,11 +534,10 @@ test("channels wait out a silent connection and move to the first one that answe
   say(sockets[0], { type: "connected", id: grant.id, channel: 1, nonce: host.nonce, resumes: true });
   host.resumes = true;
   host.connected(nonce);
-  for (let i = 0; i < 50 && !opened; i++) {
+  while (!opened) {
     await settle();
     for (const message of sockets[0].sent.splice(0)) if (message.type === "signal") host.signaled(message.data);
   }
-  assert.ok(opened);
   first.onmessage({ data: '{"type":"ready"}' });
   say(sockets[0], { type: "relayed", channel: 1 });
   host.relayed(true);
@@ -568,7 +571,7 @@ test("channels wait out a silent connection and move to the first one that answe
   say(two, { type: "relayed", channel: 1 });
   host.relayed(true);
   for (const frame of [...first.sent, ...relay.sent]) if (frame instanceof Uint8Array) host.receive(new Uint8Array(frame));
-  for (let i = 0; i < 50 && !received.length; i++) await settle();
+  while (!received.length) await settle();
   assert.deepEqual(received, [1]);
 
   // A relay that works stays, however long ago it was opened.

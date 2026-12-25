@@ -404,6 +404,18 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
   }
   const canRead = (s, ref) => allowed(s, spaceOf(ref));
 
+  // A restored Tet conversation sits in Personal, and only the person's signed posts keep the Space they were written in.
+  // Its other messages count where nothing is hidden. No other restored conversation has signed posts.
+  function canReadRestored(s, ref) {
+    const thread = json(threadRef(ref));
+    const source = sql.get`SELECT body->>'$.post.spaceId' source FROM lib_messages WHERE thread=${thread} AND id=${ref.messageId}`?.source;
+    if (source) return allowed(s, source);
+    const [posts] = sql.all`SELECT count(*) n, count(*) FILTER (WHERE body->>'$.post.spaceId' NOT IN
+      (SELECT source FROM lib_access WHERE reader=${s})) hidden FROM lib_messages WHERE thread=${thread} AND body->>'$.post.spaceId' IS NOT NULL`;
+    return !posts.n || (!posts.hidden &&
+      !sql.get`SELECT 1 FROM lib_spaces WHERE id NOT IN (SELECT source FROM lib_access WHERE reader=${s})`);
+  }
+
   // A thread belongs to the Space that holds a project, never to the project.
   const holder = s => space(s).parentId ?? s;
 
@@ -462,7 +474,7 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
       sql.run`INSERT INTO lib_threads(key,spaceId,placedBy)
         SELECT ${json(ref)},spaceId,placedBy FROM lib_threads WHERE key=${json(source)}`;
       sql.run`INSERT INTO lib_handoffs VALUES (${handoffId},${json(source)},${json(ref)},${Date.now() + 7 * 86400000})`;
-      return { ...ref, handoffId, ...(!current.seesOthers && { excludePersonalGuidance: true }) };
+      return { ...ref, handoffId };
     });
   }
 
@@ -1297,7 +1309,7 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
     return { space: space(id), status: storageStatus(id, { all: true }) };
   }
 
-  return { spaces, space, allSpaces, assignments, reserveHandoff, finishHandoff, handoffs, linkProjects, renameProject, createSpace, updateSpace, deleteSpace, move, assign, keep, unplaced, place, spaceOf, canRead, page,
+  return { spaces, space, allSpaces, assignments, reserveHandoff, finishHandoff, handoffs, linkProjects, renameProject, createSpace, updateSpace, deleteSpace, move, assign, keep, unplaced, place, spaceOf, canRead, canReadRestored, page,
     continuation, linkContinuation, importConversation, inventory, remove, threads, open, file, fileSize,
     search, readHit, items, item, documents, versions, versionHistory, note, save, undo,
     spaceFiles, reconcileSpaceFiles, storageBindings, storageStatus, setDefaultStorage, setSpaceStorage, recreateSpaceFolder, uncreatedSpaces, markSpaceFolderCreated };

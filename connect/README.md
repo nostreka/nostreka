@@ -43,7 +43,7 @@ If this profile contains a space protected by the operating system, Sync pauses 
 
 Unlock in the installed application, then choose **Add computer**. On the machine running the service, choose **This computer**. The private local broker exchanges both IDs. Complete sign-in for that service and verify its name and offered services before confirming.
 
-For a headless server, run the [pair command](OWNER.md#grant-access-to-an-existing-browser) there. Paste the entire **Host ID** from that trusted terminal into Fleet. Confirm the services and private name, then paste the full **Owner ID** from Fleet back into the terminal. If the list changed elsewhere, check it and try again. Keep the existing bindings. Your other computers can connect to the new host right away. On the web and phone, sign in and unlock Fleet again. Sync stays optional.
+For a headless server, run the [pair command](OWNER.md#grant-access-to-an-existing-browser) there. Paste the entire **Host ID** from that trusted terminal into Fleet. Confirm the services and private name, then paste the full **Owner ID** from Fleet back into the terminal. If the list changed elsewhere, check it and try again. Keep the existing bindings. Your other computers can connect to the new host right away. On existing web and phone sessions, open **Fleet** and unlock it to reach the new host. Sync stays optional.
 
 ### Link your agent computers
 
@@ -69,16 +69,16 @@ Choose **Use Connect after restart**, then restart Nostreka yourself. The profil
 
 Open the trusted Connect address and sign in. The website returns to the same tab. Enter the Fleet passphrase there. This browser gets access to all current Fleet content.
 
-- **Remember this browser** saves an encrypted credential for new tabs and later visits. Anyone using this profile can open conversations and read or change Space files. Choose **Account → Lock this browser** to end access across tabs.
-- **Don’t remember** keeps access in the current tab across reloads. Close or lock the tab to end access.
+- **Remember this browser** saves an encrypted credential for new tabs and later visits. Anyone using this profile can open conversations, change computer settings, edit Space files and edit Rules & Skills. Choose **Account → Lock this browser** to end access across tabs.
+- **Don’t remember** keeps the same access only in the current tab across reloads (duplicating the tab, restoring a closed tab or restarting the browser does not keep access). Close or lock the tab to end access.
 
 Without Tet, the web client opens a new thread on the computer you chose last. To change it, pick another computer above an empty new thread. The choice is forgotten when access on this browser or tab ends.
 
-Connect ends sessions after 30 days without use. Resuming a session keeps its existing access. To reach a host added later, lock the browser or tab, sign in and unlock Fleet again.
+Connect ends sessions after 30 days without use. Active use keeps the session alive; background status polling does not extend the 30-day timer. Resuming a session keeps its existing access. To reach a host added later or manage Fleet, open **Account → Fleet** and unlock it with your passphrase (no sign-out needed).
 
-The website keeps the Fleet passphrase, management keys, unsent drafts and conversation data out of the saved credential. Each tab checks access again when it resumes. Reloading or closing a tab discards its drafts. On the web, editing instructions requires the passphrase again and applies to one Space in that tab only, for up to 30 minutes.
+The website keeps the Fleet passphrase, management keys and conversation data out of the saved credential. Each tab checks access again when it resumes. Ordinary conversation drafts stay in memory and are cleared when you reload or close the tab; in a remembered browser, unsaved Space file edits and sealed reply drafts are encrypted in browser storage so they survive reload and are cleared when locked or access ends. On the web, changing who has access asks for your passphrase again after 30 minutes.
 
-Locking leaves your account signed in. To sign out as well, choose **Account → Manage devices → Sign out**. If the browser loses its site data or cannot reach Connect during removal, remove the old device in Fleet on a computer.
+Locking ends local access immediately, even offline, and leaves your account signed in. To sign out of your account as well, choose **Account → Sign out of your account…** (which also locks this browser). If the browser loses its site data or cannot reach Connect during removal, log out the old session in Fleet on another device.
 
 Only use a computer and site you trust. The browser runs the client delivered by this origin. Code that replaces the client could capture the passphrase or content. The service carrying encrypted data and someone controlling sign-in cannot use those alone to decrypt content or authorize a new recipient. A weak passphrase can be guessed offline. A compromised service can interrupt access or withhold a block. Hosts and models see the work they process.
 

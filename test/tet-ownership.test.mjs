@@ -254,7 +254,7 @@ test("search_history applies the request Space and turn allowlist without genera
   const post = db.prepare("INSERT INTO tet_posts VALUES (?, 'tet', 'tet', ?, 1)");
   post.run(id, "work");
   post.run("personal", "private");
-  const agent = createAssistant(db, { home, hosts, lib, memory: createMemory({ lib, hosts, home }),
+  const agent = createAssistant(db, { home, hosts, lib, memory: createMemory({ db, contact: () => ref, lib, hosts, home }),
     config: {}, changed() {}, work: { list: () => [] }, conversation: { contact: () => ref } });
   agent.attach({ feeds: [], list: async () => [], updateWake: async () => new Date(Date.now() + 60_000).toISOString() });
   t.after(async () => { await agent.close(); db.close(); });

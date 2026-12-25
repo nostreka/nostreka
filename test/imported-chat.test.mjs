@@ -173,7 +173,7 @@ test("an agent’s move over Connect uses the home and the work host", async t =
   const [{ method, input, move }] = starts;
   assert.equal(method, "threadHandoff.start");
   assert.deepEqual(input, { threadId: thread.id, turnItemId: "card", environmentId: "office",
-    handoffId: move.handoffId, excludePersonalGuidance: true });
+    handoffId: move.handoffId });
   assert.deepEqual(lib.handoffs(), []);
   assert.equal(lib.spaceOf(move, { requireAssignment: true }), null);
 });
@@ -349,7 +349,7 @@ test("an imported chat and its continuation share one draft in the same tab", { 
   assert.deepEqual(texts(work), ["Pierwsza", "Druga"]);
 });
 
-// Catches personal instructions reaching an isolated Space, and a reply slipping into an archived one.
+// Catches an isolated Space taking the owner's Rules & Skills from a continued chat, and a reply slipping into an archived one.
 test("a continued chat keeps the rules of its Space", { timeout: 20_000 }, async t => {
   const { tet, lib, space } = importedHome(t, { isolated: true });
   const work = workHost(t);
@@ -359,11 +359,11 @@ test("a continued chat keeps the rules of its Space", { timeout: 20_000 }, async
   page.type("Pierwsza");
   const { threadId } = await page.send();
   work.list();
-  assert.equal(work.created[0].initialMessage.context.excludePersonalGuidance, true);
+  assert.equal(work.created[0].initialMessage.context?.excludePersonalGuidance, undefined);
   await page.show({ environmentId: "laptop", threadId, archive });
   page.type("Druga");
   await page.send();
-  assert.equal(work.sent[0][1].context.excludePersonalGuidance, true);
+  assert.equal(work.sent[0][1].context?.excludePersonalGuidance, undefined);
   lib.updateSpace(space, { archived: true });
   portal.rearchive(space);
   page.type("Trzecia");
@@ -580,7 +580,7 @@ test("the page of a Space starts one thread for one text", { timeout: 20_000 }, 
   await assert.rejects(reloaded.start(), /No confirmation/);
   assert.deepEqual(texts(work), ["Private plan"]);
   const [created] = work.created;
-  assert.equal(created.initialMessage.context.excludePersonalGuidance, true);
+  assert.equal(created.initialMessage.context?.excludePersonalGuidance, undefined);
   assert.equal(lib.spaceOf({ source: "seszat", environmentId: "laptop", threadId: created.threadId }, { requireAssignment: true }), space);
   // Once the computer answers again, the page learns that the text arrived, without another press.
   portal.state.lose = false;

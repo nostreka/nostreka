@@ -294,6 +294,7 @@ export function createAgentFilesBackend({
     };
   }
 
+  // The Space can be hidden while the bytes arrive, so its access is checked again before the file appears.
   async function uploadStream({ space, path, baseRevisionId = null, size = null, stream, ctx, signal }) {
     const { space: binding } = await resolveTarget(space, ctx, signal);
     const target = requireLocalOrRemote(binding);
@@ -309,6 +310,7 @@ export function createAgentFilesBackend({
           },
           signal,
         );
+        await resolveTarget(space, ctx, signal);
         const committed = await localSpaceFiles.commitUpload(target.space, started.uploadId, { sha256, baseRevisionId });
         onLocalMutate?.();
         return committed;
@@ -330,6 +332,7 @@ export function createAgentFilesBackend({
             },
             signal,
           );
+          await resolveTarget(space, ctx, signal);
           return await client.uploadCommit(target.space, started.uploadId, sha256, signal);
         } catch (err) {
           await client.uploadAbort(target.space, started.uploadId).catch(() => {});

@@ -462,7 +462,7 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
       sql.run`INSERT INTO lib_threads(key,spaceId,placedBy)
         SELECT ${json(ref)},spaceId,placedBy FROM lib_threads WHERE key=${json(source)}`;
       sql.run`INSERT INTO lib_handoffs VALUES (${handoffId},${json(source)},${json(ref)},${Date.now() + 7 * 86400000})`;
-      return { ...ref, handoffId, ...(!current.seesOthers && { excludePersonalGuidance: true }) };
+      return { ...ref, handoffId };
     });
   }
 

@@ -302,7 +302,9 @@ nav { gap: 2px; flex-wrap: wrap; border-bottom: 1px solid var(--line); padding-b
 .archived-spaces > summary { padding-block: 12px; font-weight: 550; cursor: pointer; }
 .space-row { padding-block: 10px; gap: 3px; overflow-wrap: anywhere; }
 .space-row .grow { flex-basis: 210px; }
-.space-row summary { cursor: pointer; }
+.space-row summary, .space-access summary { cursor: pointer; }
+.space-access { overflow-wrap: anywhere; }
+.space-access p { margin-top: 4px; }
 .space-projects { margin-top: 6px; }
 .space-projects summary { color: var(--muted); font-size: 13px; padding-block: 4px; cursor: pointer; }
 .project-line { min-width: 0; gap: 8px; }

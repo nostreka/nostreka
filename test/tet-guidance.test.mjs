@@ -540,8 +540,8 @@ test("the Tet grant returns only the proposal decision", async () => {
   assert.deepEqual(reply, { status: 200, data: { value: { result } } });
 });
 
-// A valid Tet contact cannot turn a guessed work thread ID into a preview in another Space. Only a thread in an
-// open Space, which follows the Rules & Skills of Personal, is previewed there.
+// A valid Tet contact cannot turn a guessed work thread ID into a preview in another Space. A thread in any active
+// Space, whatever its switches, follows the Rules & Skills of Personal and is previewed there.
 test("work previews require a confirmed machine and thread in the requested Space", () => {
   using db = new DatabaseSync(":memory:");
   const lib = createLibrary(db);
@@ -554,10 +554,10 @@ test("work previews require a confirmed machine and thread in the requested Spac
   assert.deepEqual(check(space.id, work), work);
   assert.deepEqual(check("personal", work), work);
   assert.throws(() => check(lib.createSpace({ name: "Other" }).id, work), { status: 403 });
-  for (const change of [{ visibleToOthers: false }, { visibleToOthers: true, seesOthers: false }, { seesOthers: true, archived: true }]) {
-    lib.updateSpace(space.id, change);
-    assert.throws(() => check("personal", work), { status: 403 });
-  }
+  lib.updateSpace(space.id, { seesOthers: false, visibleToOthers: false });
+  assert.deepEqual(check("personal", work), work);
+  lib.updateSpace(space.id, { archived: true });
+  assert.throws(() => check("personal", work), { status: 403 });
   assert.throws(() => check("personal", { ...work, environmentId: "unknown" }), { status: 403 });
   assert.throws(() => check(space.id, { threadId: work.threadId }), { status: 403 });
 });
@@ -662,13 +662,14 @@ test("workHosts calls changed when personal guidance syncGrants change", async t
   assert.deepEqual(wh.syncOptions()?.syncGrants, []);
 });
 
-// Sends to paired work hosts and seesOthers Spaces must not stamp excludePersonalGuidance, while seesOthers=false, assigned isolated Spaces, unknown non-personal Spaces, and split-portal callers must keep withholding it.
-test("workspace sends preserve synced Rules & Skills on paired hosts and visible project Spaces", async t => {
+// The switches between Spaces must not take the owner's Rules & Skills from their threads, on a paired host or in a
+// split portal. Archived and unknown Spaces and a caller's own exclusion must keep withholding them.
+test("workspace sends keep the owner's Rules & Skills in every active Space", async t => {
   const environmentId = "paired-work";
   const sent = [];
   const modelSelection = { instanceId: "codex", model: "gpt-5" };
   const threadOf = id => ({ id, modelSelection, runtimeMode: "full-access", lineage: {} });
-  const threads = new Map(["t-personal", "t-project", "t-isolated", "t-assigned-isolated", "t-missing", "t-split-isolated"].map(id => [id, threadOf(id)]));
+  const threads = new Map(["t-personal", "t-project", "t-isolated", "t-assigned-isolated", "t-missing", "t-excluded"].map(id => [id, threadOf(id)]));
   const host = {
     environmentId,
     name: "Paired-Work",
@@ -748,21 +749,17 @@ test("workspace sends preserve synced Rules & Skills on paired hosts and visible
     ["v-isolated", "t-isolated", "isolated", {}],
     ["v-assigned-isolated", "t-assigned-isolated", "personal", {}],
     ["v-missing", "t-missing", "missing", {}],
-    ["v-split-isolated", "t-split-isolated", "personal", { excludePersonalGuidance: true }],
+    ["v-excluded", "t-excluded", "isolated", { excludePersonalGuidance: true }],
   ]) {
     await app.open({ id: viewId, environmentId, threadId, spaceId });
     await app.call(viewId, "send", { text: `hello ${threadId}`, ...extra });
   }
 
-  const byId = new Map(sent.map(row => [row.id, row.payload]));
-  assert.equal(byId.get("t-personal")?.context?.excludePersonalGuidance, undefined);
-  assert.equal(byId.get("t-project")?.context?.excludePersonalGuidance, undefined);
-  assert.equal(byId.get("t-isolated")?.context?.excludePersonalGuidance, true);
-  assert.equal(byId.get("t-assigned-isolated")?.context?.excludePersonalGuidance, true);
-  assert.equal(byId.get("t-missing")?.context?.excludePersonalGuidance, true);
-  assert.equal(byId.get("t-split-isolated")?.context?.excludePersonalGuidance, true);
+  assert.deepEqual(sent.filter(({ payload }) => payload.context?.excludePersonalGuidance).map(row => row.id),
+    ["t-missing", "t-excluded"]);
+  assert.equal(sent.length, 6);
 
-  // Split web portal navigation helper enforces the same Space isolation for host-channel sends.
+  // The split web portal decides the same way for host-channel sends.
   const nav = {
     home: true,
     spaces: [
@@ -779,15 +776,15 @@ test("workspace sends preserve synced Rules & Skills on paired hosts and visible
   };
   assert.equal(excludesPersonalGuidance(nav, { environmentId, threadId: "t-unplaced", spaceId: "personal" }), false);
   assert.equal(excludesPersonalGuidance(nav, { environmentId, threadId: "t-project", spaceId: "personal" }), false);
-  assert.equal(excludesPersonalGuidance(nav, { environmentId, threadId: "t-isolated", spaceId: "personal" }), true);
+  assert.equal(excludesPersonalGuidance(nav, { environmentId, threadId: "t-isolated", spaceId: "personal" }), false);
   assert.equal(excludesPersonalGuidance(nav, { environmentId, threadId: "t-archived", spaceId: "personal" }), true);
-  assert.equal(excludesPersonalGuidance(nav, { environmentId, spaceId: "isolated" }), true);
+  assert.equal(excludesPersonalGuidance(nav, { environmentId, spaceId: "isolated" }), false);
   assert.equal(excludesPersonalGuidance(nav, { environmentId, spaceId: "missing" }), true);
   assert.equal(excludesPersonalGuidance({ home: false, spaces: [], assignments: [] }, { environmentId, threadId: "t-isolated", spaceId: "personal" }), false);
 });
 
-// Existing local Tet home databases must upgrade seszat_personal_threads to include seesOthers project Spaces while excluding isolated, removed, and archived Spaces.
-test("createHome upgrades seszat_personal_threads view for seesOthers project Spaces", async t => {
+// Existing local Tet home databases must upgrade seszat_personal_threads to every active Space, whatever its switches, while excluding removed threads and archived Spaces.
+test("createHome upgrades the seszat_personal_threads view for every active Space", async t => {
   const dir = mkdtempSync(join(tmpdir(), "nostreka-personal-view-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const dbPath = join(dir, "tet.sqlite");
@@ -839,9 +836,9 @@ test("createHome upgrades seszat_personal_threads view for seesOthers project Sp
   const check = new DatabaseSync(dbPath);
   t.after(() => check.close());
   const list = () => check.prepare("SELECT thread_id FROM seszat_personal_threads WHERE environment_id = ? ORDER BY thread_id").all(envId).map(r => r.thread_id);
-  assert.deepEqual(list(), ["t-personal", "t-project"]);
+  assert.deepEqual(list(), ["t-isolated", "t-personal", "t-project"]);
 
-  // Turning seesOthers off on a project Space revokes its eligibility immediately.
-  check.prepare("UPDATE lib_spaces SET seesOthers = 0 WHERE id = 'project'").run();
-  assert.deepEqual(list(), ["t-personal"]);
+  // Archiving a Space takes effect at once.
+  check.prepare("UPDATE lib_spaces SET archived = 1 WHERE id = 'project'").run();
+  assert.deepEqual(list(), ["t-isolated", "t-personal"]);
 });

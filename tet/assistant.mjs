@@ -103,7 +103,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
   const taskReviews = kata && createTaskReviews(db, { home, kata, spaces: lib.spaces, changed });
   const localTime = new Intl.DateTimeFormat("en-GB", { timeZone, dateStyle: "full", timeStyle: "long" });
   const localTimeMinute = new Intl.DateTimeFormat("en-GB", { timeZone, dateStyle: "full", timeStyle: "short" });
-  const people = createPeople(db, { home, memory, conversation, deliver, localTime,
+  const people = createPeople(db, { home, memory, conversation, deliver, localTime, mixedHistory,
     guidance: () => skills.snapshot("personal").context.instructions });
   const turns = new Map();
   const pending = new Map();
@@ -581,6 +581,13 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
   // Whether Space s may read a post of the Tet conversation, by the Space it was made in.
   const readablePost = (s, threadId) => id => !!sql.get`SELECT 1 FROM tet_posts p JOIN lib_access a ON a.source=p.spaceId
     WHERE a.reader=${s} AND p.threadId=${threadId} AND p.kind='tet' AND p.messageId=${id}`;
+
+  // The Tet conversation and its restored copies sit in Personal with posts from every Space. With these options
+  // memory reads there only the posts that Space s may read.
+  function mixedHistory(s) {
+    const contact = conversation.contact();
+    return { contact, canReadPost: readablePost(s, contact?.threadId), canReadBackup: ref => backupWords(s, ref) !== undefined };
+  }
 
   // What a private check finds by meaning and words in everything Tet may read from Space s: the Tet
   // conversation, the person's other threads and imported history.

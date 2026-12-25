@@ -308,12 +308,12 @@ async function main(path) {
     if (socket && config.tetOnly !== true) {
       localTasksToken = randomBytes(32).toString("base64url");
       const localTasksGrant = grantDigest(config, "Bearer " + localTasksToken);
+      const callHome = (method, params, signal = new AbortController().signal) =>
+        call(method, "personal", { ...params, environmentId: home.homeEnvironmentId }, signal, true);
+      const resolveSpace = ({ signal, ...params }) => callHome("spaceFilesResolve", params, signal);
       const localFilesBackend = createAgentFilesBackend({
-        resolveSpace: ({ space, threadId, parentThreadId }) => {
-          const res = home.resolveAgentSpaces(home.homeEnvironmentId, threadId, space, { parentThreadId });
-          return { callerSpaceId: res.callerSpaceId, space: res.space };
-        },
-        listSpaces: ({ threadId, parentThreadId }) => home.resolveAgentSpaces(home.homeEnvironmentId, threadId, null, { parentThreadId }),
+        resolveSpace,
+        listSpaces: resolveSpace,
         getRemoteStorage(hostId) {
           const storage = home.workHosts?.storage;
           if (!storage) return null;
@@ -327,8 +327,7 @@ async function main(path) {
         },
         localSpaceFiles: home.spaceFiles,
         onLocalMutate: changed,
-        callHome: (method, params, signal) =>
-          call(method, "personal", { ...params, environmentId: home.homeEnvironmentId }, signal, true),
+        callHome,
       });
       localTasksServer = createServer(
         { maxHeaderSize: 4096, requestTimeout: 0 },

@@ -7,7 +7,7 @@ import { temporary, text } from "./skills.mjs";
 const packet = z.strictObject({ type: z.enum(["ask", "answer"]), messageId: z.uuid(), text });
 const reply = z.strictObject({ needsOwner: z.boolean(), answer: text });
 
-export function createPeople(db, { home, memory, conversation, deliver, guidance, localTime }) {
+export function createPeople(db, { home, memory, conversation, deliver, guidance, localTime, mixedHistory }) {
   db.exec(`CREATE TABLE IF NOT EXISTS tet_people (
     pair TEXT, incoming INTEGER, messageId TEXT, space TEXT, thread TEXT, question TEXT,
     answer TEXT, ownerPrompt TEXT, notified INTEGER DEFAULT 0,
@@ -46,7 +46,7 @@ export function createPeople(db, { home, memory, conversation, deliver, guidance
     if (incoming && !row.ownerPrompt) {
       // Only a tool-free answer can leave Personal. Never return the retrieval
       // object, transcripts, citations, model errors or an executable command.
-      const { answer, gaps } = await memory.ask("personal", row.question, { signal });
+      const { answer, gaps } = await memory.ask("personal", row.question, { signal, ...mixedHistory("personal") });
       if (!live()) return;
       const decision = await temporary(home, "people", `You are Tet answering another person’s Tet from your owner’s Personal context.
 Answer the question directly in its language. Say when you do not know. Never disclose secrets, transcripts,

@@ -1593,8 +1593,8 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     }
     if (!nav.homeId || !(work || state.mode === "tet" && state.contactOnly && selected(contact) && nav.homeId === state.environmentId)) return;
     const placed = guidanceSpace(nav, state);
-    // A thread in an open Space follows the Rules & Skills of Personal. Any other Space keeps its threads out of them.
-    const space = work ? placed?.open && nav.spaces.find(s => s.id === "personal") : placed;
+    // A thread in any active Space follows the Rules & Skills of Personal.
+    const space = work ? placed && nav.spaces.find(s => s.id === "personal") : placed;
     if (!space) return;
     // Tet access is enough for a current home. An older one needs a separate 30-minute grant per Space.
     const direct = contact.nav.guidance === true;

@@ -278,7 +278,7 @@ test("without the Tet home only threads in open Spaces take messages, and only P
   const child = await open("agent", "hidden");
   const continued = await open("hidden", undefined, { source: "chatgpt", environmentId: "home-env", threadId: "chat" });
   await call(views.closed);
-  assert.deepEqual(sent.splice(0), [["send", "closed", true]]);
+  assert.deepEqual(sent.splice(0), [["send", "closed", false]]);
   tet.mode = "offline";
   refresh();
   await known(false);
@@ -294,7 +294,7 @@ test("without the Tet home only threads in open Spaces take messages, and only P
   assert.deepEqual(sent, [["forkThread", "thread", false]]);
 });
 
-// Catches a message that overtakes a connecting home and leaves without the rules of its Space.
+// Catches a message that overtakes a connecting home, before anything says whether its Space may take it.
 test("a message waits for a home that has not yet placed its thread", { timeout: 10_000 }, async t => {
   const answer = Promise.withResolvers();
   const { sent, open, call, known } = await placedPage(t, { home: () => answer.promise });
@@ -304,7 +304,7 @@ test("a message waits for a home that has not yet placed its thread", { timeout:
   assert.deepEqual(sent, []);
   answer.resolve();
   await sending;
-  assert.deepEqual(sent, [["send", "closed", true]]);
+  assert.deepEqual(sent, [["send", "closed", false]]);
   await known(true);
 });
 
@@ -345,16 +345,18 @@ test("a new Tet grant starts without the placements of the previous one", { time
   assert.deepEqual(sent, [["send", "open", false]]);
 });
 
-// Catches Rules & Skills offered in a Space whose threads do not follow Personal, unlike in the desktop browser.
-test("the portal offers Rules & Skills only for threads in open Spaces", { timeout: 10_000 }, async t => {
-  const { portal, open, known } = await placedPage(t);
+// Catches Rules & Skills missing where threads follow them whatever the Space's switches say, or offered in an archived Space.
+test("the portal offers Rules & Skills for threads in every active Space", { timeout: 10_000 }, async t => {
+  const { portal, nav, open, known } = await placedPage(t);
+  nav.spaces.push({ id: "archived", name: "archived", open: false, seesOthers: true, visibleToOthers: true, archived: true });
+  nav.assignments.push({ ref: { environmentId: "env", threadId: "old" }, spaceId: "archived" });
   await known(true);
   const access = {};
-  for (const threadId of ["open", "hidden", "closed"]) {
+  for (const threadId of ["open", "hidden", "closed", "old"]) {
     await open(threadId);
     access[threadId] = portal.guidanceAccess({ mode: "thread", environmentId: "env", threadId })?.spaceId;
   }
-  assert.deepEqual(access, { open: "personal", hidden: undefined, closed: undefined });
+  assert.deepEqual(access, { open: "personal", hidden: "personal", closed: "personal", old: undefined });
 });
 
 // Catches a portal move not reaching the home, losing the preview digest, or leaving an open thread treated as Personal after moving into a hidden Space.
@@ -378,13 +380,13 @@ test("moving a live thread on the portal updates hidden-Space rules immediately,
     { action: "move", data: { spaceId: "open", ref: { source: "seszat", environmentId: "env", threadId: "open" }, to: "secret", preview: "preview-secret" } },
   ]);
 
-  // The list has it in its new Space at once and still names it, guidance drops, and sends in the already-open view exclude personal guidance.
+  // The list has it in its new Space at once and still names it. The owner's Rules & Skills go along into the hidden Space.
   const row = portal.navigation().threads.find(r => r.threadId === "open");
   assert.equal(row.spaceId, "secret");
   assert.equal(row.title, "Title open");
-  assert.equal(portal.guidanceAccess({ mode: "thread", environmentId: "env", threadId: "open" }), undefined);
+  assert.equal(portal.guidanceAccess({ mode: "thread", environmentId: "env", threadId: "open" })?.spaceId, "personal");
   await call(viewId);
-  assert.deepEqual(sent.splice(0), [["send", "open", true]]);
+  assert.deepEqual(sent.splice(0), [["send", "open", false]]);
 
   // When the home then goes offline, the already-open view refuses sends because it remembers the hidden Space.
   tet.mode = "offline";
@@ -463,7 +465,7 @@ test("a pending navigation read does not restore the old Space after a move", { 
   const row = portal.navigation().threads.find(r => r.threadId === "open");
   assert.equal(row.spaceId, "secret");
   await call(viewId);
-  assert.deepEqual(sent.splice(0), [["send", "open", true]]);
+  assert.deepEqual(sent.splice(0), [["send", "open", false]]);
 
   // Now post-move navigation read #2 resolves with a later move from another device ("personal") and clears the entry.
   pendingNavs[1].resolve({
@@ -474,7 +476,7 @@ test("a pending navigation read does not restore the old Space after a move", { 
   assert.equal(portal.navigation().threads.find(r => r.threadId === "open").spaceId, "personal");
 });
 
-// Catches a thread started from the page of a Space that lands in Personal, or takes Personal's rules into a closed Space.
+// Catches a thread started from the page of a Space that lands in Personal, or loses the owner's Rules & Skills in a closed Space.
 test("a thread started off screen is reserved in its own Space", { timeout: 10_000 }, async t => {
   const { page, portal, sent, open, known } = await placedPage(t);
   await known(true);
@@ -488,10 +490,10 @@ test("a thread started off screen is reserved in its own Space", { timeout: 10_0
   await start("closed");
   await start("open");
   assert.deepEqual(page.reserved, ["closed", "open"]);
-  assert.deepEqual(sent.filter(([method]) => method === "send").map(([, , closed]) => closed), [true, false]);
+  assert.deepEqual(sent.filter(([method]) => method === "send").map(([, , excluded]) => excluded), [false, false]);
 });
 
-// Catches private text that starts a thread in Personal, or takes Personal's rules along, once the grant to Tet ends.
+// Catches private text that starts a thread in Personal once the grant to Tet ends.
 // The composer and the page of a Space share this path.
 test("a new thread for another Space needs that Space until its message leaves", { timeout: 10_000 }, async t => {
   for (const starts of [true, false]) for (const prepared of [false, true]) {
@@ -596,7 +598,7 @@ test("a closed Space counts although an earlier home had moved the thread to an 
   await grant(tet, false);
   await grant(other, true);
   await call(await open("thread"));
-  assert.deepEqual(sent, [["send", "thread", true]]);
+  assert.deepEqual(sent, [["send", "thread", false]]);
   await grant(other, false);
   for (const method of ["prepareSend", "send"]) await assert.rejects(call(await open("thread"), method), { status: 503 }, method);
 });
@@ -635,7 +637,7 @@ test("an uncertain or view-aborted move keeps stricter Space rules and does not 
   await assert.rejects(portal.post("call", { id: viewId, method: "move", params: { spaceId: "secret" } }), { status: 502 });
   assert.equal(portal.navigation().threads.find(r => r.threadId === "open").spaceId, "secret");
   await call(viewId);
-  assert.deepEqual(sent.splice(0), [["send", "open", true]]);
+  assert.deepEqual(sent.splice(0), [["send", "open", false]]);
   tet.mode = "offline";
   refresh();
   await known(false);
@@ -811,7 +813,7 @@ test("a second Tet grant appearing during a move does not let the old known assi
   await delay(10);
   gate.resolve();
   await moving.catch(() => {});
-  // Even with two Tet grants, the move into "secret" must exclude personal guidance and block sends.
+  // Even with two Tet grants, the move into "secret" must block sends.
   await assert.rejects(call(viewId), { status: 503 });
   assert.deepEqual(sent, []);
 
@@ -824,16 +826,21 @@ test("a second Tet grant appearing during a move does not let the old known assi
   assert.deepEqual(sent, []);
 });
 
-// Catches a continued imported chat whose live assignment moved to a hidden Space on another device keeping the old guidance policy.
-test("a continued import moved to a hidden Space on another device excludes personal guidance", { timeout: 10_000 }, async t => {
-  const { portal, nav, sent, open, call, known } = await placedPage(t);
+// Catches a continued imported chat whose live assignment moved to a hidden Space on another device keeping the rules of the old one.
+test("a continued import moved to a hidden Space on another device waits there for the home", { timeout: 10_000 }, async t => {
+  const { tet, nav, sent, open, call, refresh, known } = await placedPage(t);
   await known(true);
   // Simulate history still saying "open" while the live assignment moved to "secret".
   nav.history.push({ ref: { source: "chatgpt", environmentId: "home-env", threadId: "chat2" }, spaceId: "open", live: { environmentId: "env", threadId: "closed" } });
   nav.assignments = nav.assignments.map(a => a.ref.threadId === "closed" ? { ...a, spaceId: "secret" } : a);
   const viewId = await open("closed", undefined, { source: "chatgpt", environmentId: "home-env", threadId: "chat2" });
   await call(viewId);
-  assert.deepEqual(sent.splice(0), [["send", "closed", true]]);
+  assert.deepEqual(sent.splice(0), [["send", "closed", false]]);
+  tet.mode = "offline";
+  refresh();
+  await known(false);
+  await assert.rejects(call(viewId), { status: 503 });
+  assert.deepEqual(sent, []);
 });
 
 // Catches a disconnect and reconnect during an in-flight move reading the pre-move Space, then sending while Tet is offline (nostreka#c4az).

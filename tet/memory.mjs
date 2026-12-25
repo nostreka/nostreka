@@ -186,7 +186,7 @@ export function createMemory({ lib, hosts, home, embeddings }) {
     }
   }
 
-  async function retrieve(spaceId, queries, { thread, signal, visibleThreads, contact, canReadPost, question, workHosts,
+  async function retrieve(spaceId, queries, { thread, signal, visibleThreads, contact, canReadPost, canReadBackup, question, workHosts,
     terms = queries.map(fold), phrase }, mode) {
     const manual = mode === 'manual';
     signal?.throwIfAborted();
@@ -442,13 +442,14 @@ export function createMemory({ lib, hosts, home, embeddings }) {
     const visible = hit => hit && [hit, ...hit.before, ...hit.after].every(row =>
       canRead(row.ref) && row.files.every(file => canRead(file.ref)));
     const readable = row => posts.has(row.ref.messageId) && canReadPost(posts.get(row.ref.messageId));
-    const results = live.filter(visible).filter(hit => {
-      if (!inContact(hit.ref)) return true;
-      if (!readable(hit)) return false;
-      hit.before = hit.before.filter(readable);
-      hit.after = hit.after.filter(readable);
-      return true;
-    });
+    // A passage from a conversation that mixes Spaces, without the posts this Space may not read.
+    function permitted(hit) {
+      const allowed = inContact(hit?.ref ?? {}) ? readable :
+        canReadBackup && hit?.ref?.source === 'backup' ? row => canReadBackup(row.ref) : null;
+      if (!allowed) return hit;
+      return allowed(hit) ? { ...hit, before: hit.before.filter(allowed), after: hit.after.filter(allowed) } : null;
+    }
+    const results = live.filter(visible).map(permitted).filter(Boolean);
     for (const hit of titles.filter(visible)) {
       if (!results.some(other => other.ref.environmentId === hit.ref.environmentId &&
         other.ref.threadId === hit.ref.threadId)) results.push(hit);
@@ -465,7 +466,7 @@ export function createMemory({ lib, hosts, home, embeddings }) {
       hits = [...passages.filter(row => row.first).map(row => row.hit), ...results.filter(hit => !hit.ref.messageId),
         ...passages.filter(row => !row.first).map(row => row.hit)].slice(0, limit);
     } else {
-      const local = localHits(lib, spaceId, queries, thread, around, terms);
+      const local = localHits(lib, spaceId, queries, thread, around, terms).map(permitted).filter(Boolean);
       hits = [...results, ...local].map(hit => ({ hit, rank: score(hit, terms) }))
         .sort((a, b) => b.rank - a.rank || Date.parse(b.hit.createdAt) - Date.parse(a.hit.createdAt))
         .slice(0, limit).map(row => row.hit);
@@ -480,11 +481,11 @@ export function createMemory({ lib, hosts, home, embeddings }) {
       const unchanged = await Promise.all(originals.map(async hit => {
         if (!visible(hit)) return false;
         const { host } = sessions.get(hit.ref.environmentId);
-        return isDeepStrictEqual(hit, await context(host, hit.ref, canRead, around));
+        return isDeepStrictEqual(hit, permitted(await context(host, hit.ref, canRead, around, inContact(hit.ref) ? posts : undefined)));
       }));
       signal?.throwIfAborted();
       return unchanged.every(Boolean) && used.every(hit => hit.ref.source === 'seszat'
-        ? visible(hit) : isDeepStrictEqual(hit, localHit(lib.readHit(spaceId, hit.ref, around), terms)));
+        ? visible(hit) : isDeepStrictEqual(hit, permitted(localHit(lib.readHit(spaceId, hit.ref, around), terms))));
     }
     return { hits, gaps: [...gaps], partial, missed: [...missed], terms, recheck };
   }

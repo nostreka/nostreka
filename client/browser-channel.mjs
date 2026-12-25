@@ -3,12 +3,12 @@ import { createHmac, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-// Called only for a permanent native host after the operator verifies both peers.
+// Called only for an attested installed desktop host after the operator verifies both peers.
 // A new opening invalidates even a prepared approval for the same route.
 export function openBrowserChannel(home, route, channel, current, host, { device, signal }) {
   return browserOpening(home, route.id, host, device, signal, () => channel.active && current() &&
-    route.side === "host" && route.mode === "control" && route.service === "host" && !route.web &&
-    route.expires === undefined && device === route.device);
+    route.side === "host" && route.mode === "control" && route.service === "host" && route.desktop === true &&
+    !route.web && route.expires === undefined && device === route.device);
 }
 
 export function browserOpening(home, idOfRoute, host, device, signal, current) {

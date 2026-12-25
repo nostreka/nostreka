@@ -499,6 +499,7 @@ mod tests {
             service: "storage".into(),
             side: "device".into(),
             web: None,
+            desktop: None,
             session_manager: None,
             guidance: None,
             browser: None,

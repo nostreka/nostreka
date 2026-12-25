@@ -123,7 +123,8 @@ export function routes(open, down) {
           route.expires !== entry.route.expires || route.stun !== entry.route.stun || route.mode !== entry.route.mode ||
           route.service !== entry.route.service || route.device !== entry.route.device ||
           route.host !== entry.route.host || route.side !== entry.route.side ||
-          route.web !== entry.route.web || route.origin !== entry.route.origin ||
+          route.web !== entry.route.web || route.desktop !== entry.route.desktop ||
+          route.origin !== entry.route.origin ||
           route.sessionManager !== entry.route.sessionManager ||
           route.backupWriter !== entry.route.backupWriter || route.tetRouteId !== entry.route.tetRouteId ||
           route.browser?.generation !== entry.route.browser?.generation ||

@@ -536,7 +536,8 @@ impl ConnectClient {
                 return Err(ApiError::malformed());
             }
             let field = |name| grant.get(name);
-            let (secret, token, expires, web) = (field("secret"), field("token"), field("expires"), field("web"));
+            let (secret, token, expires, web, desktop) =
+                (field("secret"), field("token"), field("expires"), field("web"), field("desktop"));
             require(
                 id_value(secret) && id_value(token) && (expires.is_none() || safe_integer(expires).is_some()),
                 403,
@@ -546,6 +547,14 @@ impl ConnectClient {
             } else {
                 require(web.is_none() || (web == Some(&Value::Bool(true)) && service != "tools"), 403)?;
             }
+            require(
+                desktop.is_none()
+                    || (desktop == Some(&Value::Bool(true))
+                        && service == "host"
+                        && web.is_none()
+                        && expires.is_none()),
+                403,
+            )?;
             if service == "peer" {
                 require(
                     web.is_none() && expires.is_none() && field("tetRouteId").is_none() && field("guidance").is_none()
@@ -616,6 +625,7 @@ impl ConnectClient {
                     service: service.into(),
                     side: side.into(),
                     web: web.and_then(Value::as_bool),
+                    desktop: desktop.and_then(Value::as_bool),
                     session_manager: text("sender").filter(|_| session_manage).map(String::from),
                     guidance,
                     browser,
@@ -719,6 +729,27 @@ mod tests {
         let routes = client.routes(&status(&sealed), &owner_id).await.unwrap();
         assert_eq!(routes.len(), 1);
         assert_eq!((routes[0].side.as_str(), routes[0].token.as_str()), ("host", "t".repeat(43).as_str()));
+        assert_eq!(routes[0].desktop, None);
+
+        // Directory-injected `desktop: true` is ignored; only the sealed envelope attests a desktop browser.
+        let mut dir_spoofed = status(&sealed);
+        dir_spoofed["routes"][0]["desktop"] = json!(true);
+        let dir_routes = client.routes(&dir_spoofed, &owner_id).await.unwrap();
+        assert_eq!(dir_routes[0].desktop, None);
+
+        let desktop_grant = json!({ "secret": "s".repeat(43), "token": "t".repeat(43), "desktop": true });
+        let desktop_routes = client.routes(&status(&seal(&purpose, &desktop_grant, [9; 12])), &owner_id).await.unwrap();
+        assert_eq!(desktop_routes[0].desktop, Some(true));
+
+        // Invalid desktop attestation values or combinations are rejected with 403.
+        for bad in [
+            json!({ "secret": "s".repeat(43), "token": "t".repeat(43), "desktop": false }),
+            json!({ "secret": "s".repeat(43), "token": "t".repeat(43), "desktop": true, "web": true }),
+            json!({ "secret": "s".repeat(43), "token": "t".repeat(43), "desktop": true, "expires": now_ms() + 60_000 }),
+        ] {
+            let err = client.routes(&status(&seal(&purpose, &bad, [10; 12])), &owner_id).await.unwrap_err();
+            assert_eq!(err.status, Some(403));
+        }
 
         // A forged directory marker must never turn a phone into a desktop or swap its recipient.
         let purpose = format!("extension/fleet/1/session-manage/{id}/{operator_id}/{device}/manage/host");

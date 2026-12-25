@@ -39,7 +39,8 @@ export function caretaker() {
     hint.textContent = [modes[state.mode][1],
       tasks.length > 0 && (on ? tasks.length === 1 ? t("Working on: ", "Teraz zajmuje się: ") + tasks[0].title + "." : t(`Working on ${countOf(tasks.length)} now.`, `W toku: ${countOf(tasks.length)}.`) :
         t(`Threads that already started will finish ${countOf(tasks.length)}.`, `Rozpoczęte wątki dokończą jeszcze ${countOf(tasks.length)}.`)),
-      on && state.host === false && t("No computer is ready to work right now.", "Żaden komputer nie jest teraz gotowy do pracy."),
+      on && state.host === false && t("It can’t start new work right now: no computer is ready or the models are at their limits. It keeps trying.",
+        "Teraz nie może zacząć nowej pracy: komputer jest niedostępny albo skończyły się limity modeli. Próbuje dalej."),
       on && state.rest && t(`After a failed try it starts nothing new until ${hour.format(new Date(state.rest))}.`, `Po nieudanej próbie nie zaczyna nic nowego do ${hour.format(new Date(state.rest))}.`)].filter(Boolean).join(" ");
   }
 

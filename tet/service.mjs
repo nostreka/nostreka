@@ -552,7 +552,8 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
 
   // A project names the Space that holds it.
   const describeSpace = ({ id, name, description, kataProject, archived, parentId }) =>
-    ({ id, name, description, archived, ...(kataProject && { project: kataProject }), ...(parentId && { space: lib.space(parentId).name }) });
+    ({ id, name, description, archived, ...(kataProject && { project: kataProject }), ...(parentId && { space: lib.space(parentId).name }),
+      ...(caretaker && !kataProject && !parentId && !archived && { caretaker: caretaker.read({ id }).mode }) });
 
   async function listAgentSpaces(caller, { includeArchived = false }, signal) {
     const rows = lib.spaces().filter(row => (includeArchived || !row.archived || row.id === caller.id) && agentSees(caller)(row));
@@ -563,7 +564,7 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
       spaces: rows.map(row => ({ ...describeSpace(row), ...overview?.get(row.id) })) };
   }
 
-  async function editAgentSpace(caller, { space: query, name, description, archived, moveTo }, signal) {
+  async function editAgentSpace(caller, { space: query, name, description, archived, moveTo, caretaker: mode }, signal) {
     if (name !== undefined && (typeof name !== "string" || !name.trim())) fail(400, "Enter a Space name.");
     if (description !== undefined && (typeof description !== "string" || description.trim().length > MAX_DESCRIPTION)) {
       fail(400, `Keep the description under ${MAX_DESCRIPTION} characters.`);
@@ -580,10 +581,14 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
       fail(409, "A Space with this name already exists. It may be archived.");
     }
     if (!row) {
-      if (!name || archived) fail(400, "A new Space needs a name and starts active.");
+      if (!name || archived || mode) fail(400, "A new Space needs a name and starts active, without a caretaker.");
       return describeSpace(await createSpace({ name, description }));
     }
-    if ([name, description, archived, moveTo].every(value => value === undefined)) fail(400, "Nothing to change.");
+    if ([name, description, archived, moveTo, mode].every(value => value === undefined)) fail(400, "Nothing to change.");
+    if (mode !== undefined) {
+      if (!caretaker || isProject || archived || (row.archived && archived !== false)) fail(400, "Only an active Space with projects has a caretaker.");
+      caretaker.set(row, { mode });
+    }
     if (row.id === "personal" && archived) fail(400, "Personal always stays available.");
     const renamed = name !== undefined && name !== row.name;
     if (renamed && row.kataProject) {

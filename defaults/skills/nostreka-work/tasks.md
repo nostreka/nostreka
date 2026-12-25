@@ -72,6 +72,9 @@ changes in `release`. It goes by `nostreka.now`, so an outdated state makes it
 start work that somebody already does. Before you end a turn to wait for a
 check or a build, set `waiting`.
 
+When the person says to get on with a Space without naming a task, set its
+`caretaker` to `act` with `edit_space`. Set it back when they ask.
+
 Record a merge, a release or a finding on the ticket it concerns. Message
 another thread only when it has a step to take, never just to inform it.
 

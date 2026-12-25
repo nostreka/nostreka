@@ -115,7 +115,7 @@ export function createCaretaker(db, { kata, spaces, projectsIn, readers, taskHos
   const end = job => sql.run`UPDATE tet_care_work SET ended=${now()} WHERE id=${job.id}`;
   const rest = spaceId => sql.run`UPDATE tet_care SET rest=${now() + 30 * minute} WHERE spaceId=${spaceId}`;
 
-  // The same command starts at most one thread, so a lost answer is settled by sending it again.
+  // The same command starts at most one thread, so a lost answer is settled by sending it again. Returns whether it was sent.
   async function dispatch(job) {
     try {
       if (job.message) {
@@ -126,15 +126,18 @@ export function createCaretaker(db, { kata, spaces, projectsIn, readers, taskHos
         const { ref, messageId } = await start(job.spaceId, { environmentId: job.environmentId, text: job.text, commandId: job.id }, signal);
         Object.assign(job, { ref, messageId, sent: [messageId], text: undefined });
       }
+      job.refused = undefined;
       save(job);
+      return true;
     } catch (error) {
-      if (signal.aborted) return;
-      // The computer may be away for a while. A refusal, or a day without it, gives the tasks back.
+      if (signal.aborted) return false;
+      // The computer may be away for a while, or its models are at their limits. A refusal, or a day without it, gives the tasks back.
       if ((error.status >= 400 && error.status < 500) || now() - job.startedAt > day) {
         console.warn("The caretaker could not start work:", error.status ?? error.name);
         end(job);
         rest(job.spaceId);
-      }
+      } else if (!job.refused) save(Object.assign(job, { refused: true }));
+      return false;
     }
   }
 
@@ -246,8 +249,10 @@ export function createCaretaker(db, { kata, spaces, projectsIn, readers, taskHos
         ON CONFLICT(uid) DO UPDATE SET starts=starts+1,answer=COALESCE(excluded.answer,answer)`;
       running.push(job);
       used++;
-      await dispatch(job);
+      const sent = await dispatch(job);
       changed();
+      // What stopped this one stops the next one too.
+      if (!sent) break;
     }
   }
 
@@ -282,11 +287,12 @@ export function createCaretaker(db, { kata, spaces, projectsIn, readers, taskHos
     check,
     read(space) {
       const { mode, rest: until } = settings(space.id);
-      let host = true;
+      const jobs = atWork(space.id);
+      let host = !jobs.some(job => job.refused);
       try { taskHost(); } catch { host = false; }
       return { mode, ...(mode !== "off" && until > now() && { rest: new Date(until).toISOString() }), ...(!host && { host }),
-        work: atWork(space.id).map(({ reason, ref, startedAt, tasks }) => ({ reason, startedAt: new Date(startedAt).toISOString(),
-          ...(ref && { environmentId: ref.environmentId, threadId: ref.threadId }), tasks: tasks.map(({ project, ref, title }) => ({ project, ref, title })) })) };
+        work: jobs.filter(job => job.ref).map(({ reason, ref, startedAt, tasks }) => ({ reason, startedAt: new Date(startedAt).toISOString(),
+          environmentId: ref.environmentId, threadId: ref.threadId, tasks: tasks.map(({ project, ref, title }) => ({ project, ref, title })) })) };
     },
     set(space, { mode, language }) {
       if (!modes.includes(mode) || (language !== undefined && !Object.hasOwn(languages, language))) fail(400, "Invalid caretaker setting.");

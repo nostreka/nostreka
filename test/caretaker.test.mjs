@@ -69,6 +69,7 @@ async function openSpace(t, titles) {
     async mode(mode) { caretaker.set(space, { mode, language: "pl" }); await caretaker.check(); },
     async pass(time = 0) { clock.now += time; await caretaker.check(); },
     async restart() { await caretaker.close(); caretaker = open(); },
+    host: () => caretaker.read(space).host,
     work: () => caretaker.read(space).work.map(row => row.tasks.map(task => task.ref)),
   };
 }
@@ -91,16 +92,17 @@ test("a watching caretaker starts only what the person put first", { timeout: 30
 
 // Catches a second thread for the same task after a lost answer or a restart of the home.
 test("a lost answer never starts a task twice", { timeout: 30000 }, async t => {
-  const { refs, sent, set, mode, pass, restart, work, world } = await openSpace(t, ["First"]);
+  const { refs, sent, set, mode, pass, restart, work, host, world } = await openSpace(t, ["First"]);
   await set(refs[0], { priority: 0 });
   world.lose = true;
   await mode("care");
+  assert.deepEqual([work(), host()], [[], false]);
   await restart();
   world.lose = false;
   await pass(minute);
   await pass(minute);
   assert.equal(sent.length, 1);
-  assert.deepEqual(work(), [[refs[0]]]);
+  assert.deepEqual([work(), host()], [[[refs[0]]], undefined]);
 });
 
 // Catches work that stops without a word, endless retries, and an answer nobody picks up.

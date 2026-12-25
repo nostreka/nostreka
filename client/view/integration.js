@@ -72,6 +72,17 @@ export function describeAction(action, t, locale = t("en", "pl")) {
 }
 
 // A quiet catalog can outlive the deadline. Redraw once when the next decision expires.
+// The Spaces a person can open, each with what waits for them there.
+export function spaceChoices(spaces, waiting) {
+  const holders = new Map(spaces.map(s => [s.id, s.parentId ?? s.id])), counts = new Map();
+  for (const { spaceId, action } of waiting) {
+    if (action && (action.status !== "pending" || Date.parse(action.expiresAt) <= Date.now())) continue;
+    const id = holders.get(spaceId);
+    counts.set(id, (counts.get(id) ?? 0) + 1);
+  }
+  return spaces.filter(s => !s.parentId && !s.archived).map(({ id, name }) => ({ id, name, waiting: counts.get(id) ?? 0 }));
+}
+
 export function waitingCount(rows, win, refresh) {
   const now = Date.now();
   let count = 0, next = Infinity;
@@ -207,6 +218,7 @@ export function waitingAction(action, link, el, t, decide, selected, report, loc
 
 // Variant 2a: Spaces with at least two unpinned open threads get headings in catalog order;
 // single-thread Spaces follow below a separator with inline names. Hidden Spaces stay unlabelled.
+// When every thread is in one Space, a heading names it once, except for Personal, the default.
 export function groupOpenThreads(rows, spaces = [], {
   spaceOf = row => row.spaceId,
   waitingOf = row => !!row.waiting,
@@ -237,11 +249,9 @@ export function groupOpenThreads(rows, spaces = [], {
     const space = spaceOfRow.get(row);
     return !!space && (multiSpace || (topSpaces.length > 1 && space.id !== "personal"));
   };
-  if (!topSpaces.length || activeSpaceIds.size <= 1) {
-    return {
-      topSpaces, pinned, groups: [], singles: waitingFirst(unpinned), spaceOfRow, showPinnedSpace, multiSpace,
-      showSingleSpace: topSpaces.length > 1 && activeSpaceIds.size === 1 && !activeSpaceIds.has("personal"),
-    };
+  const onlySpace = topSpaces.length > 1 && activeSpaceIds.size === 1 && !activeSpaceIds.has("personal");
+  if (!topSpaces.length || (activeSpaceIds.size <= 1 && !onlySpace)) {
+    return { topSpaces, pinned, groups: [], singles: waitingFirst(unpinned), spaceOfRow, showPinnedSpace, multiSpace, showSingleSpace: false };
   }
   const buckets = new Map(), hidden = [];
   for (const row of unpinned) {
@@ -252,10 +262,11 @@ export function groupOpenThreads(rows, spaces = [], {
     else buckets.set(space.id, [row]);
   }
   const openSpaces = topSpaces.filter(s => (buckets.get(s.id)?.length ?? 0) > 0);
-  const groups = openSpaces.filter(s => buckets.get(s.id).length >= 2)
+  const grouped = s => onlySpace || buckets.get(s.id).length >= 2;
+  const groups = openSpaces.filter(grouped)
     .map(space => ({ space, rows: waitingFirst(buckets.get(space.id)) }));
   const singles = waitingFirst([
-    ...openSpaces.filter(s => buckets.get(s.id).length === 1).flatMap(s => buckets.get(s.id)),
+    ...openSpaces.filter(s => !grouped(s)).flatMap(s => buckets.get(s.id)),
     ...hidden,
   ]);
   return { topSpaces, pinned, groups, singles, spaceOfRow, showPinnedSpace, showSingleSpace: true, multiSpace };

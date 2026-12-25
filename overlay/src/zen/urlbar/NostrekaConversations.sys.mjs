@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
-import { groupOpenThreads, spaceFoldSummary, waitingAction, waitingCount } from "./NostrekaIntegration.sys.mjs";
+import { groupOpenThreads, spaceChoices, spaceFoldSummary, waitingAction, waitingCount } from "./NostrekaIntegration.sys.mjs";
 import { matchesShortcut, shortcutTooltip } from "./NostrekaShortcuts.sys.mjs";
 import { polish as pl, t } from "./NostrekaLanguage.sys.mjs";
 
@@ -277,7 +277,28 @@ export function installConversations(win, { locale, remoteTabs, parentOf, expand
       input.focus({ preventScroll: true });
     }
   });
-  const spacesButton = button("spaces", "spaces", "Spaces", openSpaces, true);
+  const spacesButton = button("spaces", "spaces", "Spaces", event => {
+    const popup = doc.createXULElement("menupopup");
+    const add = (label, action) => {
+      const item = doc.createXULElement("menuitem");
+      item.setAttribute("label", label);
+      item.addEventListener("command", () => { try { action(); } catch { onError(); } });
+      popup.append(item);
+      return item;
+    };
+    // Tet's own question belongs to the conversation with Tet, not to a Space.
+    const pending = waitingRows(new Set()).rows.filter(row => !row.tet || row.action);
+    for (const { id, name, waiting: count } of spaceChoices(spaces(), pending)) {
+      const item = add(name, () => openSpace(id));
+      if (count) item.setAttribute("acceltext", t(count + " waiting", "czeka " + count));
+    }
+    if (popup.childElementCount) popup.append(doc.createXULElement("menuseparator"));
+    add(t("Manage Spaces", "Zarządzaj Spaces"), openSpaces);
+    doc.getElementById("mainPopupSet").append(popup);
+    popup.addEventListener("popuphidden", () => popup.remove(), { once: true });
+    popup.openPopup(spacesButton, { position: "after_start", triggerEvent: event });
+  }, true);
+  spacesButton.setAttribute("aria-haspopup", "menu");
   spacesButton.hidden = !hasHome();
   const tetButton = element("button", "tet", element("span", "avatar"), element("span", "say"));
   tetButton.addEventListener("click", () => hide());

@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
-// Only device IDs, the computer chosen for new threads and (for a tab session)
-// ciphertext go into Web Storage.
+// Only device IDs, the computer chosen for new threads, the view chosen for threads
+// and (for a tab session) ciphertext go into Web Storage.
 // The non-exportable wrapping keys stay in IndexedDB. Same-origin code can
 // use them, so the origin and its scripts must be trusted.
 export const browserSlot = "nostreka.browser";
 export const signInSlot = "nostreka.sign-in";
 const hostSlot = "nostreka.default-host.";
+const viewSlot = "nostreka.thread-views.";
 const utf8 = new TextEncoder();
 
 async function access(action) {
@@ -47,11 +48,31 @@ export function saveDefaultHost(id, trusted, environmentId) {
   (trusted ? localStorage : sessionStorage).setItem(hostSlot + id, environmentId);
 }
 
+// Chat or Pro: the last choice, and the choices of the threads changed most recently.
+export function threadViews(id, trusted) {
+  try {
+    const { last, threads } = JSON.parse((trusted ? localStorage : sessionStorage).getItem(viewSlot + id));
+    return { last, threads: new Map(threads) };
+  } catch { return { threads: new Map() }; }
+}
+
+export function saveThreadView(id, trusted, threadId, details, threadOnly) {
+  const { last, threads } = threadViews(id, trusted);
+  if (threadId) {
+    threads.delete(threadId);
+    threads.set(threadId, details);
+  }
+  const value = JSON.stringify({ last: threadOnly ? last : details, threads: [...threads].slice(-500) });
+  // Without storage the choice lasts as long as the open thread.
+  try { (trusted ? localStorage : sessionStorage).setItem(viewSlot + id, value); } catch {}
+}
+
 export function forgetDevice(id, trusted) {
   const slot = trusted ? browserSlot : signInSlot;
   const storage = trusted ? localStorage : sessionStorage;
   if (storage.getItem(slot) === id) storage.removeItem(slot);
   storage.removeItem(hostSlot + id);
+  storage.removeItem(viewSlot + id);
   if (!trusted) sessionStorage.removeItem(slot + id);
   return access(store => store.delete(slot + id)).catch(() => {});
 }

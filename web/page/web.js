@@ -2149,8 +2149,11 @@ function update(data, opening) {
     rememberThread(current);
     current.draftScope = view.draft;
     if (current.mode === "thread") {
-      const chosen = current.threadId ? localStorage.getItem(view.draft + ".timelineDetails") : null;
-      current.timelineDetails = (chosen ?? localStorage.getItem(slot + ".timelineDetails")) === "true";
+      if (portal) current.timelineDetails = portal.threadView(current.threadId);
+      else {
+        const chosen = current.threadId ? localStorage.getItem(view.draft + ".timelineDetails") : null;
+        current.timelineDetails = (chosen ?? localStorage.getItem(slot + ".timelineDetails")) === "true";
+      }
     }
     current.fileDraftGrant = view.route.grant;
     current.answerDrafts = view.answers;
@@ -2650,6 +2653,7 @@ bind(async (method, params) => {
     case "newOnComputer": return chooseComputer(environmentId => open({ environmentId }));
     case "draft": if (active) edit(params); return;
     case "timelineDetails":
+      if (portal) return portal.saveThreadView(current.threadId, params.details, params.threadOnly);
       if (!params.threadOnly) localStorage.setItem(slot + ".timelineDetails", params.details);
       if (current.threadId) localStorage.setItem(active.draft + ".timelineDetails", params.details);
       return;

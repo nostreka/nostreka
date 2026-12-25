@@ -208,6 +208,16 @@ export function storageExchange(channel, { activityTimeoutMs = 30_000, writeTime
     move: (space, from, to, { baseRevisionId, expectedKind } = {}, signal) => call("move", { space, from, to, baseRevisionId, expectedKind }, signal),
     remove: (space, path, { baseRevisionId, expectedKind, recursive } = {}, signal) =>
       call("remove", { space, path, baseRevisionId, expectedKind, recursive }, signal),
+    trash: (space, path, { baseRevisionId, expectedKind, operationId } = {}, signal) =>
+      call("trash", { space, path, baseRevisionId, expectedKind, operationId }, signal),
+    deletePreview: (space, path, { expectedKind } = {}, signal) =>
+      call("deletePreview", { space, path, expectedKind }, signal),
+    deletePermanently: (space, path, { confirmToken, operationId } = {}, signal) =>
+      call("deletePermanently", { space, path, confirmToken, operationId }, signal),
+    deletionStatus: (space, { operationId, path } = {}, signal) =>
+      call("deletionStatus", { space, operationId, path }, signal),
+    deletedTexts: (space, { cursor, limit } = {}, signal) =>
+      call("deletedTexts", { space, cursor, limit }, signal),
     uploadStart: (space, { path, baseRevisionId, size, sha256 } = {}, signal) =>
       call("uploadStart", { space, path, baseRevisionId, size, sha256 }, signal),
     uploadStatus: (space, uploadId, signal) => call("uploadStatus", { space, uploadId }, signal),
@@ -219,8 +229,8 @@ export function storageExchange(channel, { activityTimeoutMs = 30_000, writeTime
     uploadAbort: (space, uploadId, signal) => call("uploadAbort", { space, uploadId }, signal),
     undoList: (space, path, signal) => call("undoList", { space, path }, signal),
     undoRead: (space, path, revisionId, signal) => call("undoRead", { space, path, revisionId }, signal),
-    undoRestore: (space, path, revisionId, { baseRevisionId } = {}, signal) =>
-      call("undoRestore", { space, path, revisionId, baseRevisionId }, signal),
+    undoRestore: (space, path, revisionId, { baseRevisionId, toPath } = {}, signal) =>
+      call("undoRestore", { space, path, revisionId, baseRevisionId, ...(toPath !== undefined ? { toPath } : {}) }, signal),
   };
 }
 

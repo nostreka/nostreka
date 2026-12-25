@@ -54,6 +54,7 @@ const paths = {
   watch: "M5 10a7 7 0 1 1 14 0c0 3 1 5 2 7H3c1-2 2-4 2-7M10 20q2 2 4 0",
   bookmark: "M5 3h14v18l-7-5-7 5z",
   fleet: "M4 6h16v10H4zM2 19h20M8 10h2m4 0h2",
+  history: "M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5M12 7v5l3 2",
 };
 
 export function icon(name) {

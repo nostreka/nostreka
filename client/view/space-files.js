@@ -187,30 +187,399 @@ export function spaceFiles(container, space, initial, fileList, refreshStorage) 
     }
   }
 
-  function remove(entry) {
-    const directory = entry.kind === "directory";
-    const history = t("You can restore this file from its text history.", "Plik możesz przywrócić z historii tekstu.");
-    const bin = t("Recovery depends on your cloud provider’s recycle bin or a folder backup.",
-      "Odzyskanie zależy od kosza w chmurze lub kopii zapasowej folderu.");
-    confirm(removeLabel + " “" + entry.name + "”?", [
-      el("p", "", directory && t("This deletes everything in the folder. ", "Usuniesz całą zawartość folderu. "), entry.canUndoDelete ? history : bin),
-    ], removeLabel, async () => {
-      const { path } = entry;
-      const { undoRevisionId } = await request("spaceFilesRemove", {
-        path, expectedKind: directory ? "folder" : "file", baseRevisionId: entry.revisionId, recursive: directory,
-      });
+  const computerName = () => listing?.computer?.name || t("the storage computer", "komputerze z plikami");
+  const isUncertainError = error => !error?.status || error.status === 502 || error.status === 503 || error.status === 504;
+
+  function openRestoreCollision(origPath, revisionId, suggestedName, onRestored) {
+    const dir = parentPath(origPath);
+    const origName = origPath.split("/").pop();
+    const input = field(t("File name", "Nazwa pliku"), false, suggestedName);
+    const box = confirm(t(`“${origName}” already exists`, `Plik „${origName}” już istnieje`), [
+      el("p", "", t("It will stay as it is. Enter a name for the restored file.",
+        "Zostanie bez zmian. Podaj nazwę dla przywracanego pliku.")),
+      input,
+    ], t("Restore", "Przywróć"), async () => {
+      const value = input.value.trim();
+      if (!value || /[/\\]/.test(value)) throw new Error(t("Enter a name.", "Podaj nazwę."));
+      const toPath = childPath(dir, value);
+      const res = await request("spaceFilesUndoRestore", { path: origPath, revisionId, toPath });
+      if (res?.outcome === "exists") {
+        input.value = res.suggestedName || value;
+        input.select();
+        throw new Error(t(`“${value}” already exists. Try another name.`,
+          `Plik „${value}” już istnieje. Podaj inną nazwę.`));
+      }
       void refreshStorage();
-      undoPath = undoRevisionId && path;
-      const undo = undoRevisionId && button(t("Undo", "Cofnij"), async () => {
-        await request("spaceFilesUndoRestore", { path, revisionId: undoRevisionId, baseRevisionId: null });
-        void refreshStorage();
-        undoPath = undefined;
-        notice();
-        await load();
-      }, "accent");
-      notice(t("Deleted ", "Usunięto ") + entry.name + ". " + (undo ? history : bin), ...(undo ? [undo] : []));
       await load();
+      onRestored?.(res?.path || toPath);
+    });
+    input.select();
+    return box;
+  }
+
+  async function restoreFromUndo(origPath, revisionId, { fromTrash = false, onRestored } = {}) {
+    const res = await request("spaceFilesUndoRestore", { path: origPath, revisionId, toPath: origPath });
+    if (res?.outcome === "exists") {
+      openRestoreCollision(origPath, revisionId, res.suggestedName, restoredPath => {
+        if (onRestored) return onRestored(restoredPath);
+        const name = restoredPath.split("/").pop();
+        notice(fromTrash
+          ? t(`Restored “${name}” from text history. The copy in the Trash is still there.`,
+              `Przywrócono „${name}” z historii tekstu. Kopia w Koszu została.`)
+          : t(`Restored “${restoredPath}”.`, `Przywrócono „${restoredPath}”.`),
+        button(t("Open", "Otwórz"), () => request("openSpace", { spaceId: space.id, document: { name: restoredPath } }), "accent"));
+      });
+      return false;
+    }
+    void refreshStorage();
+    undoPath = undefined;
+    await load();
+    const restoredPath = res?.path || origPath;
+    if (onRestored) {
+      onRestored(restoredPath);
+    } else {
+      const name = restoredPath.split("/").pop();
+      notice(fromTrash
+        ? t(`Restored “${name}” from text history. The copy in the Trash is still there.`,
+            `Przywrócono „${name}” z historii tekstu. Kopia w Koszu została.`)
+        : t(`Restored “${restoredPath}”.`, `Przywrócono „${restoredPath}”.`),
+      button(t("Open", "Otwórz"), () => request("openSpace", { spaceId: space.id, document: { name: restoredPath } }), "accent"));
+    }
+    return true;
+  }
+
+  function showTrashedNotice(entry, result) {
+    const host = result?.computer?.name || computerName();
+    const loc = result?.location || t("Trash", "Kosz");
+    const undoRevisionId = result?.undoRevisionId;
+    undoPath = undoRevisionId && entry.path;
+    const undo = undoRevisionId && button(t("Undo", "Cofnij"), async () => {
+      try {
+        await restoreFromUndo(entry.path, undoRevisionId, { fromTrash: true });
+      } catch (error) {
+        report(error);
+      }
+    }, "accent");
+    const msg = t(`Moved “${entry.name}” to the Trash on ${host}: ${loc}`,
+      `Przeniesiono „${entry.name}” do Kosza na komputerze ${host}: ${loc}`);
+    const detail = undo ? " " + t("Undo restores the text from Nostreka’s history, not from the Trash.",
+      "„Cofnij” przywraca tekst z historii Nostreki, nie z Kosza.") : "";
+    notice(msg + detail, ...(undo ? [undo] : []));
+  }
+
+  function showPermanentDeletedNotice(entry, result) {
+    const undoRevisionId = result?.undoRevisionId;
+    undoPath = undoRevisionId && entry.path;
+    const undo = undoRevisionId && button(t("Undo", "Cofnij"), async () => {
+      try {
+        await restoreFromUndo(entry.path, undoRevisionId, { fromTrash: false });
+      } catch (error) {
+        report(error);
+      }
+    }, "accent");
+    notice(t(`Permanently deleted “${entry.name}”.`, `Usunięto trwale „${entry.name}”.`), ...(undo ? [undo] : []));
+  }
+
+  async function checkDeletionStatus(entry, operationId, mode) {
+    notice(t(`Checking whether “${entry.name}” was deleted…`, `Sprawdzam, czy „${entry.name}” usunięto…`));
+    try {
+      const st = await request("spaceFilesDeletionStatus", { operationId, path: entry.path });
+      if (st?.state === "done" && st.result) {
+        void refreshStorage();
+        await load();
+        if (st.result.outcome === "trashed") return showTrashedNotice(entry, st.result);
+        if (st.result.outcome === "deleted") return showPermanentDeletedNotice(entry, st.result);
+        if (st.result.outcome === "partial") {
+          return notice(t(`Only part of “${entry.name}” was deleted. Files left: ${st.result.remaining}.`,
+            `Usunięto tylko część folderu „${entry.name}”. Zostało plików: ${st.result.remaining}.`));
+        }
+        if (st.result.outcome === "not-trashed") return openPermanentDelete(entry, st.result);
+      }
+      if (st?.state === "not-done" || st?.exists) {
+        await load();
+        return notice(t(`“${entry.name}” is still here. Nothing was deleted.`,
+          `„${entry.name}” nadal tu jest. Nic nie usunięto.`),
+        button(t("Try again", "Spróbuj ponownie"), () => mode === "trash" ? trashEntry(entry) : openPermanentDelete(entry), "accent"));
+      }
+      await load();
+      notice(t(`“${entry.name}” is no longer here, but it’s unclear whether it’s in the Trash.`,
+        `„${entry.name}” już tu nie ma, ale nie wiadomo, czy jest w Koszu.`));
+    } catch {
+      const host = computerName();
+      notice(t(`It’s unclear whether “${entry.name}” was deleted. ${host} is offline.`,
+        `Nie wiadomo, czy „${entry.name}” usunięto. ${host} jest offline.`),
+      button(t("Check", "Sprawdź"), () => void checkDeletionStatus(entry, operationId, mode), "accent"));
+    }
+  }
+
+  function formatSummary(entry, summary) {
+    const directory = entry.kind === "directory";
+    const lines = [];
+    if (directory) {
+      lines.push(el("p", "", t(
+        `Everything inside will be gone. Files: ${summary.files} · Folders: ${summary.folders} · ${sizeLabel(summary.bytes)}`,
+        `Zniknie cała zawartość. Pliki: ${summary.files} · Foldery: ${summary.folders} · ${sizeLabel(summary.bytes)}`,
+      )));
+    } else {
+      lines.push(el("p", "", t(`This file will be gone (${sizeLabel(summary.bytes)}).`,
+        `Zniknie ten plik (${sizeLabel(summary.bytes)}).`)));
+    }
+    if (summary.textsKept > 0 && summary.textsKept >= summary.files && summary.files > 0) {
+      lines.push(el("p", "muted", t("The text stays in Nostreka’s history.", "Tekst zostanie w historii Nostreki.")));
+    } else if (summary.textsKept > 0) {
+      lines.push(el("p", "muted", t(
+        `Texts kept in Nostreka’s history: ${summary.textsKept}. The rest can’t be recovered.`,
+        `W historii Nostreki zostaną teksty: ${summary.textsKept}. Reszty nie da się odzyskać.`,
+      )));
+    } else {
+      lines.push(el("p", "muted", t("Nostreka won’t keep a copy.", "Nostreka nie zachowa kopii.")));
+    }
+    return lines;
+  }
+
+  function reasonLine(entry, reason, detail, host) {
+    const directory = entry.kind === "directory";
+    if (reason === "no-trash") {
+      return directory
+        ? t(`The drive with this folder on ${host} has no Trash.`, `Dysk z tym folderem na komputerze ${host} nie ma Kosza.`)
+        : t(`The drive with this file on ${host} has no Trash.`, `Dysk z tym plikiem na komputerze ${host} nie ma Kosza.`);
+    }
+    if (reason === "no-access") {
+      return t(`Nostreka can’t access the Trash on ${host}.`, `Nostreka nie ma dostępu do Kosza na komputerze ${host}.`);
+    }
+    return t(`Couldn’t move this to the Trash on ${host}. ${detail || ""}`,
+      `Nie udało się przenieść do Kosza na komputerze ${host}. ${detail || ""}`).trim();
+  }
+
+  function openChangedDeleteDialog(entry, changed) {
+    const directory = entry.kind === "directory";
+    const title = directory
+      ? t(`The contents of “${entry.name}” changed`, `Zawartość „${entry.name}” się zmieniła`)
+      : t(`“${entry.name}” changed`, `„${entry.name}” zmienił się`);
+    const sections = [el("p", "", t("Nothing was deleted. Since you confirmed:", "Nic nie usunięto. Od potwierdzenia:"))];
+    function addGroup(label, group) {
+      if (!group?.count) return;
+      const items = group.paths.map(p => el("div", "", p));
+      if (group.count > group.paths.length) {
+        items.push(el("small", "muted", t(`and ${group.count - group.paths.length} more`,
+          `i jeszcze ${group.count - group.paths.length}`)));
+      }
+      sections.push(el("div", "stack upload-paths", el("strong", "", label), ...items));
+    }
+    addGroup(t("New", "Nowe"), changed.added);
+    addGroup(t("Modified", "Zmienione"), changed.modified);
+    addGroup(t("Removed", "Usunięte"), changed.removed);
+    confirm(title, sections, t("Delete permanently anyway", "Usuń trwale mimo zmian"), async () => {
+      await executePermanentDelete(entry, changed.confirmToken);
     }, true);
+  }
+
+  async function executePermanentDelete(entry, confirmToken) {
+    const operationId = crypto.randomUUID();
+    try {
+      const result = await request("spaceFilesDeletePermanently", {
+        path: entry.path,
+        confirmToken,
+        operationId,
+      });
+      if (result?.outcome === "changed") {
+        queueMicrotask(() => openChangedDeleteDialog(entry, result));
+        return;
+      }
+      void refreshStorage();
+      await load();
+      if (result?.outcome === "partial") {
+        notice(t(`Only part of “${entry.name}” was deleted. Files left: ${result.remaining}.`,
+          `Usunięto tylko część folderu „${entry.name}”. Zostało plików: ${result.remaining}.`));
+        return;
+      }
+      showPermanentDeletedNotice(entry, result);
+    } catch (error) {
+      if (isUncertainError(error)) {
+        queueMicrotask(() => void checkDeletionStatus(entry, operationId, "permanent"));
+        return;
+      }
+      throw error;
+    }
+  }
+
+  function openPermanentDelete(entry, initial = null) {
+    const body = el("div", "stack");
+    let token = initial?.confirmToken ?? null;
+    if (initial) {
+      const host = initial.computer?.name || computerName();
+      if (initial.reason) {
+        body.append(el("p", "warning", reasonLine(entry, initial.reason, initial.detail, host)),
+          el("p", "muted", t("Nothing was deleted.", "Nic nie usunięto.")));
+      }
+      body.append(...formatSummary(entry, initial.summary));
+    } else {
+      body.append(el("p", "muted", t("Checking contents…", "Sprawdzam zawartość…")));
+    }
+    const box = confirm(t(`Delete “${entry.name}” permanently?`, `Usunąć trwale „${entry.name}”?`),
+      [body], t("Delete permanently", "Usuń trwale"), async () => {
+        if (!token) throw new Error(t("Still checking contents.", "Trwa sprawdzanie zawartości."));
+        await executePermanentDelete(entry, token);
+      }, true);
+    const accept = box.querySelector(".danger, .primary");
+    if (!token && accept) {
+      accept.disabled = true;
+      const directory = entry.kind === "directory";
+      void request("spaceFilesDeletePreview", {
+        path: entry.path,
+        expectedKind: directory ? "folder" : "file",
+      }).then(preview => {
+        if (!box.isConnected) return;
+        token = preview.confirmToken;
+        body.replaceChildren(...formatSummary(entry, preview.summary));
+        accept.disabled = false;
+      }, error => {
+        if (!box.isConnected) return;
+        body.replaceChildren(el("p", "warning", hostError(error.message)));
+      });
+    }
+  }
+
+  async function trashEntry(entry) {
+    if (!listing?.trash) {
+      const host = computerName();
+      return notice(t(`Update Nostreka on ${host} to delete files to the Trash.`,
+        `Zaktualizuj Nostrekę na komputerze ${host}, żeby usuwać pliki do Kosza.`));
+    }
+    const directory = entry.kind === "directory";
+    const operationId = crypto.randomUUID();
+    try {
+      const result = await request("spaceFilesTrash", {
+        path: entry.path,
+        expectedKind: directory ? "folder" : "file",
+        baseRevisionId: entry.revisionId,
+        operationId,
+      });
+      if (result?.outcome === "not-trashed") {
+        openPermanentDelete(entry, result);
+        return;
+      }
+      void refreshStorage();
+      await load();
+      showTrashedNotice(entry, result);
+    } catch (error) {
+      if (error?.status === 409) {
+        await load();
+        return notice(t(`“${entry.name}” changed in the meantime. Nothing was deleted.`,
+          `„${entry.name}” zmienił się w międzyczasie. Nic nie usunięto.`));
+      }
+      if (isUncertainError(error)) {
+        await checkDeletionStatus(entry, operationId, "trash");
+        return;
+      }
+      report(error);
+    }
+  }
+
+  function remove(entry) {
+    void trashEntry(entry);
+  }
+
+  function openDeletedTexts() {
+    const filterInput = field(t("Filter deleted texts", "Filtruj usunięte teksty"));
+    filterInput.type = "search";
+    const listEl = el("div", "version-list scroll");
+    const previewEl = el("div", "version-diff scroll");
+    const restoreBtn = writable && button(t("Restore", "Przywróć"), async () => {
+      if (!selectedRow) return;
+      restoreBtn.disabled = true;
+      try {
+        const done = await restoreFromUndo(selectedRow.path, selectedRow.revisionId, {
+          fromTrash: false,
+          onRestored: restoredPath => {
+            box.close();
+            notice(t(`Restored “${restoredPath}”.`, `Przywrócono „${restoredPath}”.`),
+              button(t("Open", "Otwórz"), () => request("openSpace", { spaceId: space.id, document: { name: restoredPath } }), "accent"));
+          },
+        });
+        if (!done) restoreBtn.disabled = false;
+      } catch (error) {
+        restoreBtn.disabled = false;
+        report(error);
+      }
+    }, "primary");
+    if (restoreBtn) restoreBtn.disabled = true;
+    const header = el("p", "muted", t(
+      `Text history in Nostreka. For other files, look in the Trash on ${computerName()}.`,
+      `Historia tekstu w Nostrece. Innych plików szukaj w Koszu na komputerze ${computerName()}.`,
+    ));
+    const body = el("div", "version-body", listEl, previewEl);
+    const controls = el("div", "row", filterInput, restoreBtn);
+    filterInput.className = "grow";
+    const box = dialog(t("Deleted texts", "Usunięte teksty"), header, controls, body);
+    let allRows = [];
+    let selectedRow = null;
+
+    async function selectRow(row) {
+      selectedRow = row;
+      if (restoreBtn) restoreBtn.disabled = true;
+      for (const btn of listEl.querySelectorAll("button")) {
+        btn.setAttribute("aria-pressed", String(btn.dataset.rev === row.revisionId));
+      }
+      previewEl.replaceChildren(el("p", "muted", t("Loading…", "Wczytywanie…")));
+      try {
+        const snap = await request("spaceFilesUndoRead", { path: row.path, revisionId: row.revisionId });
+        if (selectedRow?.revisionId !== row.revisionId || !box.isConnected) return;
+        if (snap.binary) {
+          previewEl.replaceChildren(el("p", "muted", t("No preview available.", "Podgląd niedostępny.")));
+        } else {
+          const pre = el("pre", "deleted-text-preview");
+          pre.textContent = snap.text ?? "";
+          previewEl.replaceChildren(el("small", "muted", row.path + " · " + date(row.deletedAt)), pre);
+        }
+        if (restoreBtn) restoreBtn.disabled = false;
+      } catch (error) {
+        previewEl.replaceChildren(el("p", "warning", hostError(error.message)));
+      }
+    }
+
+    function renderRows() {
+      const q = filterInput.value.trim().toLocaleLowerCase();
+      const visible = allRows.filter(r => r.path.toLocaleLowerCase().includes(q));
+      if (!visible.length) {
+        listEl.replaceChildren(el("p", "muted", q ? t("No matches.", "Brak wyników.") : t("No deleted texts.", "Brak usuniętych tekstów.")));
+        previewEl.replaceChildren();
+        selectedRow = null;
+        if (restoreBtn) restoreBtn.disabled = true;
+        return;
+      }
+      listEl.replaceChildren(...visible.map(r => {
+        const name = r.path.split("/").pop();
+        const dir = parentPath(r.path);
+        const btn = button(el("span", "stack",
+          el("strong", "truncate", name),
+          el("small", "muted", [dir, date(r.deletedAt), sizeLabel(r.size)].filter(Boolean).join(" · "))),
+        () => void selectRow(r));
+        btn.dataset.rev = r.revisionId;
+        btn.setAttribute("aria-pressed", String(selectedRow?.revisionId === r.revisionId));
+        return btn;
+      }));
+      if (!selectedRow || !visible.some(r => r.revisionId === selectedRow.revisionId)) {
+        void selectRow(visible[0]);
+      }
+    }
+
+    filterInput.oninput = renderRows;
+    listEl.replaceChildren(el("p", "muted", t("Loading…", "Wczytywanie…")));
+    void request("spaceFilesDeletedTexts", {}).then(res => {
+      if (!box.isConnected) return;
+      if (res?.computer?.name) {
+        header.textContent = t(
+          `Text history in Nostreka. For other files, look in the Trash on ${res.computer.name}.`,
+          `Historia tekstu w Nostrece. Innych plików szukaj w Koszu na komputerze ${res.computer.name}.`,
+        );
+      }
+      allRows = res?.rows ?? [];
+      renderRows();
+    }, error => {
+      if (!box.isConnected) return;
+      listEl.replaceChildren(el("p", "warning", hostError(error.message)));
+    });
   }
 
   function edit(entry, move = false, directory = false) {
@@ -275,11 +644,12 @@ export function spaceFiles(container, space, initial, fileList, refreshStorage) 
     const modified = el("small", "", shortDate.format(entry.mtimeMs));
     modified.title = date(entry.mtimeMs);
     const menu = tool(t("Actions", "Opcje") + " · " + entry.name, "more", () => {
-      dialog(entry.name, !directory && details(entry),
+      const box = dialog(entry.name, !directory && details(entry),
         !directory && button(downloadLabel, () => download(entry), "choice", "down"),
         writable && button(t("Rename", "Zmień nazwę"), () => edit(entry), "choice"),
         writable && button(t("Move", "Przenieś"), () => edit(entry, true), "choice"),
-        writable && button(removeLabel, () => remove(entry), "choice danger"));
+        writable && button(removeLabel, () => { box.close(); remove(entry); }, "choice danger"),
+        writable && button(t("Delete permanently…", "Usuń trwale…"), () => { box.close(); openPermanentDelete(entry); }, "choice danger"));
     });
     return el("div", "file-row", open, el("small", "", !directory && sizeLabel(entry.size)), modified,
       writable ? menu : !directory && tool(downloadLabel + " · " + entry.name, "down", () => download(entry)));
@@ -369,6 +739,7 @@ export function spaceFiles(container, space, initial, fileList, refreshStorage) 
     }
   }
 
+  actions.append(tool(t("Deleted texts", "Usunięte teksty"), "history", openDeletedTexts));
   if (writable) {
     const pick = Object.assign(el("input"), { type: "file", multiple: true, hidden: true });
     pick.onchange = () => {

@@ -55,6 +55,7 @@ export function createStorageStore({
   onChange = () => {},
   fs: fsImpl = fs,
   isDataless,
+  trashItem,
   now,
 } = {}) {
   const resolvedHome = resolve(home);
@@ -91,6 +92,7 @@ export function createStorageStore({
   const spaceFiles = createSpaceFiles(db, {
     tetDir: storageDir,
     localHostId: effectiveHostId,
+    localHostName: effectiveName,
     nostrekaHome: resolvedHome,
     enableDefaultRoot: false,
     roots: cfg.storageRoots,
@@ -98,6 +100,7 @@ export function createStorageStore({
     onChange: notifyChange,
     fs: fsImpl,
     isDataless,
+    trashItem,
     now,
   });
 

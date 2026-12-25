@@ -420,7 +420,7 @@ class SidebarSync {
       if (name === "tabs") this.#local.joinPending = true;
       else if (this.#local.places?.[name]) this.#local.places[name].paused = true;
     }
-    return this.#change(async () => {
+    const apply = async () => {
       if (!this.connected || !["tabs", ...collections].includes(name)) throw new Error("Choose what to sync.");
       if (enabled) await this.#join();
       const place = this.#local.places?.[name];
@@ -436,6 +436,11 @@ class SidebarSync {
       await this.#save();
       this.#status(this.status);
       this.changed();
+    };
+    // Another computer may write the shared data at the same moment. The choice is only about this one.
+    return this.#change(apply).catch(error => {
+      if (error.status !== 409) throw error;
+      return this.#change(apply);
     });
   }
 
@@ -1654,6 +1659,12 @@ class SidebarSync {
     const next = { ...state, version: 1, items };
     const places = { ...this.#local.places };
     const changes = await this.#mergePlaces(state, next, places);
+    // Something was turned off since the read. Start over without it.
+    if (tabs !== this.tabs || collections.some(name => next[name] !== state[name] && !this.choice(name).enabled)) {
+      this.#dirty = true;
+      for (const name of collections) this.#changes.add(name);
+      return;
+    }
     if (!same(items, state.items) || collections.some(name => next[name] !== state[name])) {
       await this.#client.write(revision, next);
       this.#latest = { state: next, revision: revision + 1 };

@@ -2215,7 +2215,7 @@ export function start(mark) {
     message("grantHint", unavailable.length ? unavailable.join(" · ") + " — " + t(
       "Grant access in Fleet on a computer that already syncs this data.",
       "Nadaj dostęp we Flocie na komputerze, który już synchronizuje te dane.")
-      : !waiting || current === "protected" ? ""
+      : !waiting || ["protected", "assignments", "unavailable"].includes(current) ? ""
       : !sync.fleet ? t("Unlock Fleet to turn on more.", "Odblokuj Flotę, żeby włączyć więcej.")
       : offline() ? t("You can turn on more when Connect is reachable.", "Więcej włączysz, gdy wróci połączenie z Connect.") : "");
   }

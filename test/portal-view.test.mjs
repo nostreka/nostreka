@@ -16,7 +16,7 @@ import { createPages } from "../build/seszat/tet/pages.mjs";
 import { createLibrary } from "../build/seszat/tet/library.mjs";
 import { createIdeas } from "../build/seszat/tet/ideas.mjs";
 import { workspace } from "../build/seszat/client/workspace.mjs";
-import { threadNavigation } from "../build/seszat/web/host.mjs";
+import { connect, threadNavigation } from "../build/seszat/web/host.mjs";
 import { serveContact, serveDevice } from "../build/seszat/web/channel.mjs";
 import { applyViewDelta, forgetGuidance } from "../build/seszat/web/page/bridge.js";
 import { describeAction, waitingAction } from "../client/view/integration.js";
@@ -1211,4 +1211,69 @@ test("web channel forwards live-thread previewMove and move to the Tet home", as
   lib.move(ref, work.id, { commit: true });
   await assert.rejects(request("previewMove", { spaceId: "personal", ref, to: work.id }), { status: 404 });
   assert.equal(await listed(), work.id);
+});
+
+// Passing an AbortSignal from the standalone HTTP listener must not opt into the remote portal's initial projection wait.
+test("standalone web open returns immediately with an AbortSignal while remote channels still wait", { timeout: 5000 }, async t => {
+  const ref = { environmentId: "home", threadId: "conversation" };
+  const messages = [{ id: "m-1", ref, text: "Hello" }];
+  const ok = value => ({ status: 200, data: { value } });
+  function makeHost(remote) {
+    let release, opens = 0;
+    const tet = { homeEnvironmentId: "home", async request({ method, params }) {
+      if (method === "changes") return new Promise(() => {});
+      if (method === "panel") return ok({ notifications: [], watches: [], jobs: [], helpers: [] });
+      if (method === "catalog") return ok({ assignments: [], homeEnvironmentId: "home", available: true, spaces: [{ id: "personal" }] });
+      if (method === "history") return ok({ messages: [], live: ref });
+      if (method === "contact") {
+        if (params.after) return new Promise(() => {});
+        opens++;
+        await new Promise(resolve => { release = resolve; });
+        return ok({ ref, version: 1, messages, requests: [] });
+      }
+      throw new Error(method);
+    } };
+    const app = connect({ hosts: [], tet, remote }, () => true);
+    t.after(() => app.dispose());
+    return { app, release: () => release?.(), opens: () => opens };
+  }
+
+  const client = { id: "browser" };
+  const local = makeHost(false);
+  await local.app.ensureHome();
+  const localSignal = new AbortController();
+  const opened = await local.app.open(client, { mode: "tet", spaceId: "personal" }, localSignal.signal);
+  assert.equal(opened.state.loading, true);
+  assert.deepEqual(opened.state.messages, []);
+  const poll = local.app.request(client, "poll", { id: opened.id, after: opened.version, seen: opened.revision, delta: true }, localSignal.signal);
+  local.release();
+  const next = await poll;
+  const applied = applyViewDelta(opened.state, opened.version, next.delta);
+  assert.equal(applied.loading, false);
+  assert.deepEqual(applied.messages, messages);
+  await local.app.request(client, "close", { id: opened.id }, localSignal.signal);
+
+  // Disconnect cancellation still rejects and releases the view on standalone open.
+  const cancelled = new AbortController();
+  cancelled.abort(new DOMException("Disconnected", "AbortError"));
+  await assert.rejects(local.app.open(client, { mode: "tet", spaceId: "personal" }, cancelled.signal), { name: "AbortError" });
+
+  // Remote portal channels keep waiting briefly so a quick projection fits in the opening reply.
+  const portal = makeHost(true);
+  await portal.app.ensureHome();
+  const portalSignal = new AbortController();
+  const pending = portal.app.open(client, { mode: "tet", spaceId: "personal" }, portalSignal.signal);
+  while (portal.opens() === 0) await setImmediate();
+  portal.release();
+  const populated = await pending;
+  assert.equal(populated.state.loading, false);
+  assert.deepEqual(populated.state.messages, messages);
+  await portal.app.request(client, "close", { id: populated.id }, portalSignal.signal);
+
+  // Aborting a remote open mid-wait still rejects without leaking the view.
+  const midAbort = new AbortController();
+  const waiting = portal.app.open(client, { mode: "tet", spaceId: "personal" }, midAbort.signal);
+  while (portal.opens() < 2) await setImmediate();
+  midAbort.abort(new DOMException("Disconnected", "AbortError"));
+  await assert.rejects(waiting, { name: "AbortError" });
 });

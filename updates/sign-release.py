@@ -56,7 +56,7 @@ def mar_database(work):
     return {"NOSTREKA_MAR_DATABASE": str(database), "NOSTREKA_MAR_NICKNAME": NICKNAME}
 
 
-def mac_keychain(work, keychain):
+def mac_keychain(work, keychain, release=True):
     password = secrets.token_hex(24)
     certificate, notary_key = work / "developer-id.p12", work / "notary.p8"
     certificate.write_bytes(base64.b64decode(secret("NOSTREKA_MAC_CERTIFICATE")))
@@ -73,16 +73,24 @@ set-key-partition-list -S apple-tool:,apple:,codesign: -s -k {password} "{keycha
     run("security", "-i", data=commands.encode())
     certificate.unlink()
     found = run("security", "find-identity", "-v", "-p", "codesigning", keychain).decode()
-    identities = re.findall(r'([0-9A-F]{40}) "Developer ID Application: ', found)
+    if release:
+        identities = re.findall(r'([0-9A-F]{40}) "Developer ID Application: ', found)
+        if len(identities) != 1:
+            raise SystemExit("Expected one Developer ID Application identity in the release certificate")
+        notary_key.write_bytes(secret("NOSTREKA_NOTARY_KEY"))
+        run("xcrun", "notarytool", "store-credentials", "nostreka-release", "--key", notary_key,
+            "--key-id", secret("NOSTREKA_NOTARY_KEY_ID").decode().strip(),
+            "--issuer", secret("NOSTREKA_NOTARY_ISSUER").decode().strip(), "--keychain", keychain)
+        notary_key.unlink()
+        return {"NOSTREKA_MAC_IDENTITY": identities[0], "NOSTREKA_MAC_KEYCHAIN": str(keychain),
+                "NOSTREKA_NOTARY_PROFILE": "nostreka-release"}
+    requested = os.getenv("NOSTREKA_MAC_IDENTITY", "")
+    pairs = re.findall(r'([0-9A-F]{40}) "([^"]+)"', found)
+    identities = ([fp for fp, label in pairs if requested in (label, fp) or requested.upper() == fp]
+                  if requested else [fp for fp, _ in pairs])
     if len(identities) != 1:
-        raise SystemExit("Expected one Developer ID Application identity in the release certificate")
-    notary_key.write_bytes(secret("NOSTREKA_NOTARY_KEY"))
-    run("xcrun", "notarytool", "store-credentials", "nostreka-release", "--key", notary_key,
-        "--key-id", secret("NOSTREKA_NOTARY_KEY_ID").decode().strip(),
-        "--issuer", secret("NOSTREKA_NOTARY_ISSUER").decode().strip(), "--keychain", keychain)
-    notary_key.unlink()
-    return {"NOSTREKA_MAC_IDENTITY": identities[0], "NOSTREKA_MAC_KEYCHAIN": str(keychain),
-            "NOSTREKA_NOTARY_PROFILE": "nostreka-release"}
+        raise SystemExit("Expected one valid codesigning identity in NOSTREKA_MAC_CERTIFICATE")
+    return {"NOSTREKA_MAC_IDENTITY": identities[0], "NOSTREKA_MAC_KEYCHAIN": str(keychain)}
 
 
 def main(mode):
@@ -96,12 +104,16 @@ def main(mode):
         keychain = work / "release.keychain-db"
         environment = dict(os.environ)
         try:
-            if mode == "--release":
+            if mode in ("--release", "--channel"):
                 environment.update(mar_database(work))
             if mac:
-                environment.update(mac_keychain(work, keychain))
+                if mode in ("--release", "--installer"):
+                    environment.update(mac_keychain(work, keychain, release=True))
+                elif os.getenv("NOSTREKA_MAC_CERTIFICATE"):
+                    environment.update(mac_keychain(work, keychain, release=False))
             os.umask(0o022)
-            result = subprocess.run([ROOT / "package.sh", mode], cwd=ROOT, env=environment)
+            package_mode = "--mar" if mode == "--channel" else mode
+            result = subprocess.run([ROOT / "package.sh", package_mode], cwd=ROOT, env=environment)
         finally:
             if keychain.exists():
                 run("security", "delete-keychain", keychain)
@@ -109,6 +121,6 @@ def main(mode):
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] not in (["--release"], ["--installer"]):
-        raise SystemExit("Usage: sign-release.py --release|--installer")
+    if sys.argv[1:] not in (["--release"], ["--installer"], ["--channel"]):
+        raise SystemExit("Usage: sign-release.py --release|--installer|--channel")
     raise SystemExit(main(sys.argv[1]))

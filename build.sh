@@ -23,7 +23,11 @@ if [[ -n ${NOSTREKA_UPDATE_BASE_URL-} || -n ${NOSTREKA_UPDATE_CERT-} ]]; then
     exit 1
   }
   update_args=(-e NOSTREKA_UPDATE_BASE_URL -e NOSTREKA_UPDATE_CERT=/update.der
+    -e NOSTREKA_UPDATE_CHANNEL
     -v "$NOSTREKA_UPDATE_CERT:/update.der:ro")
+elif [[ -n ${NOSTREKA_UPDATE_CHANNEL-} && $NOSTREKA_UPDATE_CHANNEL != nostreka ]]; then
+  echo "Set NOSTREKA_UPDATE_BASE_URL and NOSTREKA_UPDATE_CERT when using a custom NOSTREKA_UPDATE_CHANNEL." >&2
+  exit 1
 fi
 
 python3 test/patch-counts.py

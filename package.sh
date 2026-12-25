@@ -75,6 +75,8 @@ if [[ ${1-} == --release ]]; then
     exit 1
   fi
   ./updates/make-mar.sh "$engine" "$image" "$stage" --check
+elif [[ ${1-} == --mar ]]; then
+  ./updates/make-mar.sh "$engine" "$image" "$stage" --check
 fi
 runtime="$app/nostreka-client"
 if [[ -e $app/seszat || -e $runtime ]]; then
@@ -134,6 +136,8 @@ fi
 if [[ ${1-} == --release ]]; then
   rm -rf -- "$release"
   mv "$stage/image" "$release"
+elif [[ ${1-} == --mar && ${NOSTREKA_SKIP_INSTALLER:-0} == 1 ]]; then
+  :
 else
   installer "$stage/image"
 fi

@@ -6,9 +6,10 @@ from pathlib import Path
 import sys
 from zipfile import ZipFile
 
-from manifest import update_settings
+from manifest import update_channel, update_settings
 
 image, certificate = map(Path, sys.argv[1:])
+channel = update_channel()
 if (image / "Contents").is_dir():
     contents = image / "Contents"
     update_settings(contents / "Resources", "Darwin_aarch64-gcc3")
@@ -16,22 +17,23 @@ if (image / "Contents").is_dir():
     updater = helper / "MacOS/org.mozilla.updater"
     settings = helper / "Frameworks/UpdateSettings.framework/UpdateSettings"
     prefs = contents / "Frameworks/ChannelPrefs.framework/ChannelPrefs"
-    channel_ok = all(b"nostreka\0" in path.read_bytes() for path in (settings, prefs))
+    marker = f"{channel}\0".encode("ascii")
+    channel_ok = all(marker in path.read_bytes() for path in (settings, prefs))
 else:
     update_settings(image, "Linux_x86_64-gcc3")
     updater = image / "updater"
     settings = image / "update-settings.ini"
     prefs = image / "defaults/pref/channel-prefs.js"
     channel_ok = (
-        "ACCEPTED_MAR_CHANNEL_IDS=nostreka" in settings.read_text().splitlines()
-        and 'pref("app.update.channel", "nostreka");' in prefs.read_text().splitlines()
+        f"ACCEPTED_MAR_CHANNEL_IDS={channel}" in settings.read_text().splitlines()
+        and f'pref("app.update.channel", "{channel}");' in prefs.read_text().splitlines()
     )
 
 with ZipFile((image / "Contents/Resources" if (image / "Contents").is_dir() else image) / "omni.ja") as archive:
     if b"pl" not in archive.read("res/multilocale.txt").strip().split(b","):
         raise SystemExit("The staged application has no Polish texts")
 if not channel_ok:
-    raise SystemExit("The staged application is not on the Nostreka update channel")
+    raise SystemExit(f"The staged application is not on the {channel} update channel")
 der = certificate.read_bytes()
 if os.getenv("NOSTREKA_UPDATE_CERT") and Path(os.environ["NOSTREKA_UPDATE_CERT"]).read_bytes() != der:
     raise SystemExit("The build certificate differs from NOSTREKA_UPDATE_CERT")

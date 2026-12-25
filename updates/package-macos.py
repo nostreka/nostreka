@@ -14,15 +14,17 @@ def run(*args):
     subprocess.run(args, check=True)
 
 
-def developer_identity(name, keychain):
+def signing_identity(name, keychain, developer_only=True):
     identities = subprocess.check_output(
         ["security", "find-identity", "-v", "-p", "codesigning", *keychain], text=True
     )
-    matches = [fingerprint for fingerprint, label in re.findall(
-        r'([0-9A-F]{40}) "(Developer ID Application: [^"]+)"', identities
-    ) if name == label or name.upper() == fingerprint]
+    pattern = (r'([0-9A-F]{40}) "(Developer ID Application: [^"]+)"' if developer_only
+               else r'([0-9A-F]{40}) "([^"]+)"')
+    matches = [fingerprint for fingerprint, label in re.findall(pattern, identities)
+               if name == label or name.upper() == fingerprint]
     if len(matches) != 1:
-        raise SystemExit("Select one valid Developer ID Application identity with NOSTREKA_MAC_IDENTITY")
+        kind = "Developer ID Application" if developer_only else "codesigning"
+        raise SystemExit(f"Select one valid {kind} identity with NOSTREKA_MAC_IDENTITY")
     return matches[0]
 
 
@@ -63,14 +65,7 @@ def signing_targets(app):
     yield from sorted(bundles, key=lambda path: len(path.parts), reverse=True)
 
 
-def signing_setup(release):
-    """Return the codesign command and the notarytool credentials."""
-    signing = ["codesign", "--force", "--sign"]
-    if not release:
-        return [*signing, "-", "--timestamp=none"], None
-    profile = os.getenv("NOSTREKA_NOTARY_PROFILE")
-    if not profile:
-        raise SystemExit("Set NOSTREKA_NOTARY_PROFILE to the notarytool keychain profile")
+def validated_keychain():
     keychain = os.getenv("NOSTREKA_MAC_KEYCHAIN")
     if keychain and not (Path(keychain).is_absolute() and Path(keychain).is_file()):
         raise SystemExit("NOSTREKA_MAC_KEYCHAIN must point to an existing absolute path")
@@ -82,20 +77,37 @@ def signing_setup(release):
         if settings.returncode or "no-timeout" not in settings.stderr:
             raise SystemExit("NOSTREKA_MAC_KEYCHAIN must be unlocked and must not lock automatically: "
                              "run security set-keychain-settings on it first")
-    identity = developer_identity(os.getenv("NOSTREKA_MAC_IDENTITY", ""), [keychain] if keychain else [])
-    signing.extend([identity, "--timestamp"])
-    credentials = ["--keychain-profile", profile]
+    return keychain
+
+
+def signing_setup(release):
+    """Return the codesign command, notarytool credentials, and whether a named identity is used."""
+    signing = ["codesign", "--force", "--sign"]
+    requested = os.getenv("NOSTREKA_MAC_IDENTITY", "")
+    if not release and not requested:
+        return [*signing, "-", "--timestamp=none"], None, False
+    keychain = validated_keychain()
+    identity = signing_identity(requested, [keychain] if keychain else [], developer_only=release)
+    timestamp = "--timestamp" if (release or os.getenv("NOSTREKA_MAC_TIMESTAMP") == "1") else "--timestamp=none"
+    signing.extend([identity, timestamp])
+    credentials = None
+    if release:
+        profile = os.getenv("NOSTREKA_NOTARY_PROFILE")
+        if not profile:
+            raise SystemExit("Set NOSTREKA_NOTARY_PROFILE to the notarytool keychain profile")
+        credentials = ["--keychain-profile", profile]
     if keychain:
         signing.extend(["--keychain", keychain])
-        credentials.extend(["--keychain", keychain])
-    return signing, credentials
+        if credentials:
+            credentials.extend(["--keychain", keychain])
+    return signing, credentials, True
 
 
 def seal_app(engine, app, work, release):
-    signing, credentials = signing_setup(release)
+    signing, credentials, signed = signing_setup(release)
     options = []
     entitlements = {}
-    if release:
+    if signed:
         run("lipo", app / "Contents/MacOS/nostreka", "-verify_arch", "arm64")
         run("lipo", app / "Contents/Resources/nostreka-client/node", "-verify_arch", "arm64")
         run("lipo", app / "Contents/Resources/nostreka-client/nostreka-install", "-verify_arch", "arm64")
@@ -117,12 +129,16 @@ def seal_app(engine, app, work, release):
     for target in signing_targets(app):
         rights = ["--entitlements", entitlements[target]] if target in entitlements else []
         run(*signing, *options, *rights, target)
-        if release:
+        if signed:
             run("codesign", "--verify", "--strict", target)
             details = subprocess.check_output(["codesign", "-dv", "--verbose=4", target],
                                               stderr=subprocess.STDOUT, text=True)
-            if not all(token in details for token in ("Authority=Developer ID Application:", "Timestamp=", "(runtime)")):
-                raise SystemExit(f"Missing Developer ID, secure timestamp or hardened runtime on {target.name}")
+            if release:
+                required = ("Authority=Developer ID Application:", "Timestamp=", "(runtime)")
+            else:
+                required = ("(runtime)",)
+            if not all(token in details for token in required):
+                raise SystemExit(f"Missing expected signing attributes on {target.name}")
     run("codesign", "--verify", "--deep", "--strict", app)
     if release:
         upload = work / "app.zip"
@@ -132,7 +148,7 @@ def seal_app(engine, app, work, release):
 
 
 def disk_image(app, dmg, release):
-    signing, credentials = signing_setup(release)
+    signing, credentials, signed = signing_setup(release)
     applications = app.parent / "Applications"
     if not applications.is_symlink():
         applications.symlink_to("/Applications")
@@ -142,6 +158,9 @@ def disk_image(app, dmg, release):
         notarize(dmg, dmg, credentials)
         run("codesign", "--verify", "--strict", dmg)
         run("spctl", "--assess", "--type", "open", "--context", "context:primary-signature", dmg)
+    elif signed:
+        run(*signing, dmg)
+        run("codesign", "--verify", "--strict", dmg)
     run("hdiutil", "verify", "-quiet", dmg)
 
 

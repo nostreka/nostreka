@@ -3365,7 +3365,7 @@ async function currentRemotePage({ environmentId, remote }) {
 function remoteTabsFor(win) {
   return {
     routes: browserRoutes,
-    connected: () => sync.connected,
+    connected: () => !!sync.fleet,
     configured: () => sync.fleet?.hosts?.some(h => h.services.includes("browser")),
     setup: () => openSettings(win, "fleet-browser"),
     create: () => newRemoteTab(win),

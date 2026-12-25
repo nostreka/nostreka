@@ -806,6 +806,30 @@ To enable release reminders, set `feeds` to an array of objects with `id`, `name
 
 By default the port accepts only local connections. For a container behind a private HTTPS proxy, explicitly set `"bind": "0.0.0.0"` alongside `port`. Restrict access to the proxy and forward only `POST /call` and `/files/*` (plus `POST /mcp` and `/tasks/*` when those grants are enabled). The client uses its own device grant. The host can check `GET /healthz` internally without reading any conversations. A direct native connection works independently of web enrollment.
 
+#### Add-ons
+
+An add-on is a program on a work host that shows Nostreka's state somewhere else, such as on a small screen. It reads `GET /addon/state`, or `GET /addon/events` for a stream that sends the whole state at the start and after each change. Both are on the host's private loopback bridge, the same on a computer with its own Tet and on a paired one. The host gives each running add-on its own token through `userdata/secrets/addons.json`. The token opens only these two addresses and only the parts in its `access`: `threads:read` for `threads` and `tet:read` for `tet`.
+
+```json
+{
+  "version": 1,
+  "threads": [
+    { "id": "…", "title": "…", "space": "Nostreka", "computer": "Hephaistos", "status": "waiting", "question": "…",
+      "since": "2026-12-25T20:10:00.000Z", "startedAt": "2026-12-25T19:28:00.000Z" }
+  ],
+  "tet": { "face": "asking", "topic": "📅" },
+  "quiet": false,
+  "away": ["Draugr"]
+}
+```
+
+- `status` is `working`, `waiting`, `failed` or `finished`. The last three follow the notifications: a result leaves the list once you open the thread, and after a week at the latest. `question` is the text of the notification.
+- A thread that Tet runs is not listed. When it needs you, Tet's `face` is `asking`.
+- `face` is `offline`, `asking`, `working`, `thinking`, `trouble`, `message` or `idle`.
+- A thread in a Space hidden from the others has no `title` or `question`.
+- `away` names the computers that do not answer or run a version from before add-ons.
+- When the home cannot be reached, or is too old, the address answers `503` and an open stream closes. A stream also closes when the add-on is switched off or its access changes.
+
 ## Back up and restore a Tet home
 
 Create a private sibling of the Spaces folder and declare it in the storage host's configuration under `backupRoots`, separate from `storageRoots`. Versions without backup support ignore this list, so the folder never appears as a Space root. Keep staging on the same filesystem outside both folders and outside cloud sync. Include `mountPath` for a dedicated mount.

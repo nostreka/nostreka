@@ -8,6 +8,8 @@ import { receiveFiles, sendFile } from "../shared/remote.mjs";
 import { busy, fail, granted, liveRef, send } from "../shared/seszat.mjs";
 import { readBackup } from "../tet/backup-read.mjs";
 import { listed, listThreads, ownsThread } from "../tet/lineage.mjs";
+import { followed } from "../shared/followed.mjs";
+import { followThreads } from "../tet/thread-states.mjs";
 import {
   adoptWork, answerWork, jobRows, jobSummary, personMessage, reportSchema, settledJob, stopWork, validId, validRequestId, verifyAccess, workBrief, workDocument, workFile,
   workReport, workResult, writeWork, writtenMessage,
@@ -221,8 +223,10 @@ export function serveWork(channel, path, grant, host) {
   const controller = new AbortController();
   const { signal } = controller;
   const close = channel.onclose;
+  const states = followed((stop, publish) => followThreads(host, stop, publish));
   channel.onclose = () => {
     controller.abort();
+    states.stop();
     host.ready = false;
     db.close();
     close();
@@ -273,7 +277,7 @@ export function serveWork(channel, path, grant, host) {
     // Result 3 stays compatible with homes that predate thread adoption.
     // History 1: the read-only history actions below for Tet's memory.
     if (action === "hello") return { name, environmentId, result: 3, adopt: true, prepare: true, guidanceSync: true,
-      modelRouting: routing, gitSources: typeof host.gitSources === "function", history: 1,
+      modelRouting: routing, gitSources: typeof host.gitSources === "function", history: 1, threadStates: true,
       // What kind of computer this is, so the home can prefer one that stays on.
       machine: (await client.getConfig().catch(() => null))?.environment.platform?.machine };
     if (action === "routingCatalog" && routing) {
@@ -305,6 +309,11 @@ export function serveWork(channel, path, grant, host) {
       return action === "backupFile" && value !== null ? sendFile(channel, id, value, signal) : value;
     }
     if (HISTORY_ACTIONS.has(action)) return readHistory(host, action, { threadId, messageId, after, ...rest }, signal);
+    // What add-ons show about this computer. The home waits here for the next change.
+    if (action === "threadStates") {
+      if (await verifyAccess(host, undefined, signal) == null) fail(503, "Reconnect to the work host.");
+      return states.read(after, signal);
+    }
     if (action === "gitSources") {
       if (typeof host.gitSources !== "function") fail(403, "Git sources are unavailable on this host.");
       return host.gitSources(rest, signal);

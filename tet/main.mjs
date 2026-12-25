@@ -8,6 +8,7 @@ import { once } from "node:events";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { fail } from "../shared/seszat.mjs";
+import { addonRoutes, isAddonRoute } from "../shared/addons.mjs";
 import { createAgentFilesBackend, handleAgentFilesHttp } from "../shared/agent-files.mjs";
 import { grantDigest, openDevices, readConfig } from "./devices.mjs";
 import { serveDocuments } from "./documents.mjs";
@@ -75,7 +76,7 @@ async function main(path) {
   async function call(method, spaceId, params, signal, ownerRequest = false) {
     if ([
       "getGuidance", "editGuidance", "syncSnapshot", "agentEditGuidance", "tasksProxy", "spaceFilesResolve", "spaceFilesHomeOp",
-      "integrationsFind", "integrationsCall", "integrationsTransfer", "agentListSpaces", "agentSpaceStatus", "agentEditSpace", "agentReadModelPolicy", "agentEditModelPolicy", "placeThread", "undoGuidance", "resolveGuidanceProposal",
+      "integrationsFind", "integrationsCall", "integrationsTransfer", "agentListSpaces", "agentSpaceStatus", "agentEditSpace", "agentReadModelPolicy", "agentEditModelPolicy", "placeThread", "addonState", "undoGuidance", "resolveGuidanceProposal",
       "importRepoSource", "removeRepoSource", "listGitSources", "attachGitSource", "updateGitSourceScope", "refreshGitSource", "detachGitSource",
     ].includes(method) && !ownerRequest) {
       fail(403, "Manage guidance on the local home.");
@@ -329,10 +330,13 @@ async function main(path) {
         onLocalMutate: changed,
         callHome,
       });
+      // The supervisor keeps the list beside this folder, in userdata/secrets.
+      const addons = addonRoutes({ file: join(tetDir, "../addons.json"), read: (after, signal) => callHome("addonState", { after }, signal) });
       localTasksServer = createServer(
         { maxHeaderSize: 4096, requestTimeout: 0 },
         (req, res) => {
           const rawUrl = req.url ?? "";
+          if (isAddonRoute(rawUrl)) return void addons(req, res);
           if (rawUrl.startsWith("/files/") || rawUrl.startsWith("/integrations/") ||
               rawUrl.startsWith("/spaces/") || rawUrl.startsWith("/models/") || rawUrl === "/mcp" ||
               rawUrl.startsWith("/mcp?")) {

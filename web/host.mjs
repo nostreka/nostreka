@@ -304,9 +304,9 @@ export function connect({ hosts, tet, storageHosts, standaloneLibrary, remote = 
         parentThreadId, spaceId, originRef, focusId, section, projectId, choice, runtimeMode, chatModes, autoTiers });
       // A panel update may precede the contact subscription during open.
       if (!v.state || (initial.contactOnly && !v.state.contactOnly)) setState(v, initial);
-      // A quick projection fits in the opening reply. For a slow read, let the
-      // page show loading and continue with the normal long poll.
-      if (signal && v.state.loading && (homeOnly || (mode === "thread" && threadId && !originRef))) {
+      // On a remote channel, a quick projection fits in the opening reply and saves a round trip.
+      // Local web listeners return immediately and load over the normal long poll.
+      if (remote && signal && v.state.loading && (homeOnly || (mode === "thread" && threadId && !originRef))) {
         await wait(v, signal, 250, () => !v.state.loading);
       }
       // A caller that left during open never receives the view ID to close it.

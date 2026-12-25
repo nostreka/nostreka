@@ -28,7 +28,7 @@ async function openSpace(t, titles) {
   const kata = createKata(tasks);
   const open = () => createCaretaker(db, {
     kata, spaces: () => [space], projectsIn: () => [studio], changed() {}, now: () => clock.now, every: 1e9,
-    readers: new Map([["host", { ready: true, environmentId: "host", client: { threads: { list: async () => [...threads.values()].map(row => ({ ...row.shell })) } } }]]),
+    readers: new Map([["host", { ready: true, environmentId: "host", client: { threads: { list: async () => { if (world.restarting) throw Object.assign(new Error("Restarting"), { status: 503 }); return [...threads.values()].map(row => ({ ...row.shell })); } } } }]]),
     taskHost: () => { if (world.away) throw Object.assign(new Error("Away"), { status: 503 }); return "host"; },
     async start(s, { title, text, commandId }) {
       const id = "thread-" + commandId;
@@ -39,7 +39,10 @@ async function openSpace(t, titles) {
       if (world.lose) throw Object.assign(new Error("Lost"), { status: 503 });
       return { ref: { source: "seszat", environmentId: "host", threadId: id }, messageId: "first" };
     },
-    result: async (s, { ref }) => threads.get(ref.threadId).result,
+    result: async (s, { ref }) => {
+      if (world.restarting) throw Object.assign(new Error("Restarting"), { status: 503 });
+      return threads.get(ref.threadId).result;
+    },
     async adopt(s, { ref }) { world.adopted = ref.threadId; },
     async write(s, { ref, text, commandId }) {
       if (world.closed) throw Object.assign(new Error("Closed"), { status: 403 });
@@ -269,6 +272,26 @@ test("the person sets how many threads work at once", { timeout: 30000 }, async 
   await pass(minute);
   assert.deepEqual([sent.length, sent[4].id], [5, "mine"]);
   for (const threads of [0, 11, 2.5, "4"]) await assert.rejects(most(threads), { status: 400 });
+});
+
+// Catches a restart of the computer that frees the places of its threads, which then go on beside new ones.
+test("threads keep their places while their computer restarts", { timeout: 30000 }, async t => {
+  const { refs, sent, world, set, most, mode, pass } = await openSpace(t, ["A", "B", "C", "D"]);
+  for (const ref of refs) await set(ref, { priority: 0 });
+  await most(2);
+  await mode("care");
+  assert.equal(sent.length, 2);
+  world.restarting = true;
+  await pass(minute);
+  await pass(minute);
+  world.restarting = false;
+  await pass(minute);
+  assert.equal(sent.length, 2);
+  // One that stays away does not stop the work for good.
+  world.restarting = true;
+  await pass(minute);
+  await pass(61 * minute);
+  assert.equal(sent.length, 4);
 });
 
 // Catches the caretaker restarting what the person stopped, or writing over a conversation they lead.

@@ -48,7 +48,7 @@ set +a
   die "Set NOSTREKA_PUBLISH_DIR or NOSTREKA_PUBLISH_COMMAND in $config."
 
 channel=$NOSTREKA_UPDATE_CHANNEL
-cache_rel=${NOSTREKA_CHANNEL_CACHE:-.cache/nostreka-channel}
+cache_rel=${NOSTREKA_CHANNEL_CACHE:-.cache/nostreka-$channel-release}
 sha=$(git rev-parse --verify "${ref}^{commit}")
 build_id=${MOZ_BUILD_DATE:-$(date -u +%Y%m%d%H%M%S)}
 [[ $build_id =~ ^[0-9]{14}$ ]] || die "Invalid MOZ_BUILD_DATE: $build_id"

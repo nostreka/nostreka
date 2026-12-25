@@ -1397,7 +1397,10 @@ class SidebarSync {
   // A request can wait on a connection that died silently. Give up sooner than a
   // slow network needs, then allow more with each attempt.
   #attempt() {
-    return AbortSignal.timeout(Math.min(30_000, 8000 * 1.5 ** this.#failures));
+    // AbortSignal.timeout needs a window, which a system module doesn't have.
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(), Math.min(30_000, 8000 * 1.5 ** this.#failures));
+    return controller.signal;
   }
 
   async #sync() {

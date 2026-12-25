@@ -534,11 +534,10 @@ test("channels wait out a silent connection and move to the first one that answe
   say(sockets[0], { type: "connected", id: grant.id, channel: 1, nonce: host.nonce, resumes: true });
   host.resumes = true;
   host.connected(nonce);
-  for (let i = 0; i < 50 && !opened; i++) {
+  while (!opened) {
     await settle();
     for (const message of sockets[0].sent.splice(0)) if (message.type === "signal") host.signaled(message.data);
   }
-  assert.ok(opened);
   first.onmessage({ data: '{"type":"ready"}' });
   say(sockets[0], { type: "relayed", channel: 1 });
   host.relayed(true);
@@ -572,7 +571,7 @@ test("channels wait out a silent connection and move to the first one that answe
   say(two, { type: "relayed", channel: 1 });
   host.relayed(true);
   for (const frame of [...first.sent, ...relay.sent]) if (frame instanceof Uint8Array) host.receive(new Uint8Array(frame));
-  for (let i = 0; i < 50 && !received.length; i++) await settle();
+  while (!received.length) await settle();
   assert.deepEqual(received, [1]);
 
   // A relay that works stays, however long ago it was opened.

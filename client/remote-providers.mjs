@@ -2,7 +2,8 @@
 // These operations can take minutes. Their lifetime is bounded by the panel and
 // the transport, which already detects stalled connections and lost grants.
 const longOperations = new Set(["server.updateProvider", "server.prepareAcpRegistryAgent",
-  "server.runStorageCleanup", "server.previewStorageCleanup", "server.getUsageSummary"]);
+  "server.runStorageCleanup", "server.previewStorageCleanup", "server.getUsageSummary",
+  "mcpGateway.servers", "mcpGateway.signIn.complete"]);
 
 export function remoteProviders(channel, notify) {
   const pending = new Map();

@@ -442,6 +442,36 @@ test("management projects settings and rejects out-of-scope writes before dispat
       worktreeAfterDays: null, browserArtifactsAfterDays: 14 } };
   assert.equal(await request("setHostSettings", patch), true);
   assert.deepEqual(writes, [{ patch }]);
+  // Toggling shared sign-in works; removing or changing an HTTP server's address signs out first.
+  assert.equal(await request("setHostSettings", { mcpGatewayEnabled: true }), true);
+  assert.deepEqual(writes.at(-1), { patch: { mcpGatewayEnabled: true } });
+  const signOuts = [];
+  let failSignOut = false;
+  const gatewayMgr = providerManager({ async rpc(method, input) {
+    if (method === "server.getSettings") return settings;
+    if (method === "mcpGateway.signOut") {
+      if (failSignOut) throw new Error("sign-out failed");
+      signOuts.push(input);
+      return;
+    }
+    writes.push({ method, input });
+    return settings;
+  } });
+  // Toggling enabled or headers on the same address keeps the sign-in.
+  await gatewayMgr.request("setHostSettings", { mcpServers: { remote: { enabled: false, transport: { ...http, headers: [] } } } });
+  assert.deepEqual(signOuts, []);
+  // Changing the URL or removing signs out before updating settings.
+  await gatewayMgr.request("setHostSettings", { mcpServers: { remote: { enabled: true, transport: { ...http, url: "https://other.example.org" } } } });
+  await gatewayMgr.request("setHostSettings", { mcpServers: { remote: null } });
+  assert.deepEqual(signOuts, [
+    { server: "remote", removingFrom: null },
+    { server: "remote", removingFrom: null },
+  ]);
+  // If sign-out fails, the settings update must not run.
+  const writesBefore = writes.length;
+  failSignOut = true;
+  await assert.rejects(gatewayMgr.request("setHostSettings", { mcpServers: { remote: null } }));
+  assert.equal(writes.length, writesBefore);
 });
 
 // Catches leaks from provider snapshots, unsafe account mutations and forwarding management operations under the wrong RPC.
@@ -476,6 +506,10 @@ test("management adapts install progress, ACP, accounts, Codex resets and MCP si
     ["provider.mcpSignIn.complete", { threadId: "thread", providerThreadId: "provider", server: "docs",
       callbackUrl: "https://example.org" }],
     ["provider.mcpStartupMessage", { instanceId, name: "docs", definedBy: "settings", projectId: null }],
+    ["mcpGateway.servers", {}],
+    ["mcpGateway.signIn.start", { server: "docs" }],
+    ["mcpGateway.signIn.complete", { server: "docs", callbackUrl: "https://example.org" }],
+    ["mcpGateway.signOut", { server: "docs" }],
     ["provider.consumeResetCredit", { instanceId }],
     ["provider.consumeResetCredit", { sourceId: "hub", accountId: "account", creditId: "credit" }],
   ]) {

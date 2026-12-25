@@ -195,6 +195,22 @@ test("new remote tabs use only the default Browser, retry once with the same ID 
   assert.equal(api.viewFor(win.gBrowser.selectedTab).threadTab.remoteBrowser, remote);
 });
 
+test("remote tab setup distinguishes locked Fleet, missing Browser, revoked access and ready routes", () => {
+  const { api, context, parent } = sidebar();
+  const tabs = api.remoteTabsFor(parent.ownerDocument.defaultView);
+  Object.assign(context.sync, { connected: false, fleet: null, services: [] });
+  assert.deepEqual([tabs.connected(), !!tabs.configured(), tabs.routes().length], [false, false, 0]);
+  // Signed in to Connect with Fleet still locked must ask to unlock Fleet rather than to add a Browser.
+  context.sync.connected = true;
+  assert.deepEqual([tabs.connected(), !!tabs.configured(), tabs.routes().length], [false, false, 0]);
+  context.sync.fleet = { recipient: "me", hosts: [{ id: "work", services: ["host"] }] };
+  assert.deepEqual([tabs.connected(), !!tabs.configured(), tabs.routes().length], [true, false, 0]);
+  context.sync.fleet = { recipient: "me", hosts: [{ id: "firefox", services: ["browser"] }] };
+  assert.deepEqual([tabs.connected(), !!tabs.configured(), tabs.routes().length], [true, true, 0]);
+  context.sync.services = [{ id: "route", service: "browser", device: "me", host: "firefox" }];
+  assert.deepEqual([tabs.connected(), !!tabs.configured(), tabs.routes().length], [true, true, 1]);
+});
+
 test("the invite picker filters hidden threads and unauthorized peers and offers a personal tab first", () => {
   const { api, context, parent, owner, ref, catalog } = sidebar();
   const win = parent.ownerDocument.defaultView;

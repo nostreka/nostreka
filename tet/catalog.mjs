@@ -13,8 +13,12 @@ export function available(value) {
 // Seszat excludes async answers from search and readMessageContext. A choice
 // can still be the source of a job or reminder long after it left the recent window.
 export async function messageContext(host, { threadId, messageId }, after = 0) {
-  if (!messageId.startsWith("async-answer:")) {
-    return host.client.threads.readMessageContext({ threadId, messageId, before: 0, after });
+  const includeQuestionAnswers = host.config?.environment?.capabilities?.questionAnswerSearch === true;
+  if (includeQuestionAnswers || !messageId.startsWith("async-answer:")) {
+    return host.client.threads.readMessageContext({
+      threadId, messageId, before: 0, after,
+      ...(includeQuestionAnswers && { includeQuestionAnswers: true }),
+    });
   }
   for (const bounded of [true, false]) {
     const { projection, historyCursor } = await host.client.threads.getSnapshot(threadId, { bounded });

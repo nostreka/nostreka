@@ -107,8 +107,12 @@ export function workHosts(file, home, changed, tet, people, onImportGrants, onSt
       get denied() { return !current.ready && current.seen < Date.now() - expiry; },
       client: { threads: {
         list: () => call("historyThreads", {}),
-        search: ({ query, threadIds }) => call("historySearch", { query, threadIds }),
-        readMessageContext: ({ threadId, messageId, before, after }) => call("historyContext", { threadId, messageId, before, after }),
+        search: ({ query, threadIds, includeQuestionAnswers }) => call("historySearch", {
+          query, threadIds, ...(includeQuestionAnswers === true && { includeQuestionAnswers: true }),
+        }),
+        readMessageContext: ({ threadId, messageId, before, after, includeQuestionAnswers }) => call("historyContext", {
+          threadId, messageId, before, after, ...(includeQuestionAnswers === true && { includeQuestionAnswers: true }),
+        }),
         getSnapshot: threadId => call("historySnapshot", { threadId }),
         getHistoryPage: (threadId, { cursor }) => call("historyPage", { threadId, cursor }),
       } },
@@ -138,7 +142,7 @@ export function workHosts(file, home, changed, tet, people, onImportGrants, onSt
     if (existing && !existing.connect) return;
     const current = existing?.target === target ? existing : reader({ ...target, routeId });
     if (current.ready !== target.history || current !== existing) {
-      current.config = target.history ? { environment: { capabilities: { scopedThreadSearch: true } } } : null;
+      current.config = target.history ? { environment: { capabilities: { scopedThreadSearch: true, questionAnswerSearch: true } } } : null;
     }
     Object.assign(current, { target, name: target.name, ready: target.history, seen: Date.now(),
       threadStates: target.threadStates ? (after, signal) => invoke(target, "threadStates", { after }, signal) : undefined });

@@ -284,7 +284,11 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     }
     if (!result.parentThreadId && messageId !== undefined) {
       try {
-        const { thread, target } = await host.client.threads.readMessageContext({ threadId, messageId, before: 0, after: 0 });
+        const includeQuestionAnswers = host.config?.environment?.capabilities?.questionAnswerSearch === true;
+        const { thread, target } = await host.client.threads.readMessageContext({
+          threadId, messageId, before: 0, after: 0,
+          ...(includeQuestionAnswers && { includeQuestionAnswers: true }),
+        });
         if (thread?.id !== threadId || thread.deletedAt || target?.messageId !== messageId) fail(404, "Message unavailable.");
       } catch (error) {
         // An inline HTML publication is anchored by its visible turn item, which has no chat message.
@@ -1897,7 +1901,11 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     const host = online(hosts, v.environmentId);
     const person = host.person?.subject ?? null;
     const generation = host.generation;
-    const { thread, target } = await host.client.threads.readMessageContext({ threadId: ref.threadId, messageId, before: 0, after: 0 })
+    const includeQuestionAnswers = host.config?.environment?.capabilities?.questionAnswerSearch === true;
+    const { thread, target } = await host.client.threads.readMessageContext({
+      threadId: ref.threadId, messageId, before: 0, after: 0,
+      ...(includeQuestionAnswers && { includeQuestionAnswers: true }),
+    })
       .catch(error => {
         if (error?._tag === "SeszatMessageNotFoundError") return {};
         throw error;

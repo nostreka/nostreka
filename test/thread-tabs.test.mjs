@@ -43,7 +43,7 @@ function sidebar(restored = new Promise(() => {})) {
     " handle, bound, page, release, threadTabDescriptor, decorateState, receive, openNotice, openWaitingThread, listen(next) { bridge = next; }," +
     " sharedReference, sharedDestination, bindReference, canAutoOpenThread, remoteTabsFor, publicAddress, pickInvite, newRemoteTab })", context);
   const host = { ...context, setTimeout, clearTimeout, remotes, managed: false, documents: () => ({}), notify() {},
-    callbacks: { ...api, connected: layout, refreshAvailability: layout, catalog() { context.hostRoutes = host.hostRoutes; layout(); } },
+    callbacks: { signedOut: () => false, ...api, connected: layout, refreshAvailability: layout, catalog() { context.hostRoutes = host.hostRoutes; layout(); } },
     loaded: true, usingConnect: false, verified: null, selectedHome: null, broker() {} };
   const { receive, connectRoutes } = runInNewContext(chrome("Host").match(/^async function connectRoutes\([\s\S]*?^function receive\([\s\S]*?^}/m)[0] +
     "\n({ receive, connectRoutes })", host);
@@ -1006,7 +1006,7 @@ test("a missing lookup masks briefly without invalidating the last verified offl
 test("Connect retries transient attachment failures without discarding the approved routes", async () => {
   const method = chrome("Sync").match(/^  async #endpoint\([\s\S]*?^  }/m)[0];
   const client = { id: "device", origin: "https://example.com", attach: async () => ({ instance: "test" }) };
-  const sync = runInNewContext("new class { #client = client; #lostAt; fleet = true; " + method.replace("#endpoint", "endpoint") + " }", { client });
+  const sync = runInNewContext("new class { #client = client; #ticket; fleet = true; " + method.replace("#endpoint", "endpoint") + " }", { client });
   let lost;
   const changes = [];
   const connect = runInNewContext("(" + connectedServices + ")", {

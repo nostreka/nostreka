@@ -218,8 +218,7 @@ async function syncOwnerLibraryAttachment() {
   });
   let environmentOwnerSubject;
   try {
-    // With reconnection off, the SDK's connect() never settles after a failed attempt.
-    await Promise.race([client.connect(), new Promise((_, reject) => setTimeout(reject, 12_000))]);
+    await client.connect();
     if (init.saved?.person || host.person) {
       environmentOwnerSubject = await requirePerson({ client, ...host }, globalThis.fetch, AbortSignal.timeout(12_000));
     } else {

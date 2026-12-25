@@ -1,14 +1,14 @@
 diff --git a/src/browser/components/tabbrowser/Tabbrowser-sys-mjs.patch b/src/browser/components/tabbrowser/Tabbrowser-sys-mjs.patch
 --- a/src/browser/components/tabbrowser/Tabbrowser-sys-mjs.patch
 +++ b/src/browser/components/tabbrowser/Tabbrowser-sys-mjs.patch
-@@ -48,5 +48,5 @@
+@@ -48,5 +48,5 @@ index 6787ab6028bebbf2df58f41134e91ecc600d2852..70d39b575977617a263c1b98be70ab17
  +        continue;
  +      }
 -+      if (!item.pinned && !item.hasAttribute("zen-glance-tab")) {
 ++      if (!item.pinned && !item.hasAttribute("zen-glance-tab") && !item.closest("[zen-sidebar-expanded=true] [nostreka-thread-row]")) {
  +        break;
  +      }
-@@ -1335,4 +1335,14 @@
+@@ -1336,4 +1336,14 @@ index 6787ab6028bebbf2df58f41134e91ecc600d2852..70d39b575977617a263c1b98be70ab17
         this.selectedTab = newTab;
       }
 +@@ -8950,7 +9342,8 @@ export class Tabbrowser {
@@ -21,7 +21,7 @@ diff --git a/src/browser/components/tabbrowser/Tabbrowser-sys-mjs.patch b/src/br
 +     const indexOfTab1 = tabs.indexOf(aTab1);
 +     const indexOfTab2 = tabs.indexOf(aTab2);
 + 
- @@ -9512,7 +9904,7 @@ export class Tabbrowser {
+ @@ -9512,7 +9905,7 @@ export class Tabbrowser {
         // preventDefault(). It will still raise the window if appropriate.
 diff --git a/src/browser/components/tabbrowser/content/tabs-mjs.patch b/src/browser/components/tabbrowser/content/tabs-mjs.patch
 --- a/src/browser/components/tabbrowser/content/tabs-mjs.patch

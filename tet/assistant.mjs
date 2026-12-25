@@ -1179,6 +1179,16 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
     }
   }
 
+  // A short answer such as "Tak" says nothing without the message right before it. The text of a choice has its question.
+  async function askedBefore({ threadId, messageId }, signal) {
+    if (messageId.startsWith("async-answer:")) return;
+    let last;
+    try {
+      last = (await home.client.threads.readMessageContext({ threadId, messageId, before: 1, after: 0 })).before?.at(-1);
+    } catch { signal.throwIfAborted(); } // Without it the check only sees the answer.
+    return last?.role === "assistant" && !last.streaming ? last.text.slice(-4000) : undefined;
+  }
+
   function visible(s, ref, item, open = matters.list(s)) {
     if (item.source !== "seszat") return true;
     return same(item, ref) || turns.get(ref.messageId)?.visible.some(other => same(item, other)) ||
@@ -1218,6 +1228,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
         runId: turns.get(ref.messageId)?.runId ?? ref.messageId,
         messageId: ref.messageId,
         userMessageText: words,
+        asked: await askedBefore(ref, signal),
         args,
         signal,
         baseRevision: turns.get(ref.messageId)?.guidance?.revision,

@@ -150,7 +150,7 @@ Read the code first.
     ready: true,
     generation: 1,
     model: { async current() {} }, usage: { add() {} }, config: { environment: { capabilities: { ephemeralGeneration: true } } },
-    client: { rpc: async () => ({ output: { allowed: true } }) },
+    client: { rpc: async () => ({ output: { allowed: true, reason: "" } }) },
   };
   const agentEdit = await evaluateAgentGuidanceEdit(fakeHome, store, {
     spaceId: "personal",

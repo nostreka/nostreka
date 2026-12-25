@@ -84,7 +84,7 @@ test("Tet previews the next instruction and reads the selected skill only on dem
   await tidy("owner");
   assert.deepEqual(calls, [["agentEditSpace", "work", archive]]);
   home.config = { environment: { capabilities: { ephemeralGeneration: true } } };
-  home.client.rpc = async () => ({ output: { allowed: true } });
+  home.client.rpc = async () => ({ output: { allowed: true, reason: "" } });
   const savedEdit = await change("owner");
   assert.equal(savedEdit.saved, "offer");
   assert.equal(savedEdit.status, "saved");
@@ -288,7 +288,7 @@ test("sync guidance route enforces scope filtering, authorize gating, dated offl
       rpc: async (_method, params) => {
         lastAuthorizePrompt = params?.prompt ?? "";
         if (onAuthorizeCall) await onAuthorizeCall();
-        return { output: { allowed: allowAuthorize } };
+        return { output: { allowed: allowAuthorize, reason: allowAuthorize ? "" : "The message asks for something else." } };
       },
     },
   };

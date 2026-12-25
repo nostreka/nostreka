@@ -13,7 +13,7 @@ const holdsCompletion = tasks => tasks.some(task => task.awaited === true || tas
 
 export const subagent = thread => thread.lineage?.relationshipToParent === "subagent";
 // Tet's own threads and work another environment delegated reach the phone through their source.
-const hidden = ({ id, deletedAt, lineage, delegatedFrom, applicationAgent }) => !!deletedAt || lineage?.sideChat === true ||
+export const hidden = ({ id, deletedAt, lineage, delegatedFrom, applicationAgent }) => !!deletedAt || lineage?.sideChat === true ||
   lineage?.workflowStep === true || id.startsWith("maintenance-work:") || delegatedFrom != null || applicationAgent != null;
 
 const announcedBy = parent => parent && !parent.archivedAt && !hidden(parent) && !subagent(parent);
@@ -124,7 +124,8 @@ const started = Date.now() - 60_000;
 // Adds `notices` to the rows of one connected host: what each of the person's threads announces now.
 // A subagent's approval belongs to the thread that started it. A result stays until the thread is opened,
 // so what was answered or read on another device leaves the list.
-export function threadNotices(host, notify) {
+// `complete` is for a state instead of announcements: it has the words of older events, and a question however old.
+export function threadNotices(host, notify, { complete = false } = {}) {
   const { client, controller: { signal } } = host;
   const texts = new Map();
   // The last event of each subagent. Its shell can name another request, or be behind, so only reading it ends that event.
@@ -174,15 +175,16 @@ export function threadNotices(host, notify) {
       const shown = child ? parent : thread;
       const said = shown && ownsThread(host, thread) && ownsThread(host, shown) ? threadEvent(thread, parent) : null;
       const event = child ? childEvent(thread, said, shown && !hidden(thread) && announcedBy(parent)) : said;
-      if (!event || event.at < Date.now() - notificationWindow) continue;
-      const { kind, at } = event;
-      if ((kind === "failed" || kind === "finished") && !host.threads.get(thread.id)?.unread) continue;
+      if (!event) continue;
+      const { kind, at } = event, result = kind === "failed" || kind === "finished";
+      if (at < Date.now() - notificationWindow && (result || !complete)) continue;
+      if (result && !host.threads.get(thread.id)?.unread) continue;
       const id = [thread.id, kind, event.key ?? at].join(":");
       current.add(id);
       // No client announces what is older than itself, so only a new event is worth reading. The lists also say
       // what a page is needed for.
       if (!texts.has(id)) {
-        if (at < started && !event.userOnly) texts.set(id, { text: plain[kind] });
+        if (at < started && !event.userOnly && !complete) texts.set(id, { text: plain[kind] });
         else void read(id, thread, event);
       }
       const known = texts.get(id);

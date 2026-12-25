@@ -140,7 +140,8 @@ export function workHosts(file, home, changed, tet, people, onImportGrants, onSt
     if (current.ready !== target.history || current !== existing) {
       current.config = target.history ? { environment: { capabilities: { scopedThreadSearch: true } } } : null;
     }
-    Object.assign(current, { target, name: target.name, ready: target.history, seen: Date.now() });
+    Object.assign(current, { target, name: target.name, ready: target.history, seen: Date.now(),
+      threadStates: target.threadStates ? (after, signal) => invoke(target, "threadStates", { after }, signal) : undefined });
     readers.set(target.environmentId, current);
     if (remembered) remembered.run`INSERT OR REPLACE INTO tet_work_hosts
       VALUES (${target.environmentId},${routeId},${target.name},${Date.now()})`;
@@ -237,7 +238,7 @@ export function workHosts(file, home, changed, tet, people, onImportGrants, onSt
       const target = targets.get(route.id);
       if (current() && target?.request === request) jobSettled?.(space, liveRef(target.environmentId, threadId));
     });
-    const { environmentId, name, result, adopt, prepare, guidanceSync, gitSources, modelRouting, history, machine } = await request("hello");
+    const { environmentId, name, result, adopt, prepare, guidanceSync, gitSources, modelRouting, history, threadStates, machine } = await request("hello");
     if (!current()) return;
     if (!environmentId || environmentId === home.environmentId ||
         [...targets].some(([id, t]) => id !== route.id && t.environmentId === environmentId)) return channel.close();
@@ -248,10 +249,10 @@ export function workHosts(file, home, changed, tet, people, onImportGrants, onSt
     const reconnect = !target.ready;
     const refresh = reconnect || target.name !== name || target.result !== (result >= 3) || target.adopt !== (adopt === true) ||
       target.guidanceSync !== (guidanceSync === true) || target.gitSources !== (gitSources === true) ||
-      target.modelRouting !== (modelRouting === true) || target.history !== (history === 1) || target.machine !== machine;
+      target.modelRouting !== (modelRouting === true) || target.history !== (history === 1) || target.threadStates !== (threadStates === true) || target.machine !== machine;
     Object.assign(target, { name, machine, request, ready: true, lazy: route.mode === "control", result: result >= 3, adopt: adopt === true, prepare,
       modelRouting: modelRouting === true, guidanceSync: guidanceSync === true, gitSources: gitSources === true,
-      history: history === 1 });
+      history: history === 1, threadStates: threadStates === true });
     connectReader(target, route.id);
     if (reconnect && target.modelRouting && home.ready) {
       void pushRouting(target).catch(() => {}).then(() => {

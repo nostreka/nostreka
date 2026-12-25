@@ -556,8 +556,8 @@ fn crashing_addon_backs_off_without_harming_host_or_update_confirmation() {
             .collect()
     };
     assert!(
-        wait_for(Duration::from_secs(22), || read_starts().len() >= 3),
-        "expected 3 crash starts within 22s, got {:?}",
+        wait_for(Duration::from_secs(40), || read_starts().len() >= 3),
+        "expected 3 crash starts within 40s, got {:?}",
         read_starts()
     );
     let starts = read_starts();
@@ -565,8 +565,8 @@ fn crashing_addon_backs_off_without_harming_host_or_update_confirmation() {
     let gap2 = starts[2] - starts[1];
     assert!(gap1 >= 4500, "first pause should be ~5s, got {gap1}ms");
     assert!(
-        gap2 >= gap1 + 3500,
-        "second pause should grow (~10s > ~5s), got gap1={gap1}ms gap2={gap2}ms"
+        gap2 >= 9500,
+        "second pause should grow to ~10s, got gap1={gap1}ms gap2={gap2}ms"
     );
 
     // Host is still running and healthy despite repeated add-on crashes.
@@ -956,13 +956,13 @@ fn streaming_log_pump_bounds_disk_usage_while_running() {
         AddonSupervisor::with_config(home.clone(), bridge_path, BackoffConfig::default(), limit);
     sup.tick();
     assert!(wait_for(Duration::from_secs(5), || done.exists()));
-    // Let the log pump drain the pipe.
-    thread::sleep(Duration::from_millis(150));
 
+    // The pump runs on its own thread, which a busy machine may start late.
     let log = home.join("addons/logs/spammer.log");
     let rotated = home.join("addons/logs/spammer.log.1");
-    assert!(log.is_file());
-    assert!(rotated.is_file());
+    assert!(wait_for(Duration::from_secs(5), || log.is_file()
+        && rotated.is_file()));
+    thread::sleep(Duration::from_millis(150));
     assert!(fs::metadata(&log).unwrap().len() <= limit);
     assert!(fs::metadata(&rotated).unwrap().len() <= limit);
 

@@ -5,6 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { busy, connectHost, fail, granted, liveRef, online } from "../shared/seszat.mjs";
 import { reconcileHandoffs, storageRoute } from "../shared/transport.mjs";
 import { chunkSize } from "../client/space-download.mjs";
+import { addonState } from "./addon-state.mjs";
 import { available, createCatalog } from "./catalog.mjs";
 import { awaitsPerson } from "./task-board.mjs";
 import { spaceStatus } from "./space-status.mjs";
@@ -72,7 +73,7 @@ export function checkedGuidanceContext(lib, spaceId, contact, work) {
   return { environmentId, threadId };
 }
 
-export function createHome(path, config, onChanged = () => {}, tasks = null) {
+export function createHome(path, config, announce = () => {}, tasks = null) {
   const { owner, homeEnvironmentId, feeds } = config;
   if (!config.hosts?.some(h => h.environmentId === homeEnvironmentId) ||
       new Set(config.hosts.map(h => h.environmentId)).size !== config.hosts.length) {
@@ -86,7 +87,11 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
     changed();
     return quietHours;
   }
-  let watches, assistant, updates, notifier, presence, caretaker;
+  let watches, assistant, updates, notifier, presence, caretaker, addons;
+  const onChanged = () => {
+    announce();
+    addons?.wake();
+  };
   const changed = () => {
     notifier?.sync();
     presence?.sync();
@@ -292,18 +297,19 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
   assistant.attach(watches);
   const eventRun = db.prepare("SELECT 1 FROM tet_runs WHERE runId=? AND kind='event'");
   presence = followPresence({ home, contact: () => conversation.contact(), onChange: () => onChanged() });
+  const seenFromPersonal = spaceId => {
+    if (spaceId === "personal") return true;
+    const spaces = lib.spaces();
+    const personal = spaces.find(row => row.id === "personal"), source = spaces.find(row => row.id === spaceId);
+    return !!personal && !!source && sees(personal, source);
+  };
   notifier = tetNotifier({
     file: config.notificationsFile ?? (path !== ":memory:" ? join(dirname(path), "notifications.sqlite") : ":memory:"),
     home,
     contact: () => conversation.contact(),
     cards: since => assistant.background.cardStates(since),
     actions: () => assistant.integrations.actions(),
-    visible: spaceId => {
-      if (spaceId === "personal") return true;
-      const spaces = lib.spaces();
-      const personal = spaces.find(row => row.id === "personal"), source = spaces.find(row => row.id === spaceId);
-      return !!personal && !!source && sees(personal, source);
-    },
+    visible: seenFromPersonal,
     isEventRun: runId => !!eventRun.get(runId),
     quiet: () => isQuietTime(quietHours, (config.now ?? Date.now)()),
     send: message => work.notify(message),
@@ -500,6 +506,17 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
         work.call(ref.environmentId, "adopt", { space: s, threadId: ref.threadId, commandId }, signal));
     },
   });
+
+  addons = addonState({ home, readers, lib,
+    label(rows) {
+      assistant.background.labelHelpers(rows, () => true);
+      caretaker?.hide(rows);
+    },
+    tet: () => ({ ...presence.value, job: assistant.background.workingTopic(seenFromPersonal), unread: watches.unreadEvents().length,
+      // A helper's question and an action to approve wait on Tet's own cards, not in a thread of the list.
+      waiting: presence.value?.waiting || assistant.background.waitingJobs().length > 0 ||
+        assistant.integrationActions(() => true).some(row => row.status === "pending") }),
+    quiet: () => isQuietTime(quietHours, (config.now ?? Date.now)()) });
 
   // The Space of the calling conversation, or of its parent for a subagent. Archiving it changes nothing here.
   function agentSpace(environmentId, threadId, parentThreadId) {
@@ -820,7 +837,7 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
     }
     if ([
       "getGuidance", "editGuidance", "syncSnapshot", "agentEditGuidance", "tasksProxy", "spaceFilesResolve", "spaceFilesHomeOp",
-      "integrationsFind", "integrationsCall", "integrationsTransfer", "agentListSpaces", "agentSpaceStatus", "agentEditSpace", "agentMoveToSpace", "agentReadModelPolicy", "agentEditModelPolicy", "placeThread", "undoGuidance", "resolveGuidanceProposal",
+      "integrationsFind", "integrationsCall", "integrationsTransfer", "agentListSpaces", "agentSpaceStatus", "agentEditSpace", "agentMoveToSpace", "agentReadModelPolicy", "agentEditModelPolicy", "placeThread", "addonState", "undoGuidance", "resolveGuidanceProposal",
       "importRepoSource", "removeRepoSource", "listGitSources", "attachGitSource", "updateGitSourceScope", "refreshGitSource", "detachGitSource",
     ].includes(method)) {
       if (!ownerRequest) fail(403, "Guidance access unavailable.");
@@ -852,6 +869,12 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
       if (method === "placeThread") {
         if (s !== "personal") fail(403, "Thread placement requires the Personal sync scope.");
         return placeThread(p, signal);
+      }
+      if (method === "addonState") {
+        if (s !== "personal") fail(403, "Add-ons require the Personal sync scope.");
+        const state = await addons.read(p.after, signal);
+        if (!granted(home)) fail(403, "Access to your home ended.");
+        return state;
       }
       if (method === "agentReadModelPolicy" || method === "agentEditModelPolicy") {
         if (s !== "personal") fail(403, "Model policy requires the Personal sync scope.");
@@ -1611,6 +1634,7 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
     async close() {
       notifier?.close();
       presence.close();
+      addons.stop();
       await backup?.close();
       lib.spaceFiles?.close();
       await embeddings.close();

@@ -13,6 +13,7 @@ import {
   isAllowedTasksRoute,
   parseTasksProxyPath,
 } from "../tet/tasks.mjs";
+import { addonRoutes, isAddonRoute } from "../shared/addons.mjs";
 import { createAgentFilesBackend, handleAgentFilesHttp } from "../shared/agent-files.mjs";
 
 const BRIDGE_REQUEST_TIMEOUT_MS = 35_000;
@@ -172,6 +173,9 @@ export function createTasksBridge({ home, author = "seszat", environmentId = nul
     callHome: (method, params, signal) => callHomeSync(method, params, signal),
   });
 
+  const addons = addonRoutes({ file: join(home, "userdata/secrets/addons.json"),
+    read: (after, signal) => callHomeSync("addonState", { after }, signal) });
+
   function enqueue(task) {
     queue = queue.then(task).catch(() => {});
     return queue;
@@ -198,6 +202,8 @@ export function createTasksBridge({ home, author = "seszat", environmentId = nul
   }
 
   async function handleRequest(request, response) {
+    // An add-on has its own token, which opens nothing below, and the bridge's token opens nothing here.
+    if (isAddonRoute(request.url)) return addons(request, response);
     const controller = new AbortController();
     const { signal } = controller;
     response.on("close", () => controller.abort());

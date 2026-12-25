@@ -98,11 +98,10 @@ run_host() {
     cp -a "build/archives/updates/browser/$target/$channel" "$stage/browser/$target/"
     if [[ $want_installer == 1 ]]; then
       mkdir -p "$work/installers"
-      if [[ $plat == darwin-arm64 ]]; then
-        cp -a build/archives/nostreka-[0-9]*-darwin-arm64.dmg{,.sha256} "$work/installers/"
-      else
-        cp -a build/archives/nostreka-[0-9]*-linux-x64.tar.gz{,.sha256} "$work/installers/"
-      fi
+      local ver ext=tar.gz
+      ver=$(python3 -c 'import sys, xml.etree.ElementTree as ET; print(ET.parse(sys.argv[1]).getroot().find("update").get("appVersion"))' "$stage/browser/$target/$channel/update.xml")
+      [[ $plat != darwin-arm64 ]] || ext=dmg
+      cp -a "build/archives/nostreka-$ver-$plat.$ext" "build/archives/nostreka-$ver-$plat.$ext.sha256" "$work/installers/"
     fi
   else
     ssh -o BatchMode=yes -o ServerAliveInterval=15 "$host" bash -s -- "$cache_rel" > "$log" 2>&1 <<'INIT'
@@ -142,13 +141,11 @@ REMOTE
     rsync -rt --delete "$host:$cache_rel/repo/build/archives/updates/browser/$target/$channel/" "$stage/browser/$target/$channel/"
     if [[ $want_installer == 1 ]]; then
       mkdir -p "$work/installers"
-      if [[ $plat == darwin-arm64 ]]; then
-        rsync -rt "$host:$cache_rel/repo/build/archives/nostreka-[0-9]*-darwin-arm64.dmg" \
-          "$host:$cache_rel/repo/build/archives/nostreka-[0-9]*-darwin-arm64.dmg.sha256" "$work/installers/"
-      else
-        rsync -rt "$host:$cache_rel/repo/build/archives/nostreka-[0-9]*-linux-x64.tar.gz" \
-          "$host:$cache_rel/repo/build/archives/nostreka-[0-9]*-linux-x64.tar.gz.sha256" "$work/installers/"
-      fi
+      local ver ext=tar.gz
+      ver=$(python3 -c 'import sys, xml.etree.ElementTree as ET; print(ET.parse(sys.argv[1]).getroot().find("update").get("appVersion"))' "$stage/browser/$target/$channel/update.xml")
+      [[ $plat != darwin-arm64 ]] || ext=dmg
+      rsync -rt "$host:$cache_rel/repo/build/archives/nostreka-$ver-$plat.$ext" \
+        "$host:$cache_rel/repo/build/archives/nostreka-$ver-$plat.$ext.sha256" "$work/installers/"
     fi
   fi
   say "$plat: built and signed ($channel, build $build_id)"

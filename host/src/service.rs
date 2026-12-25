@@ -914,6 +914,20 @@ WantedBy=default.target\n"
     Ok(content.into_bytes())
 }
 
+/// systemd stops the whole service when the kernel kills one of its processes for
+/// memory. Without this, one large build or browser ends every agent session.
+const OOM_POLICY: &str = "OOMPolicy=continue\n";
+
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+fn ai_unit_content(base: &Path) -> AppResult<Vec<u8>> {
+    let content = String::from_utf8_lossy(&systemd_unit_content(base, false)?).replacen(
+        "KillMode=mixed\n",
+        &format!("KillMode=mixed\n{OOM_POLICY}"),
+        1,
+    );
+    Ok(content.into_bytes())
+}
+
 fn unit(base: &Path) -> AppResult<(PathBuf, Vec<u8>)> {
     // Use the stable symlink only at startup. The supervisor resolves one release
     // for the entire lifetime of its engine, assistant and listener.
@@ -927,10 +941,7 @@ fn unit(base: &Path) -> AppResult<(PathBuf, Vec<u8>)> {
     }
     #[cfg(not(target_os = "macos"))]
     {
-        Ok((
-            unit_folder()?.join(UNIT),
-            systemd_unit_content(base, false)?,
-        ))
+        Ok((unit_folder()?.join(UNIT), ai_unit_content(base)?))
     }
 }
 
@@ -973,7 +984,9 @@ fn classify_unit(
         return Ok(UnitState::Other);
     }
     let existing = fs::read(path)?;
-    if existing == expected {
+    // A unit from before OOM_POLICY runs the same command. `enable` adds the line.
+    let earlier = String::from_utf8_lossy(expected).replacen(OOM_POLICY, "", 1);
+    if existing == expected || existing == earlier.as_bytes() {
         return Ok(UnitState::Current);
     }
     if legacy_candidates.iter().any(|c| existing == *c) {
@@ -1226,8 +1239,7 @@ fn enable(base: &Path) -> AppResult<()> {
                 .open(&path)?;
             file.write_all(&content)?;
         }
-        UnitState::Current => {}
-        UnitState::Legacy => {
+        UnitState::Current | UnitState::Legacy => {
             sys::write_bytes_atomic(parent, &path, &content)?;
         }
         UnitState::Other => {
@@ -1793,7 +1805,10 @@ mod tests {
     fn classifies_current_legacy_and_foreign_units() {
         let tmp = sys::create_temp_dir(&std::env::temp_dir(), "nostreka-unit-").unwrap();
         let base = Path::new("/home/alex/.local/share/nostreka");
-        let sd_new = systemd_unit_content(base, false).unwrap();
+        let sd_new = ai_unit_content(base).unwrap();
+        assert!(
+            String::from_utf8_lossy(&sd_new).contains("KillMode=mixed\nOOMPolicy=continue\n")
+        );
         let sd_legacy = systemd_unit_content(base, true).unwrap();
         let sd_path = tmp.path().join("nostreka-ai.service");
         assert_eq!(
@@ -1806,6 +1821,11 @@ mod tests {
             UnitState::Legacy
         );
         fs::write(&sd_path, &sd_new).unwrap();
+        assert_eq!(
+            classify_unit(&sd_path, &sd_new, std::slice::from_ref(&sd_legacy)).unwrap(),
+            UnitState::Current
+        );
+        fs::write(&sd_path, systemd_unit_content(base, false).unwrap()).unwrap();
         assert_eq!(
             classify_unit(&sd_path, &sd_new, std::slice::from_ref(&sd_legacy)).unwrap(),
             UnitState::Current

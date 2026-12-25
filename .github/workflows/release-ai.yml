@@ -279,27 +279,31 @@ jobs:
           trap 'rm -rf "$work"' EXIT
           branch=browser-updates
           remote="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
-          git init -q "$work/repo"
-          git -C "$work/repo" config user.name "github-actions[bot]"
-          git -C "$work/repo" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          if git -C "$work/repo" ls-remote --exit-code --heads "$remote" "$branch" >/dev/null 2>&1; then
-            git -C "$work/repo" fetch --depth=1 "$remote" "refs/heads/$branch:refs/heads/$branch"
-            git -C "$work/repo" checkout -q "$branch"
-          else
-            git -C "$work/repo" checkout -q --orphan "$branch"
-          fi
-          feed="$work/repo/updates/ai/latest.json"
-          if [ -s "$feed" ]; then
-            prev_build=$(node -e 'const f = JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8")); console.log(JSON.parse(Buffer.from(f.payload,"base64").toString("utf8")).build)' "$feed")
-            test "$NOSTREKA_AI_BUILD" -gt "$prev_build"
-          fi
-          mkdir -p "$(dirname "$feed")"
-          cp build/archives/nostreka-ai.json "$feed"
-          git -C "$work/repo" add updates/ai/latest.json
-          if ! git -C "$work/repo" diff --cached --quiet; then
-            git -C "$work/repo" commit -q -m "Publish AI update manifest for $TAG (build $NOSTREKA_AI_BUILD)"
-            git -C "$work/repo" push "$remote" "HEAD:refs/heads/$branch"
-          fi
+          # Browser promotion can advance the branch. Recheck the latest build on each new head.
+          for attempt in 1 2 3; do
+            repo="$work/repo-$attempt"
+            git init -q "$repo"
+            git -C "$repo" config user.name "github-actions[bot]"
+            git -C "$repo" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            if git -C "$repo" ls-remote --exit-code --heads "$remote" "$branch" >/dev/null 2>&1; then
+              git -C "$repo" fetch --depth=1 "$remote" "refs/heads/$branch:refs/heads/$branch"
+              git -C "$repo" checkout -q "$branch"
+            else
+              git -C "$repo" checkout -q --orphan "$branch"
+            fi
+            feed="$repo/updates/ai/latest.json"
+            if [ -s "$feed" ]; then
+              prev_build=$(node -e 'const f = JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8")); console.log(JSON.parse(Buffer.from(f.payload,"base64").toString("utf8")).build)' "$feed")
+              test "$NOSTREKA_AI_BUILD" -gt "$prev_build"
+            fi
+            mkdir -p "$(dirname "$feed")"
+            cp build/archives/nostreka-ai.json "$feed"
+            git -C "$repo" add updates/ai/latest.json
+            git -C "$repo" diff --cached --quiet && break
+            git -C "$repo" commit -q -m "Publish AI update manifest for $TAG (build $NOSTREKA_AI_BUILD)"
+            git -C "$repo" push "$remote" "HEAD:refs/heads/$branch" && break
+            test "$attempt" -lt 3 || exit 1
+          done
           gh api "repos/$GITHUB_REPOSITORY/contents/updates/ai/latest.json?ref=$branch" \
             -H "Accept: application/vnd.github.raw+json" > "$work/check.json"
           cmp build/archives/nostreka-ai.json "$work/check.json"

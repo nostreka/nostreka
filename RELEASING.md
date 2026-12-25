@@ -98,7 +98,9 @@ changing the host archive.
    checksums pinned to `GITHUB_SHA`, reads back every asset against the locally
    computed `SHA256SUMS`, and publishes the verified `nostreka-ai.json` to
    `updates/ai/latest.json` on the `browser-updates` branch (verifying monotonic
-   `build` increase and readback).
+   `build` increase and readback). AI releases and browser promotions each try
+   up to three pushes. After a rejected push, each starts from the latest branch
+   head and rechecks its update before pushing again.
 
 ### Browser runtime for remote tabs
 

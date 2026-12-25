@@ -138,7 +138,8 @@ export function connectedServices(pool, app, assignedHome, notify, { idleMs = 60
     // service channel on demand to fetch the actual contact or library state.
     let revision = 1, wake;
     service.changed = () => { revision++; wake?.(); };
-    return { owner, homeEnvironmentId, remote: true, routeId: service.id,
+    return { owner, homeEnvironmentId, remote: true, routeId: service.id, operator: service.operator,
+      interrupted: () => !!control?.waiting,
       // Each new channel says again whether its home accepts edits. Locking Fleet ends them at once.
       get guidance() { return service.tet.guidance && fleet.has(service.id); },
       transport: () => routeTransport(service),
@@ -329,12 +330,13 @@ export function connectedServices(pool, app, assignedHome, notify, { idleMs = 60
       home = route.id;
       entry.environmentId = tet.homeEnvironmentId;
       entry.tet = tet;
+      entry.operator = route.host;
       entry.hostLoad = tet.hostLoad;
       if (entry.lazy) {
         entry.contact ??= contact(entry);
         app.setHome(entry.contact);
         idle(entry);
-      } else app.setHome({ ...tet, routeId: route.id, transport: () => routeTransport(entry) });
+      } else app.setHome({ ...tet, routeId: route.id, operator: route.host, interrupted: () => !!control?.waiting, transport: () => routeTransport(entry) });
     } else if (route.service === "host" && host) {
       const { environmentId } = host;
       const existing = pool.hosts.get(environmentId);
@@ -585,6 +587,7 @@ export function connectedServices(pool, app, assignedHome, notify, { idleMs = 60
         onwaiting(_waiting, source) {
           if (control !== source) return;
           for (const id of owners.values()) if (pool.hosts.has(id)) app.changed(pool.hosts.get(id), []);
+          app.homeInterrupted();
         },
         onhint(id, source) {
           if (control !== source) return;

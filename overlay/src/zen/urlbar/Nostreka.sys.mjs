@@ -5004,6 +5004,7 @@ export function initWindow(win) {
     windows.add(win);
     startHost({
       initialRoutes: () => sync.initialRoutes(),
+      signedOut: () => ["off", "denied"].includes(sync.status),
       directory: lost => sync.directoryChanged(lost),
       connected,
       disconnected,

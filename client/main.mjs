@@ -197,6 +197,7 @@ async function command(method, args, transfer) {
     case "restoreSaved": {
       const { computers, home, outbox } = await saved.restore(args.connect);
       app.restoreMessages(outbox);
+      if (args.signedOut) app.endAccess([]);
       for (const computer of computers) pool.restore(computer);
       if (home) app.restoreHome(home);
       return;
@@ -245,6 +246,7 @@ async function command(method, args, transfer) {
       // The privileged client only moves a pin to this computer's new route.
       verified = args.verified ?? verified;
       selectedHome = verified?.tet?.routeId ?? args.tetRouteId;
+      if (args.signedOut || args.directory) app.endAccess(args.routes);
       return updateRoutes(args.routes, verified, selectedHome, args.directory, args.local, args.root, args.personalHome, args.languages);
     case "networkChanged": return updateRoutes.networkChanged();
     case "computerNames": return pool.setNames(args.names);
@@ -321,6 +323,7 @@ async function command(method, args, transfer) {
       if (args.environmentId === localHome && !selectedHome) app.suspendHome();
       return pool.suspend(args.environmentId);
     case "detach":
+      if (args.forget) app.forgetMessages(args.environmentId);
       if (args.environmentId === localService?.host.environmentId) {
         localService = undefined;
         app.setStandalone(null);

@@ -70,11 +70,11 @@ function computer() {
         models: [{ slug: "astra", name: "Astra" }] }] } };
 }
 
-const spec = { environmentId: "laptop", name: "Laptop", url: "https://laptop.invalid", auth: { type: "bearer", token: "t" }, routeId: "route",
+const spec = { browserOperator: "operator", environmentId: "laptop", name: "Laptop", url: "https://laptop.invalid", auth: { type: "bearer", token: "t" }, routeId: "route",
   person: { subject: "me", expiresAt: "2999-01-01T00:00:00.000Z" } };
 
 // One run of the browser. Starting another over the same disk is a restart.
-async function browser(t, disk, remote) {
+async function browser(t, disk, remote, unlocked = true) {
   const events = [], views = new Map(), acks = [];
   let link;
   async function native(action, params) {
@@ -100,13 +100,13 @@ async function browser(t, disk, remote) {
     } });
   const app = workspace({ hosts: pool.hosts, native, emit, saved });
   t.after(() => { app.dispose(); for (const id of [...pool.hosts.keys()]) pool.hosts.get(id).controller?.abort(); });
-  const { computers, home, outbox } = await saved.restore(true);
+  const { computers, home, outbox } = await saved.restore(unlocked);
   app.restoreMessages(outbox);
   for (const row of computers) pool.restore(row);
   if (home) app.restoreHome(home);
   return { app, pool, events, views, acks,
-    connect() {
-      if (!link || pool.hosts.get("laptop") !== link.host) pool.register(spec);
+    connect(as = spec) {
+      if (!link || as !== spec || pool.hosts.get("laptop") !== link.host) pool.register({ ...as, interrupted: () => !!remote.interrupted });
       Object.assign(link.host, { ready: true, generation: (link.host.generation ?? 0) + 1, config: remote.config });
       link.change(link.host);
     },
@@ -156,17 +156,20 @@ test("a restart without a network shows the saved list and thread, and the threa
 });
 
 test("lost access removes everything saved from that computer", { timeout: 8000 }, async t => {
-  for (const end of [run => run.disconnect(true), run => run.pool.detach("laptop"), run => run.pool.forgetRestored(new Set()),
-    run => run.pool.register({ ...spec, person: { ...spec.person, subject: "someone" } })]) {
+  const other = { side: "device", service: "tet", host: "operator" };
+  for (const end of [run => { run.connect(); run.disconnect(true); },
+    run => { run.app.forgetMessages("laptop"); run.pool.detach("laptop"); },
+    run => { run.app.endAccess([other]); run.pool.forgetRestored(new Set()); },
+    run => run.connect({ ...spec, person: { ...spec.person, subject: "someone" } })]) {
     const { disk, remote } = await used(t);
     const next = await browser(t, disk, remote);
     await next.app.open({ id: "view", ...open });
     await until(() => next.views.get("view")?.messages.length === 2);
     await next.app.call("view", "send", { text: "Never mind" });
-    if (end.toString().includes("disconnect")) next.connect();
     end(next);
-    await until(() => !disk.size);
+    await until(() => ![...disk.keys()].some(key => key.startsWith("outbox/") || key.includes("/thread-")));
     assert.equal(next.views.get("view"), "clear");
+    assert.equal(remote.accepted.size, 0);
   }
   // Locking Fleet, or a day without word from the computer, hides it at the next start.
   const { disk } = await used(t);
@@ -207,6 +210,56 @@ test("a message written offline leaves once, without its tab, across a restart a
   third.connect();
   await until(() => ![...disk.keys()].some(key => key.startsWith("outbox/")));
   assert.deepEqual([...remote.accepted.values()], [sent]);
+});
+
+test("a message waits out a locked Fleet, also across a restart, and leaves once after the unlock", { timeout: 8000 }, async t => {
+  const waits = disk => [...disk.keys()].filter(key => key.startsWith("outbox/")).length;
+  const { disk, remote, first } = await used(t);
+  await first.app.call("view", "send", { text: "Pack a coat" });
+  // Locking empties the list of computers, as a sign-out does, but brings no directory.
+  first.pool.detach("laptop");
+  assert.equal(first.views.get("view"), "clear");
+  await until(() => disk.size === 1);
+  assert.equal(waits(disk), 1);
+
+  const locked = await browser(t, disk, remote, false);
+  assert.deepEqual([locked.events.length, waits(disk), remote.accepted.size], [0, 1, 0]);
+  locked.app.endAccess([{ side: "device", service: "host", host: "operator" }]);
+  locked.connect();
+  await until(() => !waits(disk));
+  assert.deepEqual([...remote.accepted.values()].map(row => row.text), ["Pack a coat"]);
+});
+
+test("a message waits while its channel does, and the same one sent twice arrives once", { timeout: 8000 }, async t => {
+  const remote = computer(), run = await browser(t, new Map(), remote);
+  run.connect();
+  await until(() => run.events.some(e => e.type === "snapshot"));
+  await run.app.open({ id: "view", ...open });
+  await until(() => run.views.get("view")?.messages.length === 2);
+  const host = run.pool.hosts.get("laptop"), { threads } = host.client, { send } = threads;
+  // Nothing has noticed the lost connection when the message leaves. It waits in the channel.
+  const resumed = Promise.withResolvers(), left = Promise.withResolvers(), sent = [];
+  threads.send = async (id, message) => { sent.push(message.commandId); left.resolve(); await resumed.promise; return send(id, message); };
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const first = run.app.call("view", "send", { text: "Still there?" });
+  await left.promise;
+  remote.interrupted = true;
+  run.app.changed(host, []);
+  t.mock.timers.tick(5000);
+  t.mock.timers.reset();
+  await first;
+  const waiting = () => run.views.get("view").waiting?.map(row => row.text);
+  assert.deepEqual([waiting(), run.views.get("view").offline, run.views.get("view").reconnecting], [["Still there?"], false, true]);
+  await run.app.call("view", "send", { text: "Second" });
+  assert.deepEqual([waiting(), sent.length], [["Still there?", "Second"], 1]);
+
+  remote.interrupted = false;
+  run.app.changed(host, []);
+  await until(() => sent.length === 2);
+  resumed.resolve();
+  await until(() => !waiting());
+  assert.equal(sent[0], sent[1]);
+  assert.deepEqual([...remote.accepted.values()].map(row => row.text), ["Still there?", "Second"]);
 });
 
 test("a locked profile keeps a waiting message", async () => {
@@ -296,7 +349,7 @@ test("Tet's conversation opens from its copy and sends a waiting message once", 
   const accepted = new Map(), disk = new Map();
   let online = true, lost = 0;
   const reply = value => ({ status: 200, data: { value } });
-  const home = () => ({ owner: "me", homeEnvironmentId: "home", remote: true, routeId: "tet-route", async request({ method, params }, signal) {
+  const home = () => ({ owner: "me", homeEnvironmentId: "home", remote: true, routeId: "tet-route", operator: "tet-operator", async request({ method, params }, signal) {
     if (!online) throw new Error("fetch failed");
     if (method === "changes" || params.after) return new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)));
     if (method === "catalog") return reply({ owner: "me", homeEnvironmentId: "home", available: true, tetOnly: true, assignments: [], contact: ref,
@@ -339,6 +392,15 @@ test("Tet's conversation opens from its copy and sends a waiting message once", 
   await until(() => ![...disk.keys()].some(key => key.startsWith("outbox/")));
   assert.deepEqual([...accepted.values()], ["Landed"]);
 
+  // Fleet is locked, and then the grant is withdrawn.
+  next.app.suspendHome();
+  await next.app.open({ id: "tet", mode: "tet", environmentId: "home" });
+  await next.app.call("tet", "send", { text: "Later" });
   next.app.setHome(null);
+  await until(() => disk.size === 1);
+  assert.match([...disk.keys()][0], /^outbox\//);
+  next.app.endAccess([{ side: "device", service: "tet", host: "tet-operator" }]);
+  assert.equal(disk.size, 1);
+  next.app.endAccess([{ side: "device", service: "host", host: "tet-operator" }]);
   await until(() => !disk.size);
 });

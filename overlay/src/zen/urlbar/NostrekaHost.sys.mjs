@@ -197,7 +197,7 @@ async function savedCopy({ folder, name, value }) {
 // Locking Fleet or losing access removes this file. Without it a restarted browser has no right to the other computers.
 const fleetUnlock = PathUtils.join(PathUtils.profileDir, "nostreka-fleet-unlock.json");
 async function restoreSaved() {
-  await broker("restoreSaved", { connect: await IOUtils.exists(fleetUnlock) }).catch(() => {});
+  await broker("restoreSaved", { connect: await IOUtils.exists(fleetUnlock), signedOut: callbacks.signedOut() }).catch(() => {});
 }
 
 async function saveRemotes(list) {
@@ -362,7 +362,7 @@ async function forget(owner) {
   disconnected(owner, true);
   remotes.delete(owner.environmentId);
   credentials.delete(owner);
-  if (processHandle) await broker("detach", { environmentId: owner.environmentId }).catch(() => {});
+  if (processHandle) await broker("detach", { environmentId: owner.environmentId, forget: true }).catch(() => {});
 }
 
 export async function removeHost(owner) {
@@ -467,7 +467,8 @@ export async function connectRoutes(args) {
     }
   }
   const languages = Services.locale.acceptLanguages.split(",").map(s => s.trim()).filter(Boolean);
-  const payload = { ...args, languages };
+  // Locking Fleet empties the list too. Only a directory or a sign-out says that access is gone.
+  const payload = { ...args, languages, signedOut: callbacks.signedOut() };
   return broker("routes", args.local && localAvailable ? { ...payload, root, personalHome: host.enabled ? home : undefined } : payload);
 }
 

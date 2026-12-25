@@ -542,7 +542,7 @@ export function createDocumentsMcpServer(backend, { getContext = () => ({}) } = 
           name: args.name,
           text: args.text,
           base64: args.base64,
-          baseRevisionId: args.baseRevisionId,
+          baseRevisionId: args.baseRevisionId === "null" ? null : args.baseRevisionId,
           ctx: getContext(),
         });
         return { content: [{ type: "text", text: JSON.stringify(res) }] };

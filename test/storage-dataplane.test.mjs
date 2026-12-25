@@ -739,11 +739,27 @@ test("remote project Space serves /mcp documents, projectDocuments RPC and searc
     space: "studio", name: "decisions.md", text: "Stale", baseRevisionId: null,
   });
   assert.equal(stale.isError, true);
+  assert.match(stale.data, /already exists/i);
+  const createdStringNull = await mcpCall("write_document", {
+    space: "studio", name: "notes.md", text: "# Notes\n", baseRevisionId: "null",
+  });
+  assert.equal(createdStringNull.isError, false);
+  const duplicateStringNull = await mcpCall("write_document", {
+    space: "studio", name: "notes.md", text: "Duplicate", baseRevisionId: "null",
+  });
+  assert.equal(duplicateStringNull.isError, true);
+  assert.match(duplicateStringNull.data, /already exists/i);
+  const updatedNotes = await mcpCall("write_document", {
+    space: "studio", name: "notes.md", text: "# Notes\n\nUpdated", baseRevisionId: createdStringNull.data.revisionId,
+  });
+  assert.equal(updatedNotes.isError, false);
 
   const listed = await mcpCall("list_documents", { space: "studio" });
-  assert.deepEqual(listed.data.map(d => d.name), ["decisions.md", "plan.png"]);
+  assert.deepEqual(listed.data.map(d => d.name), ["decisions.md", "notes.md", "plan.png"]);
   const readDoc = await mcpCall("read_document", { space: "studio", name: "decisions.md" });
   assert.equal(readDoc.data.text, "# Decisions\n\nWybierz piaskowiec — Zażółć gęślą jaźń.");
+  const readNotes = await mcpCall("read_document", { space: "studio", name: "notes.md" });
+  assert.equal(readNotes.data.text, "# Notes\n\nUpdated");
   const readImg = await mcpCall("read_document", { space: "studio", name: "plan.png" });
   assert.equal(readImg.data.mime, "image/png");
   assert.equal(readImg.data.base64, pngBytes);
@@ -751,7 +767,7 @@ test("remote project Space serves /mcp documents, projectDocuments RPC and searc
   // Confirm the file lives on Demeter (not Athena's local spaces dir) and projectDocuments RPC works too.
   const sp = home.getSpace(spaceId);
   assert.ok(fs.existsSync(join(onedriveRoot, sp.folderName, "decisions.md")));
-  assert.deepEqual((await home.call("projectDocuments", spaceId, {}, t.signal)).map(d => d.name), ["decisions.md", "plan.png"]);
+  assert.deepEqual((await home.call("projectDocuments", spaceId, {}, t.signal)).map(d => d.name), ["decisions.md", "notes.md", "plan.png"]);
   assert.equal((await home.call("projectDocuments", spaceId, { name: "decisions.md" }, t.signal)).text,
     "# Decisions\n\nWybierz piaskowiec — Zażółć gęślą jaźń.");
 

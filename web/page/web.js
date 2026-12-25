@@ -2111,7 +2111,7 @@ function guidanceChanged() {
 function manageGuidance(active, grant) {
   const state = current;
   const access = state.guidanceAccess;
-  if (!portal || !access || grant !== access.grant) throw new Error(t("Access changed.", "Dostęp się zmienił."));
+  if (!portal || !access || access.direct || grant !== access.grant) throw new Error(t("Access changed.", "Dostęp się zmienił."));
   const label = t("Encryption passphrase", "Fraza szyfrująca");
   const input = !grant && Object.assign(el("input"), { type: "password", autocomplete: "off", placeholder: label, ariaLabel: label });
   const title = grant ? t("End editing access?", "Cofnąć dostęp do edycji?") :

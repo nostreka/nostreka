@@ -1591,12 +1591,12 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     if (!client?.unlocked || document.hidden || !contact || !view ||
         view.route.originRef || view.route.environmentId !== state.environmentId || state.readOnly ||
         contact.route.expires <= Date.now()) return;
-    if (!contact.request) {
+    if (!contact.request || !contact.nav) {
       const cached = state.guidanceAccess;
       if (cached?.contactId !== contact.route.id) return;
       if (work ? cached.workEnvironmentId !== state.environmentId || cached.workThreadId !== state.threadId :
           state.mode !== "tet" || state.spaceId !== cached.spaceId || !selected(contact)) return;
-      if (!cached.grant || hosts.get(cached.grant)?.route.expires > Date.now()) return { ...cached, offline: true };
+      if (!cached.grant || cached.direct || hosts.get(cached.grant)?.route.expires > Date.now()) return { ...cached, offline: true };
       return;
     }
     if (!nav.homeId || !(work || state.mode === "tet" && state.contactOnly && selected(contact) && nav.homeId === state.environmentId)) return;
@@ -1604,18 +1604,21 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     // A thread in an open Space follows the Rules & Skills of Personal. Any other Space keeps its threads out of them.
     const space = work ? placed?.open && nav.spaces.find(s => s.id === "personal") : placed;
     if (!space) return;
-    const editor = grants("guidance").find(({ route: r }) => r.host === contact.route.host &&
+    // Tet access is enough for a current home. An older one needs a separate 30-minute grant per Space.
+    const direct = contact.nav.guidance === true;
+    const editor = direct ? contact : grants("guidance").find(({ route: r }) => r.host === contact.route.host &&
       r.device === contact.route.device && r.tetRouteId === contact.route.id &&
       r.expires <= (contact.route.expires ?? Infinity) && r.expires > Date.now() &&
       r.guidance.homeEnvironmentId === nav.homeId && r.guidance.spaceId === space.id);
     return { host: names.get(contact.route.host), space: space.name, spaceId: space.id, homeId: nav.homeId,
       contactId: contact.route.id, threadId: nav.contact?.threadId,
       ...(work && { workEnvironmentId: state.environmentId, workThreadId: state.threadId }),
+      ...(direct && { direct: true }),
       grant: editor?.route.id, ready: !!editor?.request, offline: !!editor && !editor.request };
   }
   async function changeGuidance(view, state, passphrase) {
     const access = guidanceAccess(state);
-    if (active() !== view || !access || access.contactId !== state.guidanceAccess?.contactId ||
+    if (active() !== view || !access || access.direct || access.contactId !== state.guidanceAccess?.contactId ||
         access.spaceId !== state.guidanceAccess.spaceId || access.grant !== state.guidanceAccess.grant) throw ended();
     if (access.grant) {
       await client.revoke(access.grant);
@@ -1654,6 +1657,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     const host = hosts.get(routeId);
     const request = host?.request;
     if (!routeId || !host || view !== active() || routeId !== state.guidanceAccess?.grant ||
+        !!access.direct !== !!state.guidanceAccess?.direct ||
         params.environmentId !== state.environmentId || params.spaceId !== state.guidanceAccess.spaceId ||
         params.instanceId !== undefined) throw failure(403, "Editing access ended.");
     if (!request || access.offline) throw offline();
@@ -1669,8 +1673,15 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       ...gitMethods,
     ];
     const call = { method, spaceId, params: passthroughMethods.includes(method) ? fields : { context: fields.context } };
+    if (access.direct) {
+      const value = await request("guidance", call, view.controller.signal);
+      const latest = guidanceAccess(state);
+      if (active() !== view || latest?.grant !== routeId || !latest.direct || request !== host.request) throw ended();
+      return value;
+    }
     const { status, data } = await request("guidance", call, view.controller.signal);
-    if (active() !== view || guidanceAccess(state)?.grant !== routeId || request !== host.request) throw ended();
+    const latest = guidanceAccess(state);
+    if (active() !== view || latest?.grant !== routeId || latest.direct || request !== host.request) throw ended();
     if (status !== 200) throw failure(status, data.error);
     return data.value;
   }

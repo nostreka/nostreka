@@ -111,7 +111,7 @@ impl Peer {
             events_tx,
         );
         out.send(json!({ "op": "connected", "nonce": channel.nonce() })).unwrap();
-        channel.connected(1, first["nonce"].as_str().unwrap().into());
+        channel.connected(1, first["nonce"].as_str().unwrap().into(), false);
         let (peer_tx, peer) = mpsc::unbounded_channel::<Value>();
         let reader = channel.clone();
         tokio::spawn(async move {

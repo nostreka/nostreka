@@ -561,6 +561,7 @@ export function connections({ emit, native, changed, openHost = connectHost }) {
     host.ownName = name;
     host.name = computerName(routeId, name);
     host.browserOperator = spec.browserOperator;
+    host.interrupted = spec.interrupted;
     host.loopback = spec.loopback;
     host.onReady = spec.onReady;
     host.onSnapshot = spec.onSnapshot;

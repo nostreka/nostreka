@@ -77,7 +77,7 @@ test("relay waits for progress, retries a lost frame and still expires a dead li
   host.receive(frames[7]);
   tick(1000);
   assert.equal(frames.length, 8);
-  tick(3000);
+  tick(4000);
   assert.equal(frames.length, 9);
   assert.deepEqual(frames[8], frames[6]);
   host.receive(frames[8]);
@@ -483,4 +483,87 @@ test("encrypted tools sync follows Tet revisions until a work host overrides the
   assert.equal(local.revision, "manual");
   assert.deepEqual(await sync("google", "manual"), { revision: "google", override: false });
   assert.equal("policy" in await call("routingCatalog"), false);
+});
+
+// A dropout used to close every channel, and a socket that died silently kept them hanging. The first
+// connection to answer wins, a frame sent meanwhile arrives once, and only Connect's refusal ends the channels.
+test("channels wait out a silent connection and move to the first one that answers", { timeout: 10_000 }, async t => {
+  const { attachControl } = await import("../shared/control.mjs");
+  const tick = clock(t), sockets = [];
+  t.mock.property(globalThis, "WebSocket", function (url) {
+    const socket = Object.assign(this, { url, readyState: 1, bufferedAmount: 0, sent: [],
+      send: data => socket.sent.push(typeof data === "string" ? JSON.parse(data) : data),
+      close(code) { socket.readyState = 3; socket.closed = code; } });
+    sockets.push(socket);
+    queueMicrotask(() => socket.onopen?.());
+  });
+  const settle = () => new Promise(setImmediate);
+  const say = (socket, message) => socket.onmessage({ data: JSON.stringify(message) });
+  const of = path => sockets.filter(s => s.url.endsWith(path));
+  const ready = { type: "ready", wire: 2, leaseMs: 15000, maxFrame: 65536, resumeMs: 180_000 };
+  const states = [], lost = [];
+  const attaching = attachControl("https://example.org", { wire: 2, ticket: random(), relay: "wss://example.org/v2/relay" },
+    { onwaiting: value => states.push(value), onlost: code => lost.push(code) });
+  await settle();
+  say(sockets[0], { ...ready, resume: "secret", relayTicket: "early" });
+  const control = await attaching;
+  t.after(() => control.close());
+  const grant = { id: random(), host: random(), device: random(), service: "host", secret: random() };
+  let opened;
+  const channel = control.open({ ...grant, side: "device", origin: "https://example.org", token: random() },
+    { Peer: null, onopen: () => { opened = true; } });
+  await settle();
+  const [first] = of("/v2/relay"), { nonce } = sockets[0].sent.find(m => m.type === "open");
+  assert.deepEqual(first.sent, [{ wire: 2, ticket: "early" }]);
+  say(sockets[0], { type: "pending", id: grant.id, request: nonce, channel: 1 });
+
+  // The other end of the channel, without a server between them.
+  const host = { id: 1, nonce: random(), alive: () => !host.closed, useRelay() {},
+    signal: data => queueMicrotask(() => say(sockets[0], { type: "signal", channel: 1, data })),
+    forward: packet => of("/v2/relay").findLast(s => s.readyState === 1).onmessage({ data: packet.buffer }),
+    stop(code, reason) { host.closed = true; host.finish(code, reason); } };
+  const received = [];
+  host.channel = encryptedChannel({ ...grant, side: "host" }, host, { Peer: null, onopen() {} });
+  t.after(() => host.stop());
+  host.channel.onmessage = ({ id }) => received.push(id);
+  say(sockets[0], { type: "connected", id: grant.id, channel: 1, nonce: host.nonce, resumes: true });
+  host.resumes = true;
+  host.connected(nonce);
+  for (let i = 0; i < 50 && !opened; i++) {
+    await settle();
+    for (const message of sockets[0].sent.splice(0)) if (message.type === "signal") host.signaled(message.data);
+  }
+  assert.ok(opened);
+  first.onmessage({ data: '{"type":"ready"}' });
+  say(sockets[0], { type: "relayed", channel: 1 });
+  host.relayed(true);
+
+  await channel.send({ id: 1 });
+  tick(3000);
+  tick(10_000);
+  assert.deepEqual(states, [true]);
+  assert.ok(channel.active && control.active);
+  tick(2000);
+  await settle();
+  const [, one, two] = of("/v2/control");
+  assert.deepEqual([one, two].map(s => s.sent[0].resume), ["secret", "secret"]);
+  host.relayed(false);
+  // The relay can be back before Connect confirms the channels.
+  const relay = of("/v2/relay").at(-1);
+  assert.deepEqual(relay.sent, [{ wire: 2, resume: "secret" }]);
+  relay.onmessage({ data: '{"type":"ready"}' });
+  say(two, { ...ready, channels: [1] });
+  assert.deepEqual([sockets[0].closed, one.closed, states.at(-1)], [4001, 4001, false]);
+  say(two, { type: "relayed", channel: 1 });
+  host.relayed(true);
+  for (const frame of [...first.sent, ...relay.sent]) if (frame instanceof Uint8Array) host.receive(new Uint8Array(frame));
+  for (let i = 0; i < 50 && !received.length; i++) await settle();
+  assert.deepEqual(received, [1]);
+
+  // Connect restarted and knows nothing about the channels.
+  two.onclose({ code: 1006 });
+  await settle();
+  of("/v2/control").at(-1).onclose({ code: 4003 });
+  assert.equal(channel.active, false);
+  assert.deepEqual(lost, [4000]);
 });

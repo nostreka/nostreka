@@ -57,7 +57,7 @@ test("a recording goes only to the engine the computer's owner chose, and only f
   const reply = new Promise(resolve => { channel.onmessage = resolve; });
   await channel.send({ id: 9, transcribe: { size: 4 } });
   assert.deepEqual(await reply, { id: 9, error: true });
-  assert.deepEqual(calls, [["POST", "/api/voice/cloud/openai/transcribe", true], ["POST", "/api/voice/cloud/xai/transcribe", true]]);
+  assert.deepEqual(calls.filter(([, url]) => url.startsWith("/api/voice/")), [["POST", "/api/voice/cloud/openai/transcribe", true], ["POST", "/api/voice/cloud/xai/transcribe", true]]);
 });
 
 // Catches the first dictation after a download failing as "unreachable" while the engine still looks for graphics cards.

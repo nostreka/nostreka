@@ -1807,9 +1807,13 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     if (status !== 200) throw failure(status, data.error);
     return data.value;
   }
-  // New tabs go to the default Browser. An earlier one only keeps those it has.
-  const browserNames = () => [...browsers].map(([id, route]) => ({ id, name: "Browser " + id.slice(0, 8),
-    opens: route.browser?.placement === "open" }));
+  // Owner grants stay "existing-only" so changing the default Browser never disconnects viewers.
+  const browserNames = () => {
+    const list = [...browsers].map(([id, route]) => ({ id, name: "Browser " + id.slice(0, 8),
+      opens: route.browser?.placement === "open" }));
+    if (list.length && !list.some(row => row.opens)) list[0].opens = true;
+    return list;
+  };
   // An older Connect gives no web page access, so there is nothing to offer.
   const signIns = () => browserSessions === 1 ? {
     browsers: browserNames(),

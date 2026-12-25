@@ -1422,7 +1422,7 @@ export function start(mark) {
     releases.set(id, state);
     if (state.route !== route) {
       state.route = route;
-      state.status = state.addons = state.readError = null;
+      state.status = state.addons = state.addonError = state.readError = null;
     }
     const description = element("bdi");
     const feedback = element("small");
@@ -1446,7 +1446,8 @@ export function start(mark) {
         const text = addonText(addon, t);
         const status = element("small", text.state);
         if (["failed", "invalid"].includes(addon.state)) status.className = "unavailable";
-        toggle.previousElementSibling.append(status, element("small", text.access));
+        toggle.previousElementSibling.append(status);
+        if (text.access) toggle.previousElementSibling.append(element("small", text.access));
         if (state.addonError === addon.name) {
           const error = element("small", t("Couldn’t confirm the change. Check the connection and try again.",
             "Nie udało się potwierdzić zmiany. Sprawdź połączenie i spróbuj ponownie."));
@@ -1501,7 +1502,10 @@ export function start(mark) {
         const { update: status, addons } = await state.reading;
         if (state.route !== route) return;
         state.status = status;
-        state.addons = addons;
+        if (addons) {
+          state.addons = addons;
+          state.addonError = null;
+        }
         state.readError = "";
         // The report itself explains an attempt or a pending rollback. A missing
         // rollback target is only explained by the refusal, so keep it until that changes.
@@ -1512,7 +1516,7 @@ export function start(mark) {
         }
       } catch {
         if (state.route !== route) return;
-        state.status = state.addons = null;
+        state.status = null;
         state.readError = t("Couldn’t read update status. Retrying…", "Nie udało się sprawdzić aktualizacji. Ponawiam próbę…");
       } finally {
         state.reading = null;

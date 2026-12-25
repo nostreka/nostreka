@@ -206,7 +206,8 @@ export async function serveProviders(channel, host, current, release, { hostUpda
     if (!current() || !Number.isSafeInteger(message?.id)) return channel.close();
     const { id, method, input } = message;
     try {
-      const operation = typeof method === "string" && { hostUpdate, addons: hostAddons }[method.split(".")[0]];
+      const operation = typeof method !== "string" ? undefined
+        : method.startsWith("hostUpdate.") ? hostUpdate : method.startsWith("addons.") ? hostAddons : undefined;
       const value = operation ? await operation(method, input) : await manager.request(method, input, message.proof);
       if (method === "capabilities" && hostUpdate) {
         value.methods.push("hostUpdate.status", "hostUpdate.now", "hostUpdate.rollback");

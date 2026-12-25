@@ -6,11 +6,13 @@ import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { setImmediate } from "node:timers/promises";
 import { runInNewContext } from "node:vm";
 import { workHosts } from "../build/seszat/tet/work-hosts.mjs";
 import { hostAddons } from "../build/seszat/connect/addons.mjs";
 import { serve, serveHost } from "../build/seszat/connect/listener.mjs";
 import { remoteProviders } from "../build/seszat/client/remote-providers.mjs";
+import { webAddons } from "../client/view/web-addons.js";
 import { webPanel } from "../client/view/web-panel.js";
 import { providerManager } from "../build/seszat/shared/providers.mjs";
 import { MANAGE_SCOPES, requireManagement } from "../build/seszat/shared/seszat.mjs";
@@ -114,16 +116,76 @@ test("only the owner's management channel lists and switches add-ons", async t =
   assert.ok((await ask("capabilities")).value.methods.includes("addons.set"));
   assert.deepEqual((await ask("addons.list", {})).value, [row]);
   for (const input of [{ name: "screen" }, { name: "other", enabled: false }, { name: "--json", enabled: false },
-    { name: "screen", enabled: false, run: ["sh"] }]) {
+    { name: "screen", enabled: false, run: ["sh"] }, null, [], "screen"]) {
     assert.deepEqual(await ask("addons.set", input), { id: 1, error: true });
   }
-  assert.ok((await ask("addons.remove", { name: "screen" })).error);
+  // Names that every object has must reach neither these operations nor a reply.
+  for (const method of ["addons.remove", "addons", "toString", "constructor", "__proto__", "valueOf.x"]) {
+    assert.deepEqual(await ask(method, {}), { id: 1, error: true }, method);
+  }
   assert.deepEqual((await ask("addons.set", { name: "screen", enabled: false })).value, [{ ...row, enabled: false, state: "off" }]);
   assert.deepEqual((await ask("addons.set", { name: "screen", enabled: true })).value, [row]);
 
   const older = await open("owner", MANAGE_SCOPES, {});
   assert.ok((await older("addons.list", {})).error);
   assert.deepEqual((await older("listProviders", {})).value, []);
+});
+
+// Timers that pile up flood the computers with channels, and a lost read must not hide add-ons or end the wait for a start.
+test("the web Fleet follows each host once and keeps its last add-ons through a failed read", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const reads = { a: 0, b: 0, old: 0 }, controller = new AbortController();
+  const row = { name: "screen", access: [], enabled: true, state: "starting" };
+  let refuse = false, offline = false, answer = Promise.resolve(), open = 0;
+  const computers = {
+    list: () => Object.keys(reads).map(id => ({ id, route: { id, offline } })),
+    async open(id, signal) {
+      assert.equal(++open, 1, "one channel at a time for these reads");
+      const channel = { active: true, async send({ id: request, method, input }) {
+        if (method === "addons.list") reads[id]++;
+        if (method === "addons.set") await answer;
+        const value = method === "capabilities" ? { methods: id === "old" ? [] : ["addons.list"] }
+          : method === "addons.set" ? [{ ...row, enabled: input.enabled, state: "off" }] : [row];
+        channel.onmessage(method.startsWith("addons.") && (refuse || id === "old") ? { id: request, error: true } : { id: request, value });
+      } };
+      signal.addEventListener("abort", () => { channel.active = false; open--; channel.onclose?.(); });
+      return channel;
+    },
+  };
+  const settle = async () => { for (let i = 0; i < 10; i++) await setImmediate(); };
+  const addons = webAddons(computers, controller.signal, () => true, () => {});
+  const wait = async () => { for (const step of [1500, 1500]) { t.mock.timers.tick(step); await settle(); } };
+  for (const id of ["a", "a", "old"]) await addons.read(id);
+  assert.deepEqual(reads, { a: 2, b: 0, old: 1 });
+  assert.deepEqual(addons.list("old"), []);
+  for (let round = 1; round <= 3; round++) {
+    await wait();
+    assert.deepEqual(reads, { a: 2 + round, b: 0, old: 1 });
+  }
+  refuse = true;
+  await wait();
+  offline = true;
+  await wait();
+  assert.equal(addons.list("a")[0].name, "screen");
+  refuse = offline = false;
+  const before = reads.a;
+  await wait();
+  assert.equal(reads.a, before + 1);
+
+  const reply = Promise.withResolvers();
+  answer = reply.promise;
+  const change = addons.set("a", "screen", false);
+  await settle();
+  assert.deepEqual(addons.list("a"), [{ ...row, enabled: false, pending: true }]);
+  reply.resolve();
+  await change;
+  assert.deepEqual(addons.list("a"), [{ ...row, enabled: false, state: "off", pending: false }]);
+
+  await addons.read("b");
+  controller.abort();
+  const last = { ...reads };
+  await wait();
+  assert.deepEqual(reads, last);
 });
 
 // Both transports must preserve host-only config, restrict mutations and cancel the live auth flow at teardown.

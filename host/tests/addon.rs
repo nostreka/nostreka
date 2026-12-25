@@ -769,8 +769,26 @@ fn json_list_explains_each_state_without_leaking_host_details() {
     sup.tick();
     let secrets = fs::read_to_string(home.join("userdata/secrets/addons.json")).unwrap();
     assert!(!secrets.contains("screen"), "{secrets}");
+
+    // A stopped or killed supervisor's reasons must not describe the next one.
+    let status = home.join("addons/status.json");
+    let stale = fs::read(&status).unwrap();
     let started = sup.begin_shutdown();
     sup.finish_shutdown(started);
+    assert!(!status.exists());
+    fs::write(&status, stale).unwrap();
+    let mut sup = AddonSupervisor::new(home.clone(), tmp.path().join("no-bridge.json"));
+    sup.prepare_startup();
+    assert!(!status.exists());
+    sup.tick();
+    assert_eq!(list()[1]["state"], "waiting");
+    for name in ["broken", "crash", "screen"] {
+        run_addon_cli(&home, &["remove", name]);
+    }
+    sup.tick();
+    let dir = tmp.path().join("crash");
+    run_addon_cli(&home, &["add", dir.to_str().unwrap()]);
+    assert_eq!(list()[0]["state"], "starting");
 
     fs::write(home.join("service.json"), r#"{"tetOnly":true}"#).unwrap();
     assert_eq!(list(), json!([]));

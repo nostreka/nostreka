@@ -18,6 +18,7 @@ function addon(home, args) {
 }
 
 export async function hostAddons(home, method, input = {}) {
+  if (input === null || typeof input !== "object" || Array.isArray(input)) throw new Error("Invalid add-on request.");
   const { name, enabled, ...rest } = input;
   const change = method === "addons.set" && typeof name === "string" && typeof enabled === "boolean";
   if (Object.keys(rest).length || !change && (method !== "addons.list" || Object.keys(input).length)) {

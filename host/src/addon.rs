@@ -781,7 +781,9 @@ impl AddonSupervisor {
         self
     }
 
+    /// End every add-on's access and forget why add-ons did not run, as both describe one supervisor's run.
     pub fn clear_secrets(operator_home: &Path) -> bool {
+        let _ = fs::remove_file(status_path(operator_home));
         let path = secrets_path(operator_home);
         if !path.exists() {
             return true;
@@ -953,6 +955,8 @@ impl AddonSupervisor {
         self.flush_dirty();
         if !registry.is_empty() {
             self.write_status(bridge_url.is_some());
+        } else if self.last_status.take().is_some() {
+            let _ = fs::remove_file(status_path(&self.operator_home));
         }
     }
 

@@ -549,19 +549,31 @@ test("channels wait out a silent connection and move to the first one that answe
   const [, one, two] = of("/v2/control");
   assert.deepEqual([one, two].map(s => s.sent[0].resume), ["secret", "secret"]);
   host.relayed(false);
+  // Both greetings arrived. Connect follows the later one, so the first answer is closed again, and
+  // its relay was already replaced.
+  const [, replaced, relay] = of("/v2/relay");
+  replaced.onmessage({ data: '{"type":"ready"}' });
+  replaced.readyState = 3;
+  say(one, { ...ready, channels: [1] });
+  assert.deepEqual([sockets[0].closed, two.closed, states.at(-1)], [4001, undefined, false]);
+  one.onclose({ code: 4000 });
+  assert.deepEqual([of("/v2/control").length, channel.active], [3, true]);
   // The relay can be back before Connect confirms the channels.
-  const relay = of("/v2/relay").at(-1);
   assert.deepEqual(relay.sent, [{ wire: 2, resume: "secret" }]);
   relay.onmessage({ data: '{"type":"ready"}' });
   say(two, { ...ready, channels: [1] });
-  assert.deepEqual([sockets[0].closed, one.closed, states.at(-1)], [4001, 4001, false]);
+  assert.deepEqual([one.closed, two.closed, states.at(-1)], [4001, undefined, false]);
   // A hint sent during the gap is lost, so the subscriber looks for itself.
-  assert.deepEqual(hints, [grant.id]);
+  assert.deepEqual([...new Set(hints)], [grant.id]);
   say(two, { type: "relayed", channel: 1 });
   host.relayed(true);
   for (const frame of [...first.sent, ...relay.sent]) if (frame instanceof Uint8Array) host.receive(new Uint8Array(frame));
   for (let i = 0; i < 50 && !received.length; i++) await settle();
   assert.deepEqual(received, [1]);
+
+  // A relay that works stays, however long ago it was opened.
+  for (let i = 0; i < 25; i++) { tick(1000); say(two, { type: "lease", channels: [], challenge: "" }); }
+  assert.equal(relay.closed, undefined);
 
   // Connect restarted and knows nothing about the channels.
   two.onclose({ code: 1006 });

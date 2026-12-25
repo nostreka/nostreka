@@ -1175,7 +1175,7 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
         assistant.background.labelHelpers(assignments, visibleMatter);
         caretaker?.hide(assignments);
         const history = lib.threads(ownerRequest ? OWNER : s);
-        const files = lib.items(s).map(({ id, spaceId, name, createdAt, kind, revisionId }) =>
+        const files = lib.items(ownerRequest ? OWNER : s).map(({ id, spaceId, name, createdAt, kind, revisionId }) =>
           ({ id, spaceId, name, createdAt, kind, revisionId }));
         const contact = conversation.contact();
         let contactLastMessageAt, contactWaiting;

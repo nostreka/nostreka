@@ -826,6 +826,10 @@ test("the owner finds same-named conversations of two hidden Spaces, and other S
   assert.equal(tetHits[0].ref.source, "tet");
   await assert.rejects(home.call("reference", spaces[0], { ref: tetHits[0].ref }, t.signal, true), { status: 404 });
   assert.equal((await home.call("reference", "personal", { ref: tetHits[0].ref }, t.signal, true)).spaceId, "personal");
+  // Saved files in a hidden Space appear in the owner's catalog, but not in a non-owner catalog.
+  const saved = lib.note(spaces[0], { name: "secret-note.md", text: "Tajna notatka" });
+  assert.ok((await home.call("catalog", "personal", {}, t.signal, true)).files.some(f => f.id === saved.id && f.spaceId === spaces[0]));
+  assert.ok(!(await home.call("catalog", "personal", {}, t.signal)).files.some(f => f.id === saved.id));
 });
 
 // Turning memory back on must not read what the person wrote while it was off, and Tet must not see the pages meanwhile.

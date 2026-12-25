@@ -18,7 +18,9 @@ function messages(threadId, page, cursor, offset) {
     if (sourceThreadId !== threadId || !["user_message", "assistant_message"].includes(item.type)) continue;
     const message = byId.get(item.messageId);
     if (message && !["user", "assistant"].includes(message.role)) continue;
-    if (item.type === "user_message" && (!message || !personMessage(message))) continue;
+    if (item.type === "user_message" && !personMessage(message ?? {
+      role: "user", createdBy: item.createdBy, senderThreadId: item.senderThreadId, scheduledTaskId: item.scheduledTaskId,
+    })) continue;
     const text = message?.text ?? item.text ?? "";
     rows.push({ messageId: item.messageId, role: item.type === "user_message" ? "user" : "assistant",
       text: text.slice(0, 3000), ...(text.length > 3000 && { truncated: true }),

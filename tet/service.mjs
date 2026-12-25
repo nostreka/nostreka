@@ -508,6 +508,12 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
     const id = assigned(threadId) ?? (threadId ? assigned(parentThreadId) : null) ?? "personal";
     return lib.spaces().find(row => row.id === id) ?? { id, seesOthers: false, visibleToOthers: false };
   }
+  // A subagent asks within seconds of its start. Until its parent is known it would pass for a conversation in Personal.
+  async function meetThread({ environmentId, threadId }) {
+    if (typeof environmentId !== "string" || !environmentId || typeof threadId !== "string" || !threadId) return;
+    const ref = liveRef(environmentId, threadId);
+    if (!lib.spaceOf(ref, { requireAssignment: true })) await loadThreads(readers, [ref]).catch(() => {});
+  }
   const agentSees = caller => row => sees(caller, row);
 
   function findAgentSpace(caller, spaceQuery, wanted = () => true) {
@@ -758,6 +764,10 @@ export function createHome(path, config, onChanged = () => {}, tasks = null) {
       "importRepoSource", "removeRepoSource", "listGitSources", "attachGitSource", "updateGitSourceScope", "refreshGitSource", "detachGitSource",
     ].includes(method)) {
       if (!ownerRequest) fail(403, "Guidance access unavailable.");
+      if (/^(integrations|spaceFiles|agent\w+Space)/.test(method)) {
+        await meetThread(p);
+        signal.throwIfAborted();
+      }
       if (space.archived) fail(403, "Open an active Space to manage guidance.");
       if (p?.work && lib.spaceOf(p.work, { requireAssignment: true }) !== s) fail(403, "Work unavailable here.");
       if (method === "syncSnapshot") return assistant.syncSnapshot(s, p);

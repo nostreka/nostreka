@@ -52,7 +52,7 @@ async function fakeHost(t) {
       tickets.add(ticket);
       return res.end(JSON.stringify({ ticket, expiresAt: new Date(Date.now() + 60000).toISOString() }));
     }
-    if (url.pathname.endsWith("/stream.mjpeg")) {
+    if (url.pathname.endsWith("/stream.mjpeg") && url.searchParams.get("hostId") !== "simlock") {
       res.on("close", () => log.push(["primed"]));
       return res.write("--frame\r\n");
     }
@@ -334,6 +334,14 @@ test("Connect relays media in host order and closes the host socket on abort", {
   ]);
   await until(() => host.log.some(([kind]) => kind === "primed"));
   assert.deepEqual(host.log.find(([kind]) => kind === "WS")[2].device, "SIM 1");
+
+  // A Simlock host has no MJPEG stream, but its input socket works.
+  const leased = await openMedia(host.spec, { hostId: "simlock", deviceId: "lease-1", platform: "ios" });
+  const leasedEvents = collect(leased);
+  leased.send("ping");
+  await until(() => leasedEvents.some(event => event.data === "ping"));
+  leased.close();
+  await host.sockets.pop().closed.promise;
 
   // Revocation must block the next input even if the host sends no more frames.
   const iosEvents = collect(ios);

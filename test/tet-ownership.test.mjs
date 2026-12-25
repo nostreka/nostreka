@@ -462,8 +462,9 @@ function pairedWorkHost(t, readers, db, { sent = [], snapshots = [] } = {}) {
       ...(id === "child" && { delegatedFrom: { environmentId: "home", threadId: "plan" } }),
       messages: texts.map((text, i) => ({ messageId: id + (i + 1), text, role: "user", turnItemId: id + i, createdAt })) }));
   const messages = threads.flatMap(row => row.messages.map(message => ({ row, message })));
-  const item = (threadId, { messageId, text }) => ({ sourceThreadId: threadId,
-    item: { type: "user_message", messageId, runId: messageId, inputIntent: "turn_start", text, streaming: false } });
+  const item = (threadId, { messageId, text, createdBy = "user", senderThreadId, scheduledTaskId }) => ({ sourceThreadId: threadId,
+    item: { type: "user_message", messageId, runId: messageId, inputIntent: "turn_start", text, streaming: false,
+      createdBy, ...(senderThreadId && { senderThreadId }), ...(scheduledTaskId && { scheduledTaskId }) } });
   const thread = id => threads.find(row => row.id === id);
   const client = {
     getConfig: async () => ({ environment: {} }),
@@ -495,8 +496,9 @@ function pairedWorkHost(t, readers, db, { sent = [], snapshots = [] } = {}) {
       async getHistoryPage(threadId, { cursor }) {
         assert.equal(cursor, "older");
         const own = thread(threadId).messages[0];
-        return { items: [item(threadId, own)], messages: [{ ...own, threadId, id: own.messageId, createdBy: "user" }],
-          nextCursor: null, hasMoreHistory: false };
+        const system = { messageId: threadId + "-older-system", createdBy: "system", text: "system prompt" };
+        // Real Seszat conversation history pages omit `messages` for user_message items and carry creation fields on the item.
+        return { items: [item(threadId, own), item(threadId, system)], nextCursor: null, hasMoreHistory: false };
       },
     },
   };

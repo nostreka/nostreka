@@ -282,18 +282,19 @@ export function installConversations(win, { locale, remoteTabs, parentOf, expand
     const add = (label, action) => {
       const item = doc.createXULElement("menuitem");
       item.setAttribute("label", label);
-      item.addEventListener("command", () => { try { action(); } catch { onError(); } });
+      item.addEventListener("command", event => { try { action(event); } catch { onError(); } });
       popup.append(item);
       return item;
     };
     // Tet's own question belongs to the conversation with Tet, not to a Space.
     const pending = waitingRows(new Set()).rows.filter(row => !row.tet || row.action);
+    const separate = event => event.metaKey || event.ctrlKey;
     for (const { id, name, waiting: count } of spaceChoices(spaces(), pending)) {
-      const item = add(name, () => openSpace(id));
+      const item = add(name, event => openSpace(id, separate(event)));
       if (count) item.setAttribute("acceltext", t(count + " waiting", "czeka " + count));
     }
     if (popup.childElementCount) popup.append(doc.createXULElement("menuseparator"));
-    add(t("Manage Spaces", "Zarządzaj Spaces"), openSpaces);
+    add(t("Manage Spaces", "Zarządzaj Spaces"), event => openSpaces(separate(event)));
     doc.getElementById("mainPopupSet").append(popup);
     popup.addEventListener("popuphidden", () => popup.remove(), { once: true });
     popup.openPopup(spacesButton, { position: "after_start", triggerEvent: event });
@@ -535,7 +536,7 @@ export function installConversations(win, { locale, remoteTabs, parentOf, expand
       });
       const name = element("button", "name");
       name.type = "button";
-      name.addEventListener("click", () => { try { openSpace?.(spaceItem.id); } catch { onError(); } });
+      name.addEventListener("click", event => { try { openSpace?.(spaceItem.id, event.metaKey || event.ctrlKey); } catch { onError(); } });
       const sum = element("span", "sum");
       const plus = button("plus", "plus", "", () => start(spaceItem.id));
       const node = element("div", "nostreka-space-head", fold, name, sum, plus);
@@ -553,7 +554,10 @@ export function installConversations(win, { locale, remoteTabs, parentOf, expand
     if (next === activeSpace) return;
     activeSpace = next;
     for (const [id, entry] of headNodes) entry.node.classList.toggle("active", id === activeSpace);
+    markSpaces();
   }
+  // A Space without a heading here is found under Spaces.
+  const markSpaces = () => spacesButton.classList.toggle("active", activeSpace !== null && !headNodes.get(activeSpace)?.node.isConnected);
   function layout() {
     updateOffline(toggle, strip, title);
     const availableSpaces = groupSpaces?.() ?? [];
@@ -640,6 +644,7 @@ export function installConversations(win, { locale, remoteTabs, parentOf, expand
     if (currentChildren.length !== desiredBoxChildren.length || desiredBoxChildren.some((n, i) => currentChildren[i] !== n)) {
       groupsBox.replaceChildren(...desiredBoxChildren);
     }
+    markSpaces();
     for (const row of ordered) {
       if (rows.has(row)) continue;
       row.style.removeProperty("--nostreka-thread-order");

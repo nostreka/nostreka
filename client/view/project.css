@@ -9,8 +9,9 @@
 .space-page section { margin-top: 28px; }
 .space-page h2 { font-size: 16px; margin-bottom: 6px; }
 .space-page h2 small { display: inline; margin-inline-start: 8px; font-family: "Inter Variable", Inter, sans-serif; letter-spacing: 0; }
-.space-crumb { color: var(--muted); padding: 3px 9px 3px 5px; margin: 0 0 2px -8px; min-height: 28px; gap: 4px; }
-.space-crumb svg { width: 14px; height: 14px; }
+.space-crumbs { flex-wrap: wrap; gap: 0; margin: 0 0 2px -8px; padding: 0; border: 0; }
+.space-crumb { color: var(--muted); padding: 3px 8px; min-height: 28px; }
+.space-crumb::after { content: "›"; margin-inline-start: 8px; }
 /* Where files are kept matters among the files. Here only what went wrong. */
 .space-page:not(.files) > .storage-bar:not(:has(.storage-line.warning, .storage-actions)) { display: none; }
 .space-page .storage-bar { margin: 8px 0 0; }

@@ -219,6 +219,7 @@ subscribe(event => {
       section.querySelector("details").open = true;
     }).catch(report);
   }
+  else if (event.type === "back") view.back?.();
   else if (event.type === "tetMemory") showMemory();
   else if (event.type === "integrationSettings") integrationDialog(previous.spaces, event.id, event.signIns);
   else if (event.type === "scheduledTasks") scheduledTasksDialog(event);

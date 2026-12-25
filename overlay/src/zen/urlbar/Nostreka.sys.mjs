@@ -35,6 +35,7 @@ import { installConversations, keepSectionOrder, showUndo } from "./NostrekaConv
 import { isWorkingMoveError, moveReviewLines, tetOfflineMoveNote, workingMoveNote } from "./NostrekaIntegration.sys.mjs";
 export { sortSidebarRows, sidebarInsertionPoint } from "./NostrekaConversations.sys.mjs";
 import { remoteSignIn } from "./NostrekaRemoteSignIn.sys.mjs";
+import { hideScreen, installScreens, isScreen, isSettings, settingsURL, wantsTab } from "./NostrekaScreens.sys.mjs";
 import { installScreenshots } from "./NostrekaScreenshots.sys.mjs";
 import { locale, polish as pl, t } from "./NostrekaLanguage.sys.mjs";
 import { installShortcuts } from "./NostrekaShortcuts.sys.mjs";
@@ -63,6 +64,7 @@ const icon = "chrome://branding/content/icon32.png";
 const sessionKey = "nostreka-view";
 const placeholder = "about:blank#nostreka-conversation";
 const windows = new Set();
+const screens = new WeakMap();
 const views = new WeakMap();
 const mirrored = new Map();
 const identities = new WeakMap();
@@ -128,6 +130,7 @@ function remember(tab, view) {
   views.set(tab, view);
   tab.setAttribute("nostreka-view", "true");
   tab.toggleAttribute("nostreka-tet", view.mode === "tet");
+  if (view.screen) hideScreen(tab);
   if (tab.selected) panels.get(tab.ownerDocument.defaultView)?.selected();
   if (tab.hasAttribute("zen-developer-mode")) {
     tab.removeAttribute("zen-developer-mode");
@@ -179,6 +182,7 @@ function saveView(tab, view) {
       sealedDraft: view.mode === "tet" || view.mode === "space" ? undefined : view.sealedDraft,
       sealedPending: view.mode === "tet" ? undefined : view.sealedPending,
       mode: view.mode,
+      screen: view.screen,
       routeId: view.routeId,
       spaceId: view.spaceId,
       originRef: view.originRef,
@@ -746,7 +750,7 @@ function mark(tab) {
     const source = view.originRef;
     const archive = source && catalog?.history.find(row => row.ref.source === source.source &&
       row.ref.threadId === source.threadId && row.ref.environmentId === source.environmentId);
-    let title = thread?.title || (view.mode === "space" ? view.title || listedSpace(view.spaceId)?.name || "Space" : view.mode === "spaces" ? "Spaces" :
+    let title = thread?.title || (view.mode === "space" ? view.pathTitle || view.title || listedSpace(view.spaceId)?.name || "Space" : view.mode === "spaces" ? view.pathTitle || "Spaces" :
       source ? archive?.title || t("History", "Historia") : t("New thread", "Nowy wątek"));
     if (view.mode === "tet") title = "Tet";
     else if (view.threadId && !thread?.title && view.offlineLabel) title = view.offlineLabel;
@@ -785,6 +789,7 @@ function authorized(context, principal, owner) {
 }
 
 export function hostLabel(browser, uri) {
+  if (uri?.specIgnoringRef === settingsURL) return browser.contentTitle || null;
   const item = bound(browser);
   if (!item) return null;
   const { view } = item;
@@ -795,7 +800,8 @@ export function hostLabel(browser, uri) {
       !authorized(browser.browsingContext, current.documentPrincipal, owner)) return null;
   if (view.threadTab?.kind === "tasks") return spaceAddress(view.threadTab.spaceId);
   if (view.mode === "browser") return t("Remote tab", "Zdalna karta");
-  if (view.mode === "space") return spaceAddress(view.spaceId);
+  if (view.path?.length) return view.path.join(" › ");
+  if (view.mode === "space") return listedSpace(view.spaceId)?.name ?? "Space";
   return view.attachmentId ? t("Files · ", "Pliki · ") + owner.name : view.mode === "spaces" ? "Spaces" : owner?.name;
 }
 
@@ -1409,10 +1415,19 @@ async function handle(entry, method, params, current = () => valid(entry)) {
   const { id } = view;
   const call = (action, data) => broker("call", { id, method: action, params: data });
   if (method === "ready") return ready(entry);
+  const separate = params?.separate === true;
+  if (method === "place" && ["space", "spaces"].includes(view.mode)) {
+    // Where the person is on the page, for the address and the name of its tab. Kept in memory only.
+    view.path = params.path.map(String);
+    view.pathTitle = params.title && String(params.title);
+    view.inner = params.inner === true;
+    if (tab) { mark(tab); if (tab.selected) updateAddress(win); }
+    return;
+  }
   if (view.mode === "space" || view.threadTab?.kind === "tasks") {
     const spaceId = view.threadTab?.spaceId ?? view.spaceId;
     if (view.threadTab && !threadTabDescriptor(view)) throw new Error("Task unavailable");
-    if (method === "openSpaces") return openSpaces(win, spaceId, params.section);
+    if (method === "openSpaces") return openSpaces(win, spaceId, params.section, undefined, separate);
     if (method === "spaceStorageStatus" || method === "recreateSpaceFolder") return call(method, params);
     if (method === "taskThreads") return taskThreads(spaceId, params.ids);
     if (method === "openTaskThread") {
@@ -1454,7 +1469,7 @@ async function handle(entry, method, params, current = () => valid(entry)) {
     if (method.startsWith("spaceFiles") || ["spaceTasks", "spaceDocuments", "projectTasks", "projectDocuments", "resolveTaskProposal", "taskBoard", "changeTasks", "answerTask", "caretaker"].includes(method))
       return call(method, params);
     // The page of a Space links to its projects.
-    if (method === "openSpace") return openSpace(win, view.threadTab ? spaceId : params.spaceId, params.document);
+    if (method === "openSpace") return openSpace(win, view.threadTab ? spaceId : params.spaceId, params.document, separate);
     if (method === "draft" && view.mode === "space") {
       saveDraft(entry, { text: String(params.text || "") });
       return showField(view);
@@ -1752,15 +1767,15 @@ async function handle(entry, method, params, current = () => valid(entry)) {
       }
       return;
     case "dismiss": if (!tab) tet.dismiss(); return;
-    case "openSpaces": return openSpaces(win, spaceOf(view), params.section);
-    case "openSpace": return openSpace(win, params.spaceId);
+    case "openSpaces": return openSpaces(win, spaceOf(view), params.section, undefined, separate);
+    case "openSpace": return openSpace(win, params.spaceId, undefined, separate);
     case "newThread": await openDraft(win, "", {}, params.spaceId); return;
     case "openTet":
       if (view.tetParent) return closeHelper(rootEntry(entry).view, true);
       return openTet(win, spaceOf(view));
     case "openTask": {
       const { spaceId, issue } = await call("resolveTask", { uid: params.uid });
-      if (current()) return openSpace(win, spaceId, { issue });
+      if (current()) return openSpace(win, spaceId, { issue }, separate);
       return;
     }
     case "openLink": {
@@ -1804,7 +1819,7 @@ async function handle(entry, method, params, current = () => valid(entry)) {
             view.helpers?.some(h => h.environmentId === ref.environmentId && h.threadId === ref.threadId)) === true) {
         return openHelper(entry, ref);
       }
-      return openReference(win, target);
+      return openReference(win, target, separate);
     }
     case "openSaved":
       return viewFile(win, owner, { item: { id: params.id, versionId: params.versionId },
@@ -2534,10 +2549,24 @@ function openView(win, view, background = false) {
   return tab;
 }
 
-function openSpaces(win, spaceId = "personal", section = "history", query) {
+// Nostreka's own screens stay out of the list of tabs, unless the person asks for a separate tab.
+function openScreen(win, view, separate) {
+  if (separate) return openView(win, view);
+  ensureClient();
+  const tab = win.gBrowser.addTrustedTab(placeholder, { skipAnimation: true, inBackground: true });
+  remember(tab, { ...view, screen: true });
+  screens.get(win).enter(tab);
+  win.gBrowser.selectedTab = tab;
+  restore(tab);
+  return tab;
+}
+
+function openSpaces(win, spaceId = "personal", section = "history", query, separate = false) {
   const owner = homeHost();
   if (!owner) return openSettings(win, "computer");
-  openView(win, { environmentId: owner.environmentId, account: owner.account, mode: "spaces", spaceId, section, query });
+  const old = !separate && tabs(win).filter(tab => isScreen(tab) && viewFor(tab)?.mode === "spaces");
+  openScreen(win, { environmentId: owner.environmentId, account: owner.account, mode: "spaces", spaceId, section, query }, separate);
+  for (const tab of old || []) win.gBrowser.removeTab(tab, { animate: false, skipSessionStore: true });
 }
 
 const spaceAddress = id => "nostreka://space/" + id;
@@ -2613,17 +2642,22 @@ async function moveTabToSpace(win, tab, targetSpaceId, notify) {
   }
 }
 
-function openSpace(win, spaceId, position) {
+function openSpace(win, spaceId, position, separate = false) {
   const owner = homeHost();
   if (!owner || !listedSpace(spaceId)) throw new Error("Space unavailable");
-  // Back to the page the person left, with its place in it.
-  const tab = !position && tabs(win).find(other => {
+  const place = position ? JSON.stringify(position) : undefined;
+  // Back to the page the person left, with its place in it. A task opens over its page, so it needs a fresh one.
+  const tab = !separate && !position?.issue && tabs(win).find(other => {
     const view = viewFor(other);
-    return view?.mode === "space" && view.spaceId === spaceId && !view.sealedDocument && ownerOf(view) === owner;
+    return view?.mode === "space" && view.screen && view.spaceId === spaceId && view.place === place &&
+      !!view.sealedDocument === !!position && ownerOf(view) === owner;
   });
-  if (tab) return void focusTab(win, tab);
-  openView(win, { environmentId: owner.environmentId, account: owner.account, mode: "space", spaceId,
-    title: position?.name, sealedDocument: position && protectLocal(position) });
+  if (tab) {
+    screens.get(win).enter(tab);
+    return void focusTab(win, tab);
+  }
+  openScreen(win, { environmentId: owner.environmentId, account: owner.account, mode: "space", spaceId, place,
+    title: position?.name, sealedDocument: position && protectLocal(position) }, separate);
 }
 
 function viewFile(win, owner, values) {
@@ -2631,9 +2665,9 @@ function viewFile(win, owner, values) {
   openView(win, { environmentId: owner.environmentId, account: owner.account, ...values });
 }
 
-async function openReference(win, { ref, spaceId, contact, document }) {
+async function openReference(win, { ref, spaceId, contact, document }, separate) {
   if (contact || ref.source === "tet") return openTet(win, spaceId, ref);
-  if (document) return openSpace(win, spaceId, document);
+  if (document) return openSpace(win, spaceId, document, separate);
   if (ref.source === "library") {
     return viewFile(win, homeHost(), { spaceId, attachmentId: "saved-" + ref.messageId,
       item: { id: ref.threadId, versionId: ref.messageId } });
@@ -4301,7 +4335,6 @@ const importAction = {
   extraPayload: { prettyName: t("From Chrome, Firefox or Zen", "Z Chrome, Firefoksa lub Zena") },
 };
 
-const settingsURL = "about:preferences";
 const settingsContexts = new WeakMap();
 export function settingsContext(browser) {
   return settingsContexts.get(browser?.permanentKey);
@@ -4314,8 +4347,11 @@ async function openSettings(win, section = "fleet", context) {
   if (win.gURLBar.hasAttribute("zen-newtab")) closeBar(win);
   const url = settingsURL + "#" + section;
   const browser = win.gBrowser;
-  const existing = Array.from(browser.tabs).find(tab => !tab.closing && tab.linkedBrowser.currentURI.specIgnoringRef === settingsURL);
-  const tab = existing ?? browser.addTrustedTab(url, { skipAnimation: true, inBackground: false });
+  const separate = wantsTab(win.event);
+  const from = browser.selectedTab;
+  const existing = !separate && Array.from(browser.tabs).find(tab => !tab.closing && isSettings(tab));
+  const tab = existing || browser.addTrustedTab(url, { skipAnimation: true, inBackground: true });
+  if (!separate && (!existing || isScreen(tab))) screens.get(win).showSettings(tab, from);
   if (["guidance", "providers", "integrations", "dictation"].includes(section.split("-")[0])) {
     settingsContexts.set(tab.linkedBrowser.permanentKey, context);
   }
@@ -4905,6 +4941,13 @@ export function initWindow(win) {
     if (win.closed) {
       return;
     }
+    screens.set(win, installScreens(win, {
+      inner(tab) {
+        const view = viewFor(tab);
+        return !!view?.inner && valid(sessions.get(view.id));
+      },
+      back(tab) { push(sessions.get(viewFor(tab).id), { type: "back" }); },
+    }));
     addFleetButton(win);
     // Dim the landscape exactly as far as the panel reaches, also while it is being resized.
     const panel = win.document.getElementById("navigator-toolbox");
@@ -5031,8 +5074,8 @@ export function initWindow(win) {
       canClearThread,
       clearThread: tab => clearThread(win, tab),
       hasHome: () => !!homeHost(),
-      openSpaces: () => openSpaces(win, "personal", "spaces"),
-      openSpace: id => openSpace(win, id),
+      openSpaces: separate => openSpaces(win, "personal", "spaces", undefined, separate),
+      openSpace: (id, separate) => openSpace(win, id, undefined, separate),
       space: () => holder(spaceOf(viewFor(win.gBrowser.selectedTab) || {})),
       shortcutSpace(browser) {
         if (browser !== win.gBrowser.selectedBrowser && browser !== panels.get(win)?.browser) return;
@@ -5045,7 +5088,8 @@ export function initWindow(win) {
       moveTabToSpace: (tab, spaceId, notify) => moveTabToSpace(win, tab, spaceId, notify),
       selectedSpaceMode: () => {
         const view = viewFor(win.gBrowser.selectedTab);
-        return view?.mode === "space" ? view.spaceId : null;
+        // An empty name is the list of all Spaces.
+        return view?.mode === "space" ? holder(view.spaceId) : view?.mode === "spaces" ? "" : null;
       },
       syncTooltip: syncTabTooltip,
       decide: params => broker("resolveIntegrationAction", params),
@@ -5097,8 +5141,9 @@ export function initWindow(win) {
 }
 
 function tabLabelChanged({ target, detail }) {
+  if (detail.changed.includes("label") && target.selected && isSettings(target)) updateAddress(target.ownerDocument.defaultView);
   const view = viewFor(target);
-  if (detail.changed.includes("label") && (view?.threadId || view?.threadTab || view?.attachmentId)) mark(target);
+  if (detail.changed.includes("label") && (view?.threadId || view?.threadTab || view?.attachmentId || view?.path)) mark(target);
 }
 
 const threadsFilter = t("Threads ·", "Wątki ·");

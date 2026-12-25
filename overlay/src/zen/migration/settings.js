@@ -3206,6 +3206,8 @@ export function start(mark) {
   }
   document.addEventListener("paneshown", ({ detail: { category, subcategory } }) => {
     searching = category === "paneSearchResults";
+    const name = document.querySelector(`#categories > [view="${CSS.escape(category)}"]`)?.textContent.trim();
+    document.title = [t("Settings", "Ustawienia"), name].filter(Boolean).join(" › ");
     if (searching) return renderTet();
     const panel = Object.keys(sections).find(id => viewOf(id) === category);
     if (panel === "tet" && subcategory === "usage") {

@@ -24,7 +24,22 @@ export function subscribe(observer) {
   return () => observers.delete(observer);
 }
 
+// With Cmd or Ctrl a screen opens in a tab of its own, like a link.
+const screens = new Set(["openSpace", "openSpaces", "openTask", "openRef"]);
+
+// Tells the browser where the person is on a screen, for the address and the name of its tab.
+// `inner` when Back first returns to the start of this page.
+let told;
+export function place(path, title, inner = false) {
+  const next = JSON.stringify([generation, path, title, inner]);
+  if (told === next) return;
+  told = next;
+  call("place", { path, title, inner }).catch(() => {});
+}
+
 export async function call(method, params = {}) {
+  const { event } = globalThis;
+  if (screens.has(method) && (event?.metaKey || event?.ctrlKey)) params = { ...params, separate: true };
   if (method === "spaceFilesUploadChunk") {
     const { file, ...metadata } = params;
     const active = generation;

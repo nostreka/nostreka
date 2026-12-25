@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { button, confirm, date, dialog, el, field, icon, locale, openSpaceButton, report, request, reset, t, tool } from "./ui.js";
+import { place } from "./bridge.js";
 import { storageTitle, storageView } from "./storage.js";
 import { note, result } from "./content.js";
 import { showMemory } from "./memory.js";
@@ -586,6 +587,8 @@ export function spacesView(main, initial) {
       nav.append(b);
     }
     disclosures = section === "spaces" ? new Map() : undefined;
+    const label = sections[section][0];
+    place(["Spaces", ...(label === "Spaces" ? [] : [label])], label === "Spaces" ? label : label + " · Spaces");
     // Every change at Tet's home draws Watches again. The person may be in the middle of Tet's settings.
     const focused = tetPanel?.contains(document.activeElement) && document.activeElement;
     content.replaceChildren(sections[section][1](state));

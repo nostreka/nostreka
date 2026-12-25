@@ -10,6 +10,7 @@ import { imageSource } from "./markdown.jsx";
 import { Tool } from "./controls.jsx";
 import { storageView } from "./storage.js";
 import { currentSpace } from "./spaces.js";
+import { place } from "./bridge.js";
 import { request, run, t } from "./ui.js";
 
 async function loadDocument(name, revisionId) {
@@ -76,6 +77,10 @@ function ProjectDocument({ state }) {
   const available = !!space && !state.offline;
   const folder = parentPath(name);
   const openDocument = document => request("openSpace", { spaceId, document });
+  const holder = state.spaces.find(s => s.id === space?.parentId)?.name;
+  useEffect(() => {
+    if (space) place([holder, space.name, ...name.split("/")].filter(Boolean), name.split("/").at(-1));
+  }, [holder, space?.name, name]);
   useEffect(() => {
     if (!available) return;
     const load = () => {

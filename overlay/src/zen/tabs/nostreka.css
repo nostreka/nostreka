@@ -877,6 +877,7 @@ nostreka-files {
   }
   & button[hidden] { display: none; }
   & :is(.spaces, .threads, .find):hover { background: color-mix(in srgb, currentColor 7%, transparent); color: inherit; }
+  & .spaces.active { background: color-mix(in srgb, currentColor 9%, transparent); }
   & button:not(.tet):is(:active, [aria-pressed=true], [aria-expanded=true]) {
     background: color-mix(in srgb, var(--blue) 22%, transparent);
   }

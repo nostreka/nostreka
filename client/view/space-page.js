@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { buildPendingUserInputAnswers, togglePendingUserInputOptionSelection } from "../t3/pendingUserInput";
 import { submitOnEnter } from "./composer.jsx";
+import { place as tellPlace } from "./bridge.js";
 import { caretaker } from "./caretaker.js";
 import { heldSpaces, pageLost, pageNeed, pageSite } from "./integration.js";
 import { details } from "./project.js";
@@ -88,7 +89,7 @@ export function spacePage(main) {
   // `isProject` has a ledger of its own. Usually a Space holds it and `parentId` names that Space.
   let state, space, revision, isProject, selection = 0, generation = 0, refreshing = false;
   // `showing` is what stands in for the overview: the files, the task board or nothing.
-  let tab = "inProgress", filter = "", limit = 5, tasks, taskError, documents, files, board, boardPlace, showing = "";
+  let tab = "inProgress", filter = "", limit = 5, tasks, taskError, documents, files, board, boardPlace, showing = "", entered = "";
   // `left` is the row the person used last, `back` the place to return to, `closed` the thread whose Undo is on offer.
   let left, back, opened, closed, awaited;
   const done = new Set(), closing = new Set();
@@ -151,7 +152,8 @@ export function spacePage(main) {
     }
   }
 
-  const crumb = button("", () => showing ? browse("") : request("openSpace", { spaceId: space.parentId }), "space-crumb", "back");
+  const crumbs = el("nav", "row space-crumbs");
+  crumbs.ariaLabel = t("Path", "Ścieżka");
   const title = el("h1", "grow");
   const manage = tool(t("Edit in Spaces", "Edytuj w Spaces"), "more", () => request("openSpaces", { spaceId: space.parentId ?? space.id, section: "spaces" }));
   const lead = el("p", "muted");
@@ -171,7 +173,7 @@ export function spacePage(main) {
   const overview = el("div", "", compose, fieldNote, turn.node, work.node, status, care.node, taskSection.node, update, pair);
   const fileArea = el("div", "project-documents");
   const boardArea = el("div", "");
-  const page = el("div", "space-page", crumb, el("header", "row", title, refresh, manage), lead, storage.bar, overview, fileArea, boardArea);
+  const page = el("div", "space-page", crumbs, el("header", "row", title, refresh, manage), lead, storage.bar, overview, fileArea, boardArea);
   const scroller = el("div", "scroll", page);
   main.append(scroller);
   page.addEventListener("click", event => {
@@ -336,7 +338,7 @@ export function spacePage(main) {
 
   // Tasks
   const held = () => heldSpaces(state.spaces, space);
-  async function openTask(task) {
+  async function openTask(task, direct = false) {
     // An older home shows a project's task only on the page of that project.
     if (task.project && taskError === "update") return request("openSpace", { spaceId: task.project, document: { issue: task.ref } });
     const id = ++selection;
@@ -344,9 +346,11 @@ export function spacePage(main) {
     try {
       const box = await details(task, current, () => Promise.all([load(), showing === "tasks" && board.load()]), canStart() ? handOver : undefined, care.on);
       if (!box) return;
-      opened = { box, project: task.project };
+      opened = { box, project: task.project, title: box.ariaLabel, direct };
+      drawPath();
       box.addEventListener("close", () => {
         opened = undefined;
+        if (page.isConnected) drawPath();
         focusLeft();
       });
     } catch (error) { if (current()) throw error; }
@@ -519,6 +523,19 @@ export function spacePage(main) {
     return found;
   }
 
+  const placeName = () => showing === "files" ? t("Files", "Pliki") : showing === "tasks" ? t("Tasks", "Zadania") : "";
+  // The way to this place: the Space, its project and the part of the page. A task opens on top of it.
+  function drawPath() {
+    const holder = space.parentId && state.spaces.find(s => s.id === space.parentId);
+    const steps = [holder && [holder.name, () => request("openSpace", { spaceId: holder.id })], showing && [space.name, () => browse("")]].filter(Boolean);
+    if (JSON.stringify(steps.map(([name]) => name)) !== JSON.stringify([...crumbs.children].map(step => step.textContent)))
+      crumbs.replaceChildren(...steps.map(([name, go]) => button(name, go, "space-crumb")));
+    crumbs.hidden = !steps.length;
+    const task = opened?.title;
+    tellPlace([holder?.name, space.name, placeName(), task].filter(Boolean),
+      task ?? [placeName(), space.name, holder?.name].filter(Boolean).join(" · "), showing !== entered || !!opened && !opened.direct);
+  }
+
   // The files or the board take the place of the overview.
   function browse(place, focus = true) {
     const from = showing;
@@ -540,13 +557,12 @@ export function spacePage(main) {
     manage.hidden = !!place;
     page.classList.toggle("files", isFiles);
     page.classList.toggle("board", isBoard);
-    crumb.hidden = !place && !space.parentId;
-    crumb.lastChild.data = place ? space.name : state.spaces.find(s => s.id === space.parentId)?.name ?? "";
-    title.textContent = isFiles ? t("Files", "Pliki") : isBoard ? t("Tasks", "Zadania") : space.name;
+    title.textContent = placeName() || space.name;
+    drawPath();
     if (focus && place) {
       back = { scroll: scroller.scrollTop };
       scroller.scrollTop = 0;
-      crumb.focus();
+      crumbs.lastElementChild.focus();
     } else if (focus) {
       if (!goBack()) (from === "tasks" ? allTasks : allFiles).focus({ preventScroll: true });
       if (from === "tasks") void load();
@@ -569,10 +585,14 @@ export function spacePage(main) {
     setInterval(() => { if (!document.hidden && !document.querySelector("dialog[open]")) { void load(); if (showing === "tasks") void board.load(); } }, 60_000),
     setInterval(() => { lines.refresh(); }, 15_000),
   ];
-  crumb.append("");
 
   return {
     flushDraft,
+    // The browser's Back, before it leaves the page. A task the page was opened for goes with it.
+    back() {
+      if (opened && !opened.direct) opened.box.close();
+      else browse(entered);
+    },
     // Another tab of this Space changed the text.
     draft(next) {
       if (saving) return;
@@ -605,7 +625,7 @@ export function spacePage(main) {
           refreshing = false;
           reset();
           title.textContent = space?.name || "Space";
-          overview.hidden = fileArea.hidden = boardArea.hidden = crumb.hidden = manage.hidden = refresh.hidden = true;
+          overview.hidden = fileArea.hidden = boardArea.hidden = crumbs.hidden = manage.hidden = refresh.hidden = true;
           lead.hidden = false;
           lead.textContent = t("Space unavailable.", "Space jest niedostępny.");
         }
@@ -638,9 +658,10 @@ export function spacePage(main) {
             care.reset(place.care);
             lines.restart(place.known);
           }
+          entered = showing;
         }
         void load();
-        if (isProject && !space.archived && state.issue) openTask({ ref: state.issue }).catch(report);
+        if (isProject && !space.archived && state.issue) openTask({ ref: state.issue }, true).catch(report);
       }
       lead.textContent = [space.archived && t("Archived.", "W archiwum."), space.description || (space.parentId &&
         t("A project where agents keep the tasks and documents of this repository.", "Projekt, w którym agenci trzymają zadania i dokumenty tego repo."))].filter(Boolean).join(" ");

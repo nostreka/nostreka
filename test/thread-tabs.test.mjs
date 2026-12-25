@@ -32,6 +32,7 @@ function sidebar(restored = new Promise(() => {})) {
   const context = { host: { environmentId: "" }, catalog, catalogPending: false, homeOffline: false, sees, tetOfflineMoveNote, hostFor: id => remotes.get(id), hostRoutes: new Set(["route"]),
     viewOrigin: "local", sync: { computerNames: {} }, updateNotifications() {}, browserStopped() {}, browserParent() {}, detachBrowserTabs() {}, locale: "en", pl: false, t: en => en,
     Services: { locale: { acceptLanguages: "en-US, en" }, obs: { addObserver() {}, notifyObservers() {} }, prefs: { deleteBranch() {} } }, PathUtils: { join() {} },
+    settingsURL: "about:preferences", isSettings: () => false, isScreen: () => false, wantsTab: () => false, hideScreen() {},
     catalogTopic: "", hostsTopic: "", statusTopic: "", guidanceRevokedTopic: "", SessionStore: { promiseAllWindowsRestored: restored,
       setCustomTabValue(tab, key, value) { tab.saved = value; }, getCustomTabValue: tab => tab.saved,
       deleteCustomTabValue(tab) { delete tab.saved; } } };

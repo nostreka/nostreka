@@ -15,6 +15,7 @@ import { scheduledTasks } from "./scheduled-tasks.mjs";
 import { checkRoutes, connectedServices } from "./routes.mjs";
 import { localOperator, localOperators } from "./local-route.mjs";
 import { modelRouting, publishRouting, routingCatalog, routingDocument, validateRouting } from "./model-routing.mjs";
+import { savedCopies } from "./saved.mjs";
 import { fail, online } from "../shared/seszat.mjs";
 import { threadReadSocket } from "./thread-read.mjs";
 import { pathToFileURL } from "node:url";
@@ -86,7 +87,8 @@ function native(action, data = {}) {
   });
 }
 
-const pool = connections({ native, emit,
+const saved = savedCopies(native);
+const pool = connections({ native, emit, saved,
   changed: (...args) => app.changed(...args),
 });
 function localOwner(host, tet = false) {
@@ -94,7 +96,7 @@ function localOwner(host, tet = false) {
     host.personal && !host.person && !host.routeId &&
     (!tet || (!selectedHome && host.environmentId === localHome));
 }
-const app = workspace({ native, emit, hosts: pool.hosts, localOwner, answerLink,
+const app = workspace({ native, emit, saved, hosts: pool.hosts, localOwner, answerLink,
   watchJobs: (...args) => updateRoutes.watchJobs(...args), useHost: (...args) => updateRoutes.searchHost(...args) });
 const updateRoutes = connectedServices(pool, app, () => managed || !!localHome,
   lost => emit("directory", { lost }));
@@ -192,6 +194,13 @@ async function command(method, args, transfer) {
     for (const entry of panels.values()) if (!entry.routeId) entry.stop.abort();
   }
   switch (method) {
+    case "restoreSaved": {
+      const { computers, home, outbox } = await saved.restore(args.connect);
+      app.restoreMessages(outbox);
+      for (const computer of computers) pool.restore(computer);
+      if (home) app.restoreHome(home);
+      return;
+    }
     case "configure": return configure(args.path);
     case "prepareBrowserTabs":
     case "startBrowserTabs": {

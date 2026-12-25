@@ -1,0 +1,291 @@
+// SPDX-License-Identifier: MPL-2.0
+import assert from "node:assert/strict";
+import test from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
+import * as contracts from "../build/seszat/node_modules/@seszat/contracts/dist/index.js";
+import { Schema } from "../build/seszat/node_modules/effect/dist/index.js";
+import { connections } from "../build/seszat/client/hosts.mjs";
+import { savedCopies } from "../build/seszat/client/saved.mjs";
+import { workspace } from "../build/seszat/client/workspace.mjs";
+
+const at = "2026-01-01T00:00:00.000Z", threadId = "thread";
+const modelSelection = { instanceId: "codex", model: "astra" };
+const common = { id: threadId, title: "Flight plan", createdBy: "user", creationSource: "web", projectId: null, workspaceRoot: "/work",
+  providerInstanceId: "codex", modelSelection, runtimeMode: "full-access", interactionMode: "default", branch: null, worktreePath: null,
+  lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId }, forkedFrom: null, activeProviderThreadId: null,
+  createdAt: at, updatedAt: at, archivedAt: null, deletedAt: null };
+const shell = Schema.decodeUnknownSync(contracts.OrchestrationV2ShellSnapshotJson)({ schemaVersion: 1,
+  snapshotSequence: 5, projects: [], archivedThreads: [], threads: [{ ...common, latestRunId: "run", activeRunId: null, status: "completed",
+    latestVisibleMessage: null, latestUserMessageAt: at, hasActionableProposedPlan: false, itemCount: 2, visibleItemCount: 2, pendingRuntimeRequest: null, settledOverride: null, settledAt: null }] });
+const run = { id: "run", threadId, ordinal: 1, providerInstanceId: "codex", modelSelection, providerThreadId: null, userMessageId: "ask", rootNodeId: null,
+  activeAttemptId: null, status: "completed", requestedAt: at, startedAt: at, completedAt: at, checkpointId: null, contextHandoffId: null };
+const message = (id, role, text) => ({ id, threadId, runId: "run", nodeId: null, role, text, attachments: [], streaming: false,
+  createdBy: role === "user" ? "user" : "agent", creationSource: "web", createdAt: at, updatedAt: at });
+const lists = Object.fromEntries(["attempts", "nodes", "subagents", "providerSessions", "providerThreads", "providerTurns", "runtimeRequests",
+  "plans", "checkpointScopes", "checkpoints", "contextHandoffs", "contextTransfers"].map(key => [key, []]));
+const item = (id, type, text) => ({ id: "item-" + id, type, threadId, messageId: id, runId: "run", nodeId: null, providerThreadId: null, providerTurnId: null,
+  nativeItemRef: null, parentItemId: null, ordinal: 1, status: "completed", title: null, text, attachments: [], inputIntent: "turn_start",
+  createdBy: "user", creationSource: "web", streaming: false, startedAt: at, completedAt: at, updatedAt: at });
+const turnItems = [item("ask", "user_message", "Where to?"), item("answer", "assistant_message", "To Lisbon.")];
+const projection = Schema.decodeUnknownSync(contracts.OrchestrationV2ThreadProjectionJson)({ ...lists, updatedAt: at,
+  thread: { ...common, settledOverride: null, settledAt: null }, runs: [run], turnItems,
+  messages: [message("ask", "user", "Where to?"), message("answer", "assistant", "To Lisbon.")],
+  visibleTurnItems: turnItems.map((row, position) => ({ position, visibility: "local", sourceThreadId: threadId, sourceItemId: row.id, item: row })) });
+
+// The remote computer. Like the engine, it accepts a command ID once and answers a repeat the same way.
+function computer() {
+  return { accepted: new Map(), inputs: [], lost: 0, refuse: undefined, rows: shell, projection,
+    client() {
+      const forever = signal => new Promise(resolve => signal.aborted ? resolve() : signal.addEventListener("abort", resolve));
+      const remote = this;
+      return {
+        getConfig: async () => remote.config, getSessionState: async () => null, async *subscribeConfig() {}, rpc: async () => ({}),
+        async *subscribe(tag, input, { signal }) {
+          remote.inputs.push(input);
+          if (tag === contracts.ORCHESTRATION_V2_WS_METHODS.subscribeShell) {
+            if (!input.afterSequence || remote.rows !== shell) yield { kind: "snapshot", snapshot: remote.rows };
+          } else if (!input.afterSequence) yield { kind: "snapshot", snapshotSequence: 7, projection: remote.projection };
+          yield { kind: "synchronized" };
+          await forever(signal);
+        },
+        threads: {
+          listArchived: async () => ({ threads: [] }),
+          getSnapshot: async () => ({ projection: remote.projection }),
+          get: async () => remote.projection,
+          async send(_, sent) {
+            if (remote.refuse) throw Object.assign(new Error(remote.refuse), { status: 409 });
+            if (!remote.accepted.has(sent.commandId)) remote.accepted.set(sent.commandId, sent);
+            if (remote.lost-- > 0) throw Object.assign(new Error("Socket closed"), { status: 503 });
+          },
+        },
+      };
+    },
+    config: { environment: { capabilities: {} },
+      settings: { defaultRuntimeMode: "full-access", providerInstances: { codex: { driver: "codex", enabled: true } }, projectSettingsOverrides: {} },
+      providers: [{ instanceId: "codex", driver: "codex", enabled: true, installed: true, status: "ready", auth: { status: "authenticated" },
+        models: [{ slug: "astra", name: "Astra" }] }] } };
+}
+
+const spec = { environmentId: "laptop", name: "Laptop", url: "https://laptop.invalid", auth: { type: "bearer", token: "t" }, routeId: "route",
+  person: { subject: "me", expiresAt: "2999-01-01T00:00:00.000Z" } };
+
+// One run of the browser. Starting another over the same disk is a restart.
+async function browser(t, disk, remote) {
+  const events = [], views = new Map(), acks = [];
+  let link;
+  async function native(action, params) {
+    if (action === "ack") acks.push(params);
+    if (action !== "saved") return true;
+    const { folder, name, value } = params;
+    if (!folder) return [...new Set([...disk.keys()].map(key => key.split("/")[0]))].map(folder =>
+      ({ folder, names: [...disk.keys()].filter(key => key.startsWith(folder + "/")).map(key => key.split("/")[1]) }));
+    if (value === undefined) return disk.get(folder + "/" + name) ?? null;
+    if (value === null) for (const key of [...disk.keys()]) { if (key === folder + "/" + name || (!name && key.startsWith(folder + "/"))) disk.delete(key); }
+    else disk.set(folder + "/" + name, value);
+  }
+  function emit(type, data) {
+    events.push({ type, ...data });
+    if (type === "view") views.set(data.id, data.update.state ?? data.update.type);
+  }
+  const saved = savedCopies(native);
+  const pool = connections({ native, emit, saved, changed: (...args) => app.changed(...args),
+    openHost(spec, change) {
+      const host = { ...spec, client: remote.client(), ready: false, denied: false, generation: null, environmentOwnerSubject: "me", close() {} };
+      link = { host, change };
+      return host;
+    } });
+  const app = workspace({ hosts: pool.hosts, native, emit, saved });
+  t.after(() => { app.dispose(); for (const id of [...pool.hosts.keys()]) pool.hosts.get(id).controller?.abort(); });
+  const { computers, home, outbox } = await saved.restore(true);
+  app.restoreMessages(outbox);
+  for (const row of computers) pool.restore(row);
+  if (home) app.restoreHome(home);
+  return { app, pool, events, views, acks,
+    connect() {
+      if (!link || pool.hosts.get("laptop") !== link.host) pool.register(spec);
+      Object.assign(link.host, { ready: true, generation: (link.host.generation ?? 0) + 1, config: remote.config });
+      link.change(link.host);
+    },
+    disconnect(denied = false) {
+      Object.assign(link.host, { ready: false, denied, config: null });
+      link.change(link.host);
+    } };
+}
+async function until(check) {
+  for (let i = 0; i < 200; i++) {
+    if (check()) return;
+    await delay(5);
+  }
+  assert.fail("Timed out waiting for " + check);
+}
+const texts = state => state?.messages?.map(row => row.text);
+const open = { environmentId: "laptop", threadId };
+
+// A disk that already holds the thread, as after an ordinary day online.
+async function used(t, remote = computer()) {
+  const disk = new Map(), first = await browser(t, disk, remote);
+  first.connect();
+  await until(() => first.events.some(e => e.type === "snapshot"));
+  await first.app.open({ id: "view", ...open });
+  await until(() => first.views.get("view")?.messages.length === 2);
+  first.disconnect();
+  await until(() => disk.size === 2);
+  return { disk, remote, first };
+}
+
+test("a restart without a network shows the saved list and thread, and the thread resumes from its sequence", { timeout: 8000 }, async t => {
+  const { disk, remote } = await used(t);
+  const next = await browser(t, disk, remote);
+  const saved = next.events.find(e => e.type === "saved");
+  assert.deepEqual(saved.threads.map(row => row.title), ["Flight plan"]);
+  await next.app.open({ id: "view", ...open });
+  await until(() => next.views.get("view")?.messages.length === 2);
+  const state = next.views.get("view");
+  assert.deepEqual(texts(state), ["Where to?", "To Lisbon."]);
+  assert.deepEqual([state.offline, state.canWait, state.loading], [true, true, false]);
+
+  remote.inputs.length = 0;
+  next.connect();
+  await until(() => next.views.get("view")?.offline === false && !next.views.get("view").reconnecting);
+  assert.deepEqual(texts(next.views.get("view")), ["Where to?", "To Lisbon."]);
+  assert.deepEqual(remote.inputs.map(input => input.afterSequence), [5, 7]);
+});
+
+test("lost access removes everything saved from that computer", { timeout: 8000 }, async t => {
+  for (const end of [run => run.disconnect(true), run => run.pool.detach("laptop"), run => run.pool.forgetRestored(new Set()),
+    run => run.pool.register({ ...spec, person: { ...spec.person, subject: "someone" } })]) {
+    const { disk, remote } = await used(t);
+    const next = await browser(t, disk, remote);
+    await next.app.open({ id: "view", ...open });
+    await until(() => next.views.get("view")?.messages.length === 2);
+    await next.app.call("view", "send", { text: "Never mind" });
+    if (end.toString().includes("disconnect")) next.connect();
+    end(next);
+    await until(() => !disk.size);
+    assert.equal(next.views.get("view"), "clear");
+  }
+  // Locking Fleet, or a day without word from the computer, hides it at the next start.
+  const { disk } = await used(t);
+  assert.equal((await savedCopies(async (_, { folder, name }) => folder ? disk.get(folder + "/" + name) :
+    [{ folder: [...disk.keys()][0].split("/")[0], names: [...disk.keys()].map(key => key.split("/")[1]) }]).restore(false)).computers.length, 0);
+  for (const [key, text] of disk) disk.set(key, JSON.stringify({ ...JSON.parse(text), at: Date.now() - 25 * 3600_000 }));
+  assert.equal((await browser(t, disk, computer())).events.length, 0);
+});
+
+test("a message written offline leaves once, without its tab, across a restart and a lost reply", { timeout: 8000 }, async t => {
+  const { disk, remote, first } = await used(t);
+  await first.app.call("view", "send", { text: "Pack a coat" });
+  assert.deepEqual(first.acks.at(-1), { id: "view", clearDraft: true });
+  assert.deepEqual(first.views.get("view").waiting.map(row => row.text), ["Pack a coat"]);
+  assert.equal(remote.accepted.size, 0);
+
+  // The first reply is lost with the connection.
+  remote.lost = 1;
+  const second = await browser(t, disk, remote);
+  second.connect();
+  await until(() => remote.accepted.size === 1);
+  second.disconnect();
+  const [sent] = remote.accepted.values();
+  assert.equal(sent.text, "Pack a coat");
+  await until(() => JSON.parse([...disk].find(([key]) => key.startsWith("outbox/"))[1]).tried);
+
+  const third = await browser(t, disk, remote);
+  third.connect();
+  await until(() => ![...disk.keys()].some(key => key.startsWith("outbox/")));
+  assert.deepEqual([...remote.accepted.values()], [sent]);
+});
+
+test("a connection lost while sending keeps the message instead of an error", { timeout: 8000 }, async t => {
+  const remote = computer(), run = await browser(t, new Map(), remote);
+  run.connect();
+  await until(() => run.events.some(e => e.type === "snapshot"));
+  await run.app.open({ id: "view", ...open });
+  await until(() => run.views.get("view")?.messages.length === 2);
+  remote.lost = 1;
+  run.pool.hosts.get("laptop").client.threads.readMessageContext = async () => { throw new Error("Socket closed"); };
+  await run.app.call("view", "send", { text: "Boarding now" });
+  assert.equal(run.views.get("view").unconfirmed, undefined);
+  run.disconnect();
+  run.connect();
+  await until(() => !run.views.get("view").waiting);
+  assert.deepEqual([...remote.accepted.values()].map(row => row.text), ["Boarding now"]);
+});
+
+test("a refused message and a rewound conversation hand the message back with its reason", { timeout: 8000 }, async t => {
+  for (const [change, reason] of [
+    [remote => { remote.refuse = "This model has reached its limit."; }, "This model has reached its limit."],
+    [remote => { remote.projection = { ...projection, runs: projection.runs.map(run => ({ ...run, status: "rolled_back" })) }; }, "This conversation changed."],
+  ]) {
+    const { remote, first, disk } = await used(t);
+    await first.app.call("view", "send", { text: "First", quote: "Lisbon" });
+    await first.app.call("view", "send", { text: "Second" });
+    change(remote);
+    first.connect();
+    await until(() => first.views.get("view").waiting?.[0].stopped);
+    const [stopped, held] = first.views.get("view").waiting;
+    assert.deepEqual([stopped.error, held.text, held.stopped], [reason, "Second", undefined]);
+    assert.equal(remote.accepted.size, 0);
+
+    const { text, quote } = await first.app.call("view", "takeWaiting", { id: stopped.id });
+    assert.deepEqual([text, quote], ["First", "Lisbon"]);
+    Object.assign(remote, { refuse: undefined, projection });
+    await first.app.call("view", "dropWaiting", { id: stopped.id });
+    await until(() => !first.views.get("view").waiting);
+    assert.deepEqual([...remote.accepted.values()].map(row => row.text), ["Second"]);
+    assert.ok(![...disk.keys()].some(key => key.startsWith("outbox/")));
+  }
+});
+
+test("Tet's conversation opens from its copy and sends a waiting message once", { timeout: 8000 }, async t => {
+  const ref = { source: "seszat", environmentId: "home", threadId: "tet" };
+  const accepted = new Map(), disk = new Map();
+  let online = true, lost = 0;
+  const reply = value => ({ status: 200, data: { value } });
+  const home = () => ({ owner: "me", homeEnvironmentId: "home", remote: true, routeId: "tet-route", async request({ method, params }, signal) {
+    if (!online) throw new Error("fetch failed");
+    if (method === "changes" || params.after) return new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)));
+    if (method === "catalog") return reply({ owner: "me", homeEnvironmentId: "home", available: true, tetOnly: true, assignments: [], contact: ref,
+      spaces: [{ id: "personal" }] });
+    if (method === "contact") return reply({ ref, version: "1", messages: [{ id: "hi", ref, role: "assistant", text: "Good morning" }], requests: [], workLog: [] });
+    if (method === "history") return reply({ messages: [], live: ref });
+    if (method === "sendTet") {
+      accepted.set(params.commandId, params.text);
+      if (lost-- > 0) throw new Error("fetch failed");
+      return reply({ ref });
+    }
+    return reply({ matters: [], files: [] });
+  } });
+  const first = await browser(t, disk, computer());
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  first.app.setHome(home());
+  await first.app.refresh();
+  await first.app.open({ id: "tet", mode: "tet", environmentId: "home" });
+  while (!first.views.get("tet")?.messages.length) await new Promise(setImmediate);
+  t.mock.timers.tick(15_000);
+  t.mock.timers.reset();
+  await until(() => disk.size === 2);
+  first.app.dispose();
+
+  online = false;
+  const next = await browser(t, disk, computer());
+  const state = await next.app.open({ id: "tet", mode: "tet", environmentId: "home" });
+  assert.deepEqual([texts(state), state.offline, state.canWait, state.loading], [["Good morning"], true, true, false]);
+  await next.app.call("tet", "send", { text: "Landed" });
+  next.app.close("tet");
+
+  online = true;
+  lost = 1;
+  next.app.setHome(home());
+  await next.app.refresh();
+  await until(() => accepted.size === 1);
+  assert.ok(!next.events.some(e => e.type === "catalogPending"));
+  await next.app.refresh();
+  next.app.suspendHome();
+  next.app.setHome(home());
+  await next.app.refresh();
+  await until(() => ![...disk.keys()].some(key => key.startsWith("outbox/")));
+  assert.deepEqual([...accepted.values()], ["Landed"]);
+
+  next.app.setHome(null);
+  await until(() => !disk.size);
+});

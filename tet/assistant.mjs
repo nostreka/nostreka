@@ -1286,7 +1286,12 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
           { event: sending.event, ask: !!event || !args.send || !sending.standing, ...((event || args.send) && sending), check() { check(s, ref, signal); checkLatest(ref); } });
         if (result.actionId) changed?.();
         const saved = args.tool === "draft_mail" && result.structuredContent?.id;
-        if (saved && turns.has(ref.messageId)) (turns.get(ref.messageId).drafts ??= new Set()).add(saved);
+        if (saved && turns.has(ref.messageId)) {
+          const turn = turns.get(ref.messageId), key = `${args.integration}\0${saved}`;
+          const prior = args.args?.id ? `${args.integration}\0${args.args.id}` : null;
+          if (!prior || turn.drafts?.has(prior)) (turn.drafts ??= new Set()).add(key);
+          else (turn.replaced ??= new Set()).add(key);
+        }
         return result;
       }
       case "standing_rules": {
@@ -1300,12 +1305,16 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
 
   // Whether the person's own message in this turn asks to send this exact draft to everyone it goes to. Returns when
   // they asked. shownAt is when the draft's card appeared here, if it is the only mail card waiting. A draft without
-  // one has to be older than the message, and the message has to name its recipients.
-  async function askedToSend(s, ref, { words, at }, draft, shownAt, signal) {
+  // one has to be either newly written by Tet in this turn (when the message asks to write and send) or older than the
+  // message, and the message has to name its recipients. Replacing a pre-existing draft always waits on a card.
+  async function askedToSend(s, ref, { words, at }, integration, draft, shownAt, signal) {
     // A card from a Space closed to Personal has no text in the conversation.
     const shown = !!shownAt && shownAt < at && spaceOpen("personal", s);
-    if (!shown && (turns.get(ref.messageId)?.drafts?.has(draft.id) || !(Date.parse(draft.receivedAt) <= at))) return;
-    if (await sendCheck(home, words, draft, shown, signal)) return at;
+    const key = `${integration}\0${draft.id}`;
+    if (turns.get(ref.messageId)?.replaced?.has(key)) return;
+    const written = !shown && !!turns.get(ref.messageId)?.drafts?.has(key);
+    if (!shown && !written && !(Date.parse(draft.receivedAt) <= at)) return;
+    if (await sendCheck(home, words, draft, shown, written, signal)) return at;
   }
 
   // A fresh session gets the whole state and a bounded replay of the conversation; a warm one only what
@@ -1489,7 +1498,8 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
       const at = Date.parse(target?.createdAt?.toJSON?.() ?? target?.createdAt);
       const sending = { event: !!event, messageId: firstEvent ?? ref.messageId, standing: !!event || ownerTurn,
         ...(ownerTurn && post.kind === "person" && post.digest !== null &&
-          { asked: (draft, shownAt, signal) => askedToSend(s, ref, { words, at }, draft, shownAt, signal) }) };
+          { written: draft => !!turns.get(ref.messageId)?.drafts?.has(`${args.integration}\0${draft.id}`),
+            asked: (draft, shownAt, signal) => askedToSend(s, ref, { words, at }, args.integration, draft, shownAt, signal) }) };
       const action = perform(s, ref, words, name, args, id, signal, target?.attachments, event, adopted?.space, sending).then(result => {
         sql.run`INSERT INTO tet_receipts VALUES (${id},${JSON.stringify(result)})`;
         return result;

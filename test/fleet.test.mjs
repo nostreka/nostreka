@@ -154,6 +154,102 @@ test("a terminal-created Fleet keeps its owner and host when the terminal is off
   web.lock();
 });
 
+// Withdrawing must need neither the other home's ID nor the other owner, and must not survive as a one-sided consent.
+// CONNECT_SRC=/path/to/connect node --test --test-name-pattern="contact between" test/fleet.test.mjs
+test("either owner withdraws a contact between two accounts by name, in the browser or the terminal", {
+  skip: !process.env.CONNECT_SRC || process.platform !== "linux",
+}, async t => {
+  const { start } = await import(pathToFileURL(join(process.env.CONNECT_SRC, "test/server.mjs")));
+  const srv = await start(t);
+  const session = (action, body, claims) => fetch(srv.origin + "/v1/" + action, { method: "POST", body: JSON.stringify(body),
+    headers: { Origin: srv.origin, Authorization: "Bearer " + srv.token(claims), "Content-Type": "application/json" } });
+  async function account(claims) {
+    const identify = async id => assert.equal((await session("identify", { id }, claims)).status, 204);
+    const first = await Connect.begin(srv.origin, "First");
+    await identify(first.id);
+    await first.start(null);
+    const owner = await Connect.restore(first.credentials(), { originalOwner: true });
+    const home = await Connect.begin(srv.origin, "Home", undefined, { operator: true, services: ["tet"] });
+    await identify(home.id);
+    await owner.status();
+    await owner.trustOperator(home.id);
+    const phrase = randomBytes(32).toString("base64url");
+    await owner.createFleetVault(phrase, [{ id: home.id, name: "Home", services: ["tet"] }]);
+    const desktop = await Connect.begin(srv.origin, "Laptop");
+    await identify(desktop.id);
+    await desktop.unlockFleet(phrase, undefined, { installed: true });
+    return { identify, home, phrase, desktop, owner, claims };
+  }
+  const a = await account({}), b = await account({ sub: "second", sid: "elsewhere" });
+  const allow = (from, to, name) => from.desktop.personConsent({ home: from.home.id, peer: to.home.id, name });
+  const seen = async side => (await side.desktop.personContacts()).map(c => [c.name, c.peer, c.mutual]);
+  const linked = async side => (await side.home.people(await side.home.status(), side.owner.id)).length;
+
+  await allow(a, b, "Alex");
+  assert.deepEqual(await seen(a), [["Alex", b.home.id, false]]);
+  assert.deepEqual(await seen(b), []);
+  await a.desktop.withdrawPerson((await a.desktop.personContacts())[0].id);
+  await allow(b, a, "Kim");
+  assert.deepEqual([await linked(a), await linked(b)], [0, 0], "a withdrawn request must not complete later");
+  await allow(a, b, "Alex");
+  assert.deepEqual(await seen(b), [["Kim", a.home.id, true]]);
+  assert.deepEqual([await linked(a), await linked(b)], [1, 1]);
+
+  // The terminal lists the same contact and never asks for an ID.
+  const home = mkdtempSync(join(tmpdir(), "fleet-contact-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const terminal = spawn("script", ["-qec", '"$NODE" "$MANAGE" --origin "$ORIGIN" --person', "/dev/null"], {
+    cwd: home, signal: AbortSignal.timeout(30_000),
+    env: { HOME: home, NOSTREKA_HOME: join(home, "host"), PATH: process.env.PATH, NODE: process.execPath,
+      MANAGE: fileURLToPath(new URL("../connect/manage.mjs", import.meta.url)), ORIGIN: srv.origin },
+  });
+  const done = once(terminal, "exit").then(([code]) => code, () => null);
+  t.after(async () => { terminal.kill(); await done; });
+  const output = terminal.stdout.setEncoding("utf8")[Symbol.asyncIterator]();
+  let buffer = "";
+  async function expect(pattern, answer) {
+    while (!pattern.test(buffer)) {
+      const chunk = await output.next();
+      assert.ok(!chunk.done, "Terminal exited before " + pattern);
+      buffer += chunk.value;
+    }
+    const match = buffer.match(pattern);
+    buffer = buffer.slice(match.index + match[0].length);
+    if (answer !== undefined) terminal.stdin.write(answer + "\n");
+    return match[1];
+  }
+  await b.identify(await expect(/sign-in\?manage#([\w-]{43})/));
+  await expect(/Fleet passphrase: /, b.phrase);
+  await expect(/1\. Kim · connected/);
+  await expect(/allow or revoke: /, "revoke");
+  await expect(/Contact number: /, "1");
+  await expect(/contact with Kim\?.*yes\/no/, "yes");
+  await expect(/Access withdrawn/);
+  assert.equal(await done, 0);
+  assert.deepEqual([await seen(a), await seen(b), await linked(a), await linked(b)], [[], [], 0, 0]);
+
+  // One new approval is not enough.
+  await allow(a, b, "Alex");
+  assert.deepEqual([await linked(a), await linked(b)], [0, 0]);
+  await allow(b, a, "Kim");
+  assert.deepEqual([await linked(a), await linked(b)], [1, 1]);
+
+  // A blocked desktop is refused at once. A host that was offline still has the withdrawal waiting.
+  await a.desktop.allowFleet({ recipient: a.desktop.id });
+  assert.equal((await session("block", { id: a.desktop.id }, a.claims)).status, 204);
+  await assert.rejects(a.desktop.status(), { status: 401 });
+  const { devices, routes } = await a.owner.status();
+  assert.ok(devices.find(d => d.id === a.desktop.id).blocked);
+  const waiting = routes.filter(r => r.device === a.desktop.id);
+  assert.ok(waiting.length && waiting.every(r => r.pending));
+  for (const { id } of waiting) await a.home.retire(id);
+  assert.ok(!(await a.owner.status()).routes.some(r => r.device === a.desktop.id));
+
+  // Before the conversion the first computer owns the consent, so blocking it ends the contact too.
+  assert.equal((await session("block", { id: a.owner.id }, a.claims)).status, 204);
+  assert.deepEqual([await seen(b), await linked(b)], [[], 0]);
+});
+
 async function fleet(t, services = ["host"], peers = []) {
   const origin = "https://connect.example.org";
   const info = { fleet: 1, wire: 2, salt: origin, instance: "test" };

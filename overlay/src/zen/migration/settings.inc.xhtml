@@ -33,6 +33,7 @@
             <output id="ownPhrase" class="phrase" dir="ltr"></output>
             <code id="ownId" dir="ltr"></code>
           </details>
+          <button id="manageDevices" data-pl="Urządzenia na koncie Connect">Devices on the Connect account</button>
           <button class="danger" id="disconnect" data-pl="Odłącz ten komputer">Disconnect this computer</button>
         </div>
       </details>
@@ -102,7 +103,7 @@
         <p id="rememberHint" data-pl="Każdy, kto używa tego profilu, otworzy Teta, wątki i pliki. O frazę zapytamy ponownie przy zmianie dostępu.">Anyone using this profile can open Tet, threads and files. We’ll ask for the passphrase again when access changes.</p>
         <button class="primary" id="unlock"></button>
       </div>
-      <p id="blockHint" data-pl="Jeśli urządzenie trafiło w niepowołane ręce, zablokuj je na swoim koncie w ai.nos.re.">If a device falls into the wrong hands, block it in your account at ai.nos.re.</p>
+      <p id="blockHint"><span data-pl="Jeśli urządzenie trafiło w niepowołane ręce, zablokuj je na swoim koncie. Nie potrzebujesz do tego frazy.">If a device falls into the wrong hands, block it in your account. You don’t need the passphrase for that.</span> <button class="plain" id="blockAccount" dir="ltr"></button></p>
     </section>
     <p id="sidebarHint"></p>
     <section id="assignments" class="box" hidden="hidden">
@@ -137,6 +138,14 @@
       <div id="sessionList"></div>
     </section>
     <div id="missingHosts"></div>
+    <section id="contacts" hidden="hidden">
+      <div class="row">
+        <h2 data-pl="Kontakty z Tetami innych osób">Contacts with other people’s Tets</h2>
+        <button id="showContacts" data-pl="Pokaż kontakty">Show contacts</button>
+      </div>
+      <p id="contactsHint" role="status"></p>
+      <ul id="contactList"></ul>
+    </section>
     <section id="homeChoice" class="row" hidden="hidden">
       <h2><label for="home" data-pl="Dom Teta">Tet home</label></h2>
       <div class="actions">

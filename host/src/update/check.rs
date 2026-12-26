@@ -240,6 +240,17 @@ fn note(base: &Path, reason: String) -> AppResult<()> {
     Ok(())
 }
 
+/// Record when a Browser update goes ahead in spite of tabs in use.
+fn hold_until(base: &Path, latest: Option<u64>) -> AppResult<()> {
+    let _lock = lock(base)?;
+    let mut record = read(base)?;
+    if record.latest != latest {
+        record.latest = latest;
+        write(base, &record)?;
+    }
+    Ok(())
+}
+
 enum Armed {
     /// Armed: restart into it.
     Yes,
@@ -321,6 +332,7 @@ async fn arm_browser<'p>(
                 && install::candidate_build(base, next).is_some_and(|b| !record.failed.contains(&b))
         });
     if component.is_none() && restart.is_none() && ai.is_none() {
+        hold_until(base, None)?;
         if record.now {
             return stop_now(
                 base,
@@ -360,13 +372,12 @@ async fn arm_browser<'p>(
     let hold = match browser::Reservation::acquire(home, tabs) {
         Ok(hold) => hold,
         Err(e) => {
-            if late.is_none_or(|late| late >= NIGHT)
+            // The owner can travel, so ask again until the night has come.
+            if restart.is_none()
+                && !overdue
                 && let Some(night) = browser::nightfall(home)
             {
-                let _lock = lock(base)?;
-                let mut current = read(base)?;
-                current.latest = Some(night);
-                write(base, &current)?;
+                hold_until(base, Some(night))?;
             }
             note(
                 base,

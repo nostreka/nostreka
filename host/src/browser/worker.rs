@@ -4,7 +4,7 @@
 use super::*;
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// The tabs a restart may end.
 #[derive(Clone, Copy)]
@@ -78,8 +78,14 @@ pub(super) fn shutdown(home: &Path) -> AppResult<()> {
 /// Ask the worker to keep its tabs before a service stop. Returns `false`
 /// when the worker did not answer `status`, so the stop skips `shutdown` too.
 pub(super) fn keep_tabs(home: &Path) -> bool {
-    let Ok(_lock) = lock(home, "maintenance.lock") else {
-        return true;
+    // An update that is just being armed lets go once it notices the stop.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let _lock = loop {
+        match lock(home, "maintenance.lock") {
+            Ok(lock) => break lock,
+            Err(_) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(100)),
+            Err(_) => return true,
+        }
     };
     let Ok(current) = status(home) else {
         return false;

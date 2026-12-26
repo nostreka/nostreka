@@ -46,6 +46,8 @@ struct Children<'a> {
     home: &'a Path,
     worker: Option<Child>,
     broker: Option<Child>,
+    /// Our own hold already keeps the tabs.
+    holding: bool,
 }
 
 impl Drop for Children<'_> {
@@ -60,7 +62,7 @@ impl Drop for Children<'_> {
             .is_some_and(|worker| matches!(worker.try_wait(), Ok(None)));
         // Drain before terminating the broker, so that it can still pass on
         // what the worker refuses from now on.
-        let responsive = running && worker::keep_tabs(self.home);
+        let responsive = running && (self.holding || worker::keep_tabs(self.home));
         sys::terminate_child(&mut self.broker);
         let _ = fs::remove_file(self.home.join("browser-ready.json"));
         if responsive
@@ -119,6 +121,7 @@ fn supervise(root: &Path, home: &Path, config: Option<ManagedConfig>) -> AppResu
         home,
         worker: Some(command.spawn()?),
         broker: None,
+        holding: false,
     };
     let mut trial = selection.trial || attempt;
     let started = Instant::now();
@@ -142,6 +145,7 @@ fn supervise(root: &Path, home: &Path, config: Option<ManagedConfig>) -> AppResu
             if trial || home.join("maintenance.json").exists() {
                 // Tabs kept over an update load only after this hold.
                 hold = Some(worker::Reservation::acquire(home, worker::Tabs::Any)?);
+                children.holding = true;
             }
             first = false;
         }
@@ -178,11 +182,11 @@ fn supervise(root: &Path, home: &Path, config: Option<ManagedConfig>) -> AppResu
                 )?;
             }
         }
-        if !trial
-            && let Some(hold) = hold.take()
-            && home.join("maintenance.json").exists()
-        {
-            hold.commit();
+        if !trial && let Some(hold) = hold.take() {
+            children.holding = false;
+            if home.join("maintenance.json").exists() {
+                hold.commit();
+            }
         }
         if !trial && let (Some(base), Some(config)) = (base, config.as_ref()) {
             if !checking {

@@ -1273,12 +1273,13 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
         const history = lib.threads(ownerRequest ? OWNER : s);
         const files = lib.items(ownerRequest ? OWNER : s).map(({ id, spaceId, name, createdAt, kind, revisionId }) =>
           ({ id, spaceId, name, createdAt, kind, revisionId }));
-        const contact = conversation.contact();
+        let contact = conversation.contact();
         let contactLastMessageAt, contactWaiting;
-        if (contact && home.ready && (home.tetOnly || config.connectTet)) {
+        if (contact && home.ready && (home.tetOnly || config.connectTet || !conversation.hasPost(contact.threadId))) {
           const threads = await listThreads(home);
           if (!granted(home) || !home.ready) fail(503, "Reconnect to Tet.");
           const thread = threads.find(row => row.id === contact.threadId);
+          if (!thread && !conversation.hasPost(contact.threadId)) contact = null;
           contactWaiting = !!thread?.pendingRuntimeRequest;
           contactLastMessageAt = thread?.latestVisibleMessage?.updatedAt ?? thread?.latestUserAuthoredMessageAt;
         }
@@ -1545,7 +1546,11 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
             !["undefined", "string"].includes(typeof p.always)) fail(400, "Choose an action to approve or decline.");
         return assistant.resolveIntegrationAction(s, p.id, p.approve, signal, p.choice, p.always);
       case "contactMemory": {
-        const ref = conversation.contact();
+        let ref = conversation.contact();
+        if (ref && home.ready && granted(home) && !conversation.hasPost(ref.threadId) &&
+            !(await listThreads(home)).some(row => row.id === ref.threadId)) {
+          ref = null;
+        }
         if (!ownerRequest || ref?.threadId !== p.targetThreadId) fail(403, "Use your own Tet conversation.");
         if (!ref) {
           if (p.undoRevision !== undefined) fail(403, "Use your own Tet conversation.");

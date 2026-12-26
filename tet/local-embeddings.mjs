@@ -7,6 +7,17 @@ import { parentPort, workerData } from "node:worker_threads";
 import { Tokenizer } from "@huggingface/tokenizers";
 import { InferenceSession, Tensor } from "onnxruntime-node";
 
+// A query waits for at most the batch already running. Requests also wait for the model to load.
+const queue = [];
+let running = true;
+parentPort.on("message", request => {
+  // ONNX calls block this thread, so none is running here. This also stops a model download.
+  if (request === "close") process.exit();
+  if (request.query) queue.unshift(request);
+  else queue.push(request);
+  if (!running) drain();
+});
+
 const revision = "761b726dd34fb83930e26aab4e9ac3899aa1fa78";
 const directory = join(workerData, "multilingual-e5-small", revision);
 await mkdir(directory, { recursive: true });
@@ -74,13 +85,7 @@ async function embed(texts) {
   });
 }
 
-// A query waits for at most the batch already running.
-const queue = [];
-let running = false;
-parentPort.on("message", async request => {
-  if (request.query) queue.unshift(request);
-  else queue.push(request);
-  if (running) return;
+async function drain() {
   running = true;
   while (queue.length) {
     const { id, texts } = queue.shift();
@@ -88,4 +93,5 @@ parentPort.on("message", async request => {
     catch { parentPort.postMessage({ id, error: "Local embedding failed." }); }
   }
   running = false;
-});
+}
+await drain();

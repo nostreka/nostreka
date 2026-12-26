@@ -210,6 +210,7 @@ function normalizeFleetDevices(rawDevices, hosts = [], { allowUnknownKind = fals
       if (validId(entry.computer)) devices[id].computer = entry.computer;
       if (entry.household === true) devices[id].household = true;
       if (entry.native === true) devices[id].native = true;
+      if (typeof entry.system === "string" && entry.system && entry.system.length <= 20) devices[id].system = entry.system;
       if (typeof entry.browserAccess === "boolean") devices[id].browserAccess = entry.browserAccess;
     }
   }
@@ -741,7 +742,7 @@ export class Connect {
     return { manager, owner, status, hosts: value.hosts, devices, key, salt, previous, legacy, proven: !!proof };
   }
 
-  async unlockFleet(passphrase, signal, { remembered, remember, localOperators, installed = false } = {}) {
+  async unlockFleet(passphrase, signal, { remembered, remember, localOperators, installed = false, system } = {}) {
     requireValid(!this.#credentials.mobile || (!remembered && !remember && !installed), 403);
     this.lock();
     this.#overview = installed;
@@ -777,7 +778,7 @@ export class Connect {
     if (status.devices.some(d => d.id === this.id && d.sidebar && !d.pending && !d.blocked)) {
       this.#credentials.syncOwner = owner;
     }
-    this.#fleet = { owner, hosts, devices, key, salt, previous, installed, proven: opened.proven };
+    this.#fleet = { owner, hosts, devices, key, salt, previous, installed, system, proven: opened.proven };
     if (manager) this.#authorize({ manager, until });
     return { owner, recipient: this.id,
       ...fleetHosts(structuredClone(hosts), status.devices),
@@ -802,13 +803,25 @@ export class Connect {
     }
     // The person chose a change on what this computer showed. If another one has
     // since renamed or changed that, they need to see it first. New entries are fine.
-    const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+    // A system is no choice, so its first record is no change either.
+    const same = (a, b) => JSON.stringify({ ...a, system: undefined }) === JSON.stringify({ ...b, system: undefined });
     const shown = normalizeFleetDevices(vault.devices, vault.hosts, { allowUnknownKind: true });
     const changed = vault.hosts.some(h => !same(h, hosts.find(n => n.id === h.id))) ||
       Object.keys(shown).some(id => !same(shown[id], devices[id]));
     Object.assign(vault, { hosts, devices, previous });
     this.#authorize({ manager, until });
+    await this.#recordSystem().catch(() => {});
     return { changed, ...this.#fleetView(status) };
+  }
+
+  // Connect never learns the system. Automatic unlock can't write to the vault,
+  // so an installed browser records its own when the passphrase was typed.
+  async #recordSystem() {
+    const fleet = this.#fleet, { system } = fleet, own = fleet.devices[this.id];
+    if (!system || !own || own.system === system) return;
+    const devices = { ...fleet.devices, [this.id]: { ...own, system } };
+    if (await this.#browserPolicy(fleet, fleet.hosts, devices)) return;
+    await this.#rewriteVault(fleet, devices, () => requireValid(this.#fleet === fleet, 403));
   }
 
   // Another computer can change Fleet while this one is open.
@@ -1011,6 +1024,7 @@ export class Connect {
     const current = vault.devices?.[id];
     if (current?.computer) meta.computer = current.computer;
     if (current?.native) meta.native = true;
+    if (current?.system) meta.system = current.system;
     if (current?.browserAccess !== undefined) meta.browserAccess = current.browserAccess;
     if ((entry.household ?? current?.household) === true) meta.household = true;
     if (meta.household && !current?.household && current?.browserAccess) meta.browserAccess = false;
@@ -1149,7 +1163,8 @@ export class Connect {
     check();
     // Automatic unlock needs the owner's proof for this computer.
     if (!scoped && fleet.installed && (fleet.devices[this.id]?.native !== true || !fleet.proven)) {
-      const devices = { ...fleet.devices, [this.id]: { name, kind: "browser", ...fleet.devices[this.id], native: true } };
+      const devices = { ...fleet.devices, [this.id]: { name, kind: "browser", ...fleet.devices[this.id], native: true,
+        ...(fleet.system && { system: fleet.system }) } };
       if (!await this.#browserPolicy(fleet, hosts, devices)) {
         const previous = await manager.#writeVault(fleet.key, fleet.salt, hosts, devices, fleet.previous, check);
         check();
@@ -1157,6 +1172,7 @@ export class Connect {
       }
       fleet.proven = true;
     }
+    if (!scoped) await this.#recordSystem().catch(() => {});
     if (scoped) {
       const scope = hosts.map(({ id, name }) => {
         const grants = pins.filter(s => s.host === id);

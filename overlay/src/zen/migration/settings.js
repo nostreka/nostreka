@@ -1798,6 +1798,7 @@ export function start(mark) {
     const roles = [
       unnamed ? here ? system : t("No name yet", "Jeszcze bez nazwy") :
         browser && (browser.kind === "mobile" ? deviceKinds.mobile : browserLabel),
+      browser && !(unnamed && here) && fleet.devices[browser.id]?.system,
       services.has("host") && t("Runs agents", "Uruchamia agentów"),
       hosts.some(h => h.roles?.home) && tetHome,
       services.has("tools") && !services.has("host") && serviceNames.tools,
@@ -1805,6 +1806,9 @@ export function start(mark) {
       services.has("storage") && t("Stores Space files", "Przechowuje pliki Spaces"),
       meta?.household && sharedLabel,
       alike.has(name) && id.slice(0, 12) + "…",
+      // A browser left open counts as active, so this isn't the last use by a person.
+      browser?.lastUsed && !here && !group.some(d => d.online && !d.blocked) &&
+        lastUse(browser.lastUsed, false, t("Last active ", "Ostatnio aktywna ")),
     ].filter(Boolean);
     const title = info(name, roles.join(" · "));
     if (here) {
@@ -1899,13 +1903,13 @@ export function start(mark) {
     }
   }
 
-  function lastUse(time, showTime = false) {
+  function lastUse(time, showTime = false, label = t("Last used ", "Ostatnio używano ")) {
     const date = new Date(time);
     if (!Number.isFinite(time) || !Number.isFinite(date.getTime())) return t("Last use unknown", "Brak daty użycia");
     const clock = showTime ? date.toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit" }) : "";
     const days = Math.max(0, Math.round((new Date().setHours(0, 0, 0, 0) - date.setHours(0, 0, 0, 0)) / 86400000));
     const when = new Intl.RelativeTimeFormat(locale, { numeric: "auto" }).format(-days, "day");
-    return t("Last used ", "Ostatnio używano ") + when + (clock ? " · " + clock : "");
+    return label + when + (clock ? " · " + clock : "");
   }
 
   function renderSessions(sessions, routes, editors) {

@@ -1423,10 +1423,13 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       v.stream?.stop();
       v.stream = null;
     }
+    disconnectHome();
+    offline();
+  }
+  function disconnectHome() {
     home?.close();
     latestRefresh = null;
     home = null;
-    offline();
   }
   function setStorageHost(hostId, handle, { revoked = false, name } = {}) {
     if (!hostId) return;
@@ -3548,7 +3551,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     for (const id of views.keys()) close(id);
     for (const id of browserViews.keys()) close(id);
     for (const id of editors.keys()) setGuidance(id, null);
-    home?.close();
+    disconnectHome();
   }
   return { routingSettings, setHome, restoreHome, homeInterrupted, restoreMessages, endAccess, forgetMessages, forgetRestored, setBrowserHost, browserAdmin, setStorageHost, suspendStorageHost, setStandalone, suspendHome, refresh, setGuidance, changed, warm, open, close, update, call, file, resolve, resolveConversation, searchConversations, similarThreads, stopListedThread, peekThreads, resolveIntegrationAction, dispose };
 }

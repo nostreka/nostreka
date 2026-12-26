@@ -330,7 +330,7 @@ export function connections({ emit, native, changed, saved, openHost = connectHo
     };
     const trim = host.omitIdleSubagents ? { omitIdleSubagents: true } : {};
     // A long history takes seconds to list. Show what is current first, without threads closed long ago.
-    async function showCurrent() {
+    async function showCurrent(signal) {
       const archive = native ? { threads: [] } : client.threads.listArchived();
       const shell = (async () => {
         for await (const item of client.subscribe(ORCHESTRATION_V2_WS_METHODS.subscribeShell, { ...trim, omitOlderSettled: true }, { signal })) {
@@ -344,15 +344,18 @@ export function connections({ emit, native, changed, saved, openHost = connectHo
       host.projects = projects(snapshot.projects);
       host.threadTabs.refresh([]);
       host.notices.refresh(snapshot.threads, []);
-      emit("snapshot", { environmentId, threads: [...host.threads.values()], projects: host.projects,
+      emit("snapshot", { environmentId, threads: [...host.threads.values()], projects: host.projects, partial: true,
         standingBrowserTabs: host.config.environment.capabilities.standingBrowserTabs === true });
       changed(host);
     }
     const key = shellCacheKey(host);
     let previous;
     let cached = readShellCache(key);
-    if (!cached && !host.threads.size && host.config.environment.capabilities.shellOlderSettled === true) {
-      await showCurrent().catch(() => {});
+    // The host always sends another person the whole list.
+    if (!cached && !host.threads.size && !viewer(host) && host.config.environment.capabilities.shellOlderSettled === true) {
+      const reading = new AbortController();
+      await showCurrent(AbortSignal.any([signal, reading.signal])).catch(() => {});
+      reading.abort();
       if (signal.aborted) return;
     }
     resubscribe: while (!signal.aborted) {
@@ -617,7 +620,7 @@ export function connections({ emit, native, changed, saved, openHost = connectHo
             // The thread or its parent can be among those the first list left out.
             if (!host.shellCurrent && family?.threads.some(row => !row.deletedAt && !host.readThread(row.id))) await host.catalogSynced;
             const found = host.readThread(id);
-            if (!found) host.missingThreads.add(id);
+            if (!found && host.shellCurrent) host.missingThreads.add(id);
             return found;
           } catch {
             return undefined;

@@ -1195,9 +1195,11 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     const startedAt = moveEpoch;
     void limited(async () => {
       if (request !== host.request || signal.aborted) return;
-      const nav = await request("navigation", {}, AbortSignal.timeout(20000));
+      const nav = await request("navigation", { partial: !host.nav }, AbortSignal.timeout(20000));
       if (request !== host.request) return;
       host.nav = nav;
+      // Threads closed long ago follow in a second read.
+      if (nav.partial) host.changed = true;
       if (host.moves?.size) {
         for (const [key, entry] of host.moves) {
           if (entry.settled !== null && entry.settled <= startedAt) host.moves.delete(key);

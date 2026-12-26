@@ -169,7 +169,10 @@ export function connect({ hosts, tet, storageHosts, standaloneLibrary, remote = 
     throw new Error("Assign unique hosts and include Tet's home.");
   }
   const views = new Map();
+  // The first list can leave out threads closed long ago. The shell has them all.
+  const firstList = Promise.withResolvers();
   const firstShell = Promise.withResolvers();
+  let whole = false;
   const primary = tet?.homeEnvironmentId ?? hosts[0].environmentId;
   let catalog;
   let revision = randomUUID();
@@ -217,7 +220,13 @@ export function connect({ hosts, tet, storageHosts, standaloneLibrary, remote = 
       case "disconnected":
         if (disconnected) return disconnected();
         break;
-      case "snapshot": firstShell.resolve(true); void resolveTaskSubagents(); break;
+      case "snapshot":
+        firstList.resolve(true);
+        if (!data.partial) {
+          whole = true;
+          firstShell.resolve(true);
+        }
+        void resolveTaskSubagents(); break;
       case "delta": break;
       case "catalog": catalog = data.catalog; void resolveTaskSubagents(); break;
       case "homeOffline": catalog = null; break;
@@ -552,6 +561,7 @@ export function connect({ hosts, tet, storageHosts, standaloneLibrary, remote = 
     }
   }, 1500);
   function closeAll(keepCache = false) {
+    firstList.resolve();
     firstShell.resolve();
     for (const v of views.values()) close(v);
     app.dispose();
@@ -576,6 +586,7 @@ export function connect({ hosts, tet, storageHosts, standaloneLibrary, remote = 
       }
       return app.call(id, "spaceFilesUploadChunk", params, signal);
     },
+    firstList: firstList.promise,
     firstShell: firstShell.promise,
     async ensureHome() {
       if (!catalog) {
@@ -584,7 +595,7 @@ export function connect({ hosts, tet, storageHosts, standaloneLibrary, remote = 
       }
     },
     refreshHome: () => app.refresh(),
-    navigation: () => ({ ...navigation(), revision }),
+    navigation: () => ({ ...navigation(), revision, ...(!homeOnly && !whole && { partial: true }) }),
     revoke(id) { for (const v of views.values()) if (v.client.id === id) close(v); },
     dispose({ revoked = false } = {}) {
       clearInterval(clean);

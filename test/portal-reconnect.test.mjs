@@ -631,6 +631,20 @@ test("a page that never had Tet sends and forks", { timeout: 10_000 }, async t =
   for (const method of ["prepareSend", "send", "forkThread"]) await page.portal.post("call", { id: page.view.id, method, params: {} });
 });
 
+// A page reads a computer it does not show only once, so a partial first list would hide old threads for good.
+test("a partial first list is followed by the whole one", { timeout: 10_000 }, async t => {
+  const asked = [];
+  const current = { environmentId: "env", threadId: "current" }, old = { environmentId: "env", threadId: "old" };
+  const page = portalPage(t, { routes: [hostRoute("mac")], reply(_, action, data) {
+    if (action !== "navigation") return { id: "view", version: 1, state: { environmentId: "env", threadId: data.threadId } };
+    asked.push(data.partial);
+    return { environments: [{ environmentId: "env", ready: true }], ...(data.partial ? { threads: [current], partial: true } : { threads: [current, old] }) };
+  } });
+  await page.start();
+  while (page.portal.navigation().threads.length < 2) await delay(5);
+  assert.deepEqual(asked, [true, false]);
+});
+
 // Catches an uncertain move (lost reply / 5xx) or a closed view aborting move and keeping the old placement.
 test("an uncertain or view-aborted move keeps stricter Space rules and does not abort in-flight move", { timeout: 10_000 }, async t => {
   let moveHandler = null, holdNav = false;

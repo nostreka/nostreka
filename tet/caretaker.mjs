@@ -23,6 +23,8 @@ const reasons = ["answered", "first", "release", "resume", "check", "review", "n
 const visits = ["release", "check", "review"];
 // The agent's own note tells when the work last moved. A setting of the person changes only the task.
 const moved = task => task.at ?? task.updatedAt;
+// A queued message that left its thread before the turn began. Nobody stopped any work.
+const dropped = row => row.status === "cancelled" && row.latestRunStartedAt === null && !row.latestRunStopRequested;
 const unfinished = new Set(["working", "review", "answered", "check", "assigned"]);
 
 // What to start, the most important first. `left(task, ms)` tells that nobody has worked on it for so long,
@@ -239,7 +241,8 @@ export function createCaretaker(db, { kata, spaces, projectsIn, readers, taskHos
       signal.throwIfAborted();
       return { status: error.status === 503 ? "away" : "unknown" };
     });
-    const { status, runId } = found;
+    const { runId } = found;
+    const status = found.status === "cancelled" && states.get(job.ref.threadId)?.dropped ? "completed" : found.status;
     if (status === "working" || status === "waiting") {
       if (job.quiet) save(Object.assign(job, { quiet: undefined }));
       return true;
@@ -296,7 +299,8 @@ export function createCaretaker(db, { kata, spaces, projectsIn, readers, taskHos
       if (!rows) complete = false;
       for (const row of rows || []) states.set(row.id, { environmentId: host.environmentId, wrote: instant(row.latestUserAuthoredMessageAt), at: instant(row.updatedAt),
         child: !!(row.delegatedFrom || row.lineage?.relationshipToParent === "subagent" || row.lineage?.sideChat || row.lineage?.workflowStep),
-        closed: !!(row.settledAt || row.archivedAt), active: !!(row.busy ?? busy(row)), stopped: ["cancelled", "interrupted"].includes(row.status) });
+        closed: !!(row.settledAt || row.archivedAt), active: !!(row.busy ?? busy(row)),
+        dropped: dropped(row), stopped: ["cancelled", "interrupted"].includes(row.status) && !dropped(row) });
     }));
     // A thread the person writes in is theirs, and belongs on their list. Clocks of two computers differ a little.
     let found = 0;

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { device, leaveDevice } from "./device.js";
-import { browserSlot, defaultHost, forgetDevice, loadDevice, markTemporaryTabHidden, saveDefaultHost, saveDevice, saveThreadView, signInSlot, threadViews } from "./profile.js";
+import { browserSlot, choices, defaultHost, forgetDevice, loadDevice, markTemporaryTabHidden, saveChoice, saveDefaultHost, saveDevice, saveThreadView, signInSlot, threadViews } from "./profile.js";
 import { connectRoute, readHosts, reconcileHandoffs, storageRoute } from "./transport.mjs";
 import { attachControl } from "./control.mjs";
 import { binaryExchange, excludesPersonalGuidance, guidanceSpace, dictationHosts, portalNavigation, remoteTabPlace, searchResults, storageExchange } from "./exchange.js";
@@ -1871,6 +1871,8 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       return threads.get(threadId) ?? last ?? false;
     },
     saveThreadView: (...choice) => saveThreadView(client.id, trusted, ...choice),
+    choice: name => choices(client.id, trusted)[name] ?? null,
+    saveChoice: (name, value) => saveChoice(client.id, trusted, name, value),
     // Until its first reply, a granted computer can still turn out to be the chosen one.
     connecting: () => grants("host").some(host => host.request && !host.nav),
     interrupted: () => !!control?.waiting,

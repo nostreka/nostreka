@@ -70,26 +70,27 @@ export function saveThreadView(id, trusted, threadId, details, threadOnly) {
   try { (trusted ? localStorage : sessionStorage).setItem(viewSlot + id, value); } catch {}
 }
 
-// The theme and model choices. The page reads the theme before it unlocks, so the saved
-// device ID says where they are. Without one, after locking, nothing is saved.
-function choiceRecord() {
-  const trusted = localStorage.getItem(browserSlot);
+// The theme and model choices, by name.
+export function choices(id, trusted) {
+  try { return JSON.parse((trusted ? localStorage : sessionStorage).getItem(choiceSlot + id)) ?? {}; } catch { return {}; }
+}
+
+// False when the choice could not be saved, or access has already ended.
+export function saveChoice(id, trusted, name, value) {
   const storage = trusted ? localStorage : sessionStorage;
-  const id = trusted || sessionStorage.getItem(signInSlot);
-  return id && { storage, name: choiceSlot + id, values: JSON.parse(storage.getItem(choiceSlot + id) || "{}") };
-}
-
-export function savedChoice(name) {
-  try { return choiceRecord()?.values[name] ?? null; } catch { return null; }
-}
-
-export function saveChoice(name, value) {
   try {
-    const record = choiceRecord();
-    if (!record) return false;
-    record.storage.setItem(record.name, JSON.stringify({ ...record.values, [name]: value }));
+    if (storage.getItem(trusted ? browserSlot : signInSlot) !== id) return false;
+    storage.setItem(choiceSlot + id, JSON.stringify({ ...choices(id, trusted), [name]: value }));
     return true;
   } catch { return false; }
+}
+
+// The page shows the theme before it unlocks, so the saved device ID says whose it is.
+export function savedTheme() {
+  try {
+    const id = localStorage.getItem(browserSlot);
+    return choices(id || sessionStorage.getItem(signInSlot), !!id)["nostreka.theme"];
+  } catch { return undefined; }
 }
 
 export function clearTemporaryTab(id) {

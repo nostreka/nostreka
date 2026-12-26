@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { applyViewDelta, bind, forgetGuidance, publish } from "./bridge.js";
-import { fileDraft, fileDraftKey, forgetSessionDrafts, saveChoice, savedChoice } from "./profile.js";
+import { fileDraft, fileDraftKey, forgetSessionDrafts, savedTheme } from "./profile.js";
 import { freshNotices, groupOpenThreads, isWorkingMoveError, jobKey, jobRequest, moveByPlan, moveChangesAccess, movedNote, moveReviewLines, noticeDefault, noticeKinds, noticeText, pageNeed, pageRequestOf, sees, spaceActivity, spaceChoices, spaceFoldSummary, spaceLabel, tetOfflineMoveNote, waitingAction, waitingCount, workingMoveNote } from "./integration.js";
 import { jobPages, normalize, remoteAddress, searchTerms, waitingRows, waitingTabs } from "./exchange.js";
 import { button, confirm, dialog, el, field, flash, icon, locale, noBrowserAccess, noConfirmation, notice, notSent, openSpaceButton, report, reset, t, tool } from "./ui.js";
@@ -67,9 +67,9 @@ const sessionStorage = isPortal ? temporary : window.sessionStorage;
 // The theme and model choices last as long as access on this browser or tab.
 // When they can't be saved, they last as long as the page.
 const choices = isPortal ? {
-  getItem: name => temporary.getItem(name) ?? savedChoice(name),
+  getItem: name => temporary.getItem(name) ?? portal.choice(name),
   setItem(name, value) {
-    if (saveChoice(name, value)) temporary.removeItem(name);
+    if (portal.saveChoice(name, value)) temporary.removeItem(name);
     else temporary.setItem(name, value);
   },
 } : localStorage;
@@ -125,7 +125,7 @@ const spaceFilter = tool(filterLabel, "filter", chooseSpaces);
 let threadSignature, shortcutSignature, listSignature;
 const systemDark = matchMedia("(prefers-color-scheme: dark)");
 const root = document.documentElement;
-root.dataset.theme = choices.getItem("nostreka.theme") || "";
+root.dataset.theme = (isPortal ? savedTheme() : localStorage.getItem("nostreka.theme")) || "";
 
 function gate(title, detail, ...controls) {
   get("desk").hidden = true;

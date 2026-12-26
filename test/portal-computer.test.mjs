@@ -15,7 +15,7 @@ test("the portal reopens the chosen computer, even when it connects last", async
     let connecting = true;
     page.open = runInNewContext(code + "\nopen", {
       generation: 0, choosingHost: false, opening: {}, view: null, drafts: new Map(), slot: "tab",
-      localStorage: { getItem: () => null, setItem() {} },
+      choices: { getItem: () => null, setItem() {} },
       draftKey: String, chatModesKey: String, autoTiersKey: String, leave() {}, t: text => text,
       button: (label, action) => ({ label, action }),
       gate(title, _, ...buttons) { Object.assign(page, { title, buttons }); },

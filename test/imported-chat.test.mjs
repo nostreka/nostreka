@@ -133,7 +133,7 @@ async function openPortal(t, { tet, work }) {
     { ...exchanges, reconcileHandoffs, binaryExchange: channel => channel.invoke, connectRoute, attachControl: async () => ({ close() {}, subscribe() {} }),
       document: Object.assign(new EventTarget(), { hidden: false }), window, crypto, AbortController, AbortSignal, Blob,
       BroadcastChannel: class { close() {} }, isSecureContext: true, location: {}, setTimeout, clearTimeout, setInterval, clearInterval,
-      localStorage: { getItem() {} }, defaultHost: () => null, forgetDevice() {}, t: en => en, button() {},
+      localStorage: { getItem() {} }, choices: { getItem() {} }, defaultHost: () => null, forgetDevice() {}, t: en => en, button() {},
       device: async () => ({ client: { id: "browser", unlocked: true, attach() {}, status: async () => ({}),
         routes: async () => routes.map(r => ({ ...r })) }, names: new Map([["host", "Laptop"]]) }) });
   const portal = connectPortal({ gate() {}, resetView() {}, guidanceChanged() {}, forget() {}, pause() {}, active: () => state.view,
@@ -198,7 +198,7 @@ function tab({ portal, sealed, state }) {
     view: null, current: null, lastThread: null, generation: 0, opened: true, choosingHost: false, drafts: new Map(), slot: "slot", login: "browser",
     opening: state.opening ??= { hidden: true }, noConfirmation: () => "No confirmation received.", notSent: "The message wasn’t sent.", report() {}, publish() {}, browse() {}, observe() {}, observeArchive() {}, get: () => element,
     pause: ms => new Promise(resolve => setTimeout(resolve, ms)), location: { hash: "", pathname: "", search: "" }, history: { replaceState() {} },
-    sessionStorage: storage, localStorage: storage, nav: { spaces: [] }, starting: new Set(), spaceThreads: () => ({}), t: en => en, AbortSignal, setTimeout,
+    sessionStorage: storage, localStorage: storage, choices: storage, nav: { spaces: [] }, starting: new Set(), spaceThreads: () => ({}), t: en => en, AbortSignal, setTimeout,
     async replyDraft(scope, value) {
       if (value === undefined) return sealed.has(scope) ? JSON.parse(sealed.get(scope)) : null;
       if (value) sealed.set(scope, JSON.stringify(value)); else sealed.delete(scope);

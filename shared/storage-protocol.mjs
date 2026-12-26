@@ -715,14 +715,9 @@ export function storageClient(channel, {
   channel.onclose = code => {
     closeCode = code;
     const err = disconnectedError();
-    for (const [id, entry] of waiting) {
-      waiting.delete(id);
-      entry.fail(err);
-    }
-    for (const [id, entry] of streams) {
-      streams.delete(id);
-      entry.fail(err);
-    }
+    // Each request removes its own entries. `call` ignores a failure once its entry is gone.
+    for (const entry of waiting.values()) entry.fail(err);
+    for (const entry of streams.values()) entry.fail(err);
     prevClose?.(code);
   };
 

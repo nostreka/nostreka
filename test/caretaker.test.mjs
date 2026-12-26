@@ -397,6 +397,9 @@ test("a lot of finished work is checked side by side", { timeout: 30000 }, async
   await mode("care");
   const seen = i => refs.filter(ref => sent[i].text.includes("#" + ref + ":"));
   assert.deepEqual(sent.map((_, i) => seen(i).length), [5, 5]);
+  // Finished tasks must not look like work that starts over.
+  assert.match(sent[0].title, /^Check: Task \d+ \+4$/);
+  assert.match(sent[0].text, /^You check 5 tasks [^]*These look finished[^]*#/);
   await say(refs[12], { state: "check" });
   await pass(30 * minute);
   assert.equal(sent.length, 2);

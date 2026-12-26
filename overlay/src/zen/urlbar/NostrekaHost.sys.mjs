@@ -1077,7 +1077,7 @@ async function takenPort() {
 }
 
 // The helper explains only some failures, so look for the usual reasons on this computer first.
-async function findProblem(reason, startedAt) {
+async function findProblem(reason) {
   if (!(await refreshLocalHost())) return { kind: "missing" };
   const port = await takenPort();
   if (port) return { kind: "port", detail: String(port) };
@@ -1087,7 +1087,7 @@ async function findProblem(reason, startedAt) {
   if (folder && folder.diskSpaceAvailable < 100 * 1024 * 1024) return { kind: "disk" };
   if (reason.includes("No running local service")) return { kind: "service" };
   if (reason.includes("Local service failed to start")) return { kind: "stopped" };
-  if (Date.now() - startedAt > 44_000) return { kind: "slow" };
+  if (reason.includes("Local service startup stalled")) return { kind: "slow" };
   return { kind: "unknown", detail: reason.includes("Nostreka local service unavailable") ? "" : reason.trim() };
 }
 
@@ -1114,7 +1114,6 @@ export async function connect(owner) {
       url: owner.origin, auth: { type: "bearer", token }, person: owner.person, personal: !owner.person } });
   }
   if (startingLocal || retryLocal || installingLocal || !host.enabled) return;
-  const startedAt = Date.now();
   let connectedAt, reason = "";
   startingLocal = true;
   const process = processHandle;
@@ -1154,7 +1153,7 @@ export async function connect(owner) {
   } catch {
     if (!stopped && host.enabled) {
       console.warn("Nostreka: local service unavailable", reason.trim());
-      host.problem = await findProblem(reason, startedAt).catch(() => ({ kind: "unknown" }));
+      host.problem = await findProblem(reason).catch(() => ({ kind: "unknown" }));
     }
   } finally {
     monitor?.stdin.close().catch(() => {});

@@ -2444,8 +2444,8 @@ export function start(mark) {
         "Usługa Nostreka AI na tym komputerze nie działa. Uruchom ją albo uruchom komputer ponownie."),
       stopped: t("Local AI stopped right after it started. If trying again doesn’t help, install it again. Your threads stay.",
         "Lokalne AI zatrzymało się zaraz po uruchomieniu. Jeśli ponowna próba nie pomoże, zainstaluj je ponownie. Wątki zostaną."),
-      slow: t("Local AI didn’t start within 45 seconds. This computer may be busy.",
-        "Lokalne AI nie uruchomiło się w ciągu 45 sekund. Komputer może być mocno obciążony."),
+      slow: t("Local AI stopped making progress during startup. This computer may be busy.",
+        "Uruchamianie lokalnego AI utknęło. Komputer może być mocno obciążony."),
       client: t("The part of the browser that connects to local AI didn’t start. Restart the browser.",
         "Nie uruchomiła się część przeglądarki, która łączy się z lokalnym AI. Uruchom przeglądarkę ponownie."),
     }[kind] ?? t("Local AI didn’t start.", "Lokalne AI się nie uruchomiło.") + (detail ? " " + detail : "");

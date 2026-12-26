@@ -126,12 +126,23 @@ export function threadNavigation(hosts, primary, catalog, hasHome) {
     if (hasHome && !home) continue;
     const linked = new Set(history.filter(row => row.live?.environmentId === environmentId).map(row => row.live.threadId));
     if (catalog?.contact?.environmentId === environmentId) linked.add(catalog.contact.threadId);
+    const omittedByParent = new Map();
+    for (const child of host.omittedThreads?.values() ?? []) {
+      if (!child.parentId) continue;
+      if (!omittedByParent.has(child.parentId)) omittedByParent.set(child.parentId, []);
+      omittedByParent.get(child.parentId).push({ threadId: child.id, title: child.title || "Subagent" });
+    }
     for (const row of host.threads.values()) {
       if (row.nested || linked.has(row.id)) continue;
       const key = JSON.stringify([environmentId, row.id]);
       const spaceId = catalog?.threadSpaces[key];
+      const liveAgents = row.tabs?.filter(tab => tab.kind === "agent").map(tab => ({ threadId: tab.childId, title: tab.title })) ?? [];
+      const extraAgents = omittedByParent.get(row.id);
+      const agents = extraAgents?.length
+        ? [...liveAgents, ...extraAgents.filter(extra => !liveAgents.some(live => live.threadId === extra.threadId))]
+        : liveAgents.length ? liveAgents : undefined;
       add({ environmentId, threadId: row.id, spaceId, hiddenHelper: catalog?.hiddenHelpers?.[key], title: row.title, date: row.lastMessageAt,
-        agents: row.tabs?.filter(tab => tab.kind === "agent").map(tab => ({ threadId: tab.childId, title: tab.title })),
+        agents,
         ...activity(row, byId.get(spaceId)),
         ...(row.handoff && { handoff: { ...row.handoff, lastError: undefined } }), ...(row.arrived && { arrived: true }),
         unread: row.unread, notices: row.notices, archived: !!row.archivedAt,
@@ -206,18 +217,37 @@ export function connect({ hosts, tet, storageHosts, standaloneLibrary, remote = 
       case "disconnected":
         if (disconnected) return disconnected();
         break;
-      case "snapshot": firstShell.resolve(true); break;
+      case "snapshot": firstShell.resolve(true); void resolveTaskSubagents(); break;
       case "delta": break;
-      case "catalog": catalog = data.catalog; break;
+      case "catalog": catalog = data.catalog; void resolveTaskSubagents(); break;
       case "homeOffline": catalog = null; break;
       default: return;
     }
+    publishNavigation();
+  }
+  function publishNavigation() {
     if (!cachedNavigation) return;
     const next = buildNavigation();
     if (isDeepStrictEqual(cachedNavigation, next)) return;
     cachedNavigation = next;
     revision = randomUUID();
     for (const v of views.values()) v.wake?.();
+  }
+  async function resolveTaskSubagents() {
+    const ids = [...new Set((catalog?.taskLinks ?? []).flatMap(task => task.threadIds ?? []))];
+    if (!ids.length) return;
+    const missing = ids.filter(id => ![...pool.hosts.values()].some(h => h.readThread?.(id) ?? h.threads.has(id)));
+    if (!missing.length) return;
+    const trimmed = [...pool.hosts.values()].filter(h => h.ready && !h.denied && h.omitIdleSubagents && typeof h.loadThread === "function");
+    if (!trimmed.length) return;
+    let found = false;
+    await Promise.all(trimmed.map(async host => {
+      for (const id of missing) {
+        if (host.readThread?.(id) || host.missingThreads?.has(id)) continue;
+        if (await host.loadThread(id).catch(() => null)) found = true;
+      }
+    }));
+    if (found) publishNavigation();
   }
   function navigation() {
     return cachedNavigation ??= buildNavigation();
@@ -279,8 +309,11 @@ export function connect({ hosts, tet, storageHosts, standaloneLibrary, remote = 
     const host = pool.hosts.get(environmentId);
     if (!homeOnly && (!host || host.denied)) fail(403, "Access to this computer ended.");
     if (!host?.ready && (threadId || projectId)) fail(503, "This computer is offline.");
+    if (mode === "thread" && threadId && host?.ready && !(host.readThread?.(threadId) ?? host.threads.has(threadId))) {
+      await host.loadThread?.(threadId).catch(() => {});
+    }
     if (!["thread", "tet", "spaces", "space"].includes(mode) ||
-        (threadId && !host.threads.has(threadId)) ||
+        (threadId && !(host.readThread?.(threadId) ?? host.threads.has(threadId))) ||
         (projectId && !host.projects.some(p => p.id === projectId && !p.archivedAt)) ||
         (originRef && !["tet", "chatgpt", "backup"].includes(originRef.source))) fail(404, "Thread unavailable.");
     if (mode === "thread" && threadId) {

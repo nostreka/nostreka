@@ -174,11 +174,17 @@ async function context(host, ref, canRead, around, posts) {
   // System wake prompts have no message item to open from a citation.
   const nearby = rows => rows.filter(row => !row.streaming && (row.role !== 'user' || row.turnItemId != null) &&
     !row.messageId.startsWith(eventPrefix) && canRead({ ...ref, messageId: row.messageId })).map(message);
-  return passage(thread.title, host.name, message(target), nearby(before), nearby(after));
+  const parentThreadId = thread.lineage?.relationshipToParent === 'subagent' &&
+    !thread.lineage.sideChat && !thread.lineage.workflowStep ? thread.lineage.parentThreadId : undefined;
+  return { ...passage(thread.title, host.name, message(target), nearby(before), nearby(after)),
+    ...(parentThreadId && { parentThreadId }) };
 }
 
 function titleHit(host, shell) {
+  const parentThreadId = shell.lineage?.relationshipToParent === 'subagent' &&
+    !shell.lineage.sideChat && !shell.lineage.workflowStep ? shell.lineage.parentThreadId : undefined;
   return { ref: liveRef(host.environmentId, shell.id), title: shell.title, sourceLabel: host.name,
+    ...(parentThreadId && { parentThreadId }),
     text: '', author: '', createdAt: iso(shell.updatedAt), files: [], before: [], after: [] };
 }
 
@@ -317,8 +323,11 @@ export function createMemory({ db, contact, lib, hosts, home, embeddings }) {
         // A delegated thread whose parent host is unreachable stays unreadable. The rest of this host is searched.
         await loadThreads(hosts, shells.flatMap(row => row.delegatedFrom ?? [])).catch(() => {});
         signal?.throwIfAborted();
+        const isPermitted = row => !permitted || permitted.has(row.id) ||
+          (row.lineage?.relationshipToParent === 'subagent' && !row.lineage.sideChat && !row.lineage.workflowStep &&
+            permitted.has(row.lineage.parentThreadId));
         const visible = shells.filter(row => !row.deletedAt && (!thread || row.id === thread.threadId) &&
-          (!permitted || permitted.has(row.id)) &&
+          isPermitted(row) &&
           canRead(liveRef(environmentId, row.id)));
         if (!visible.length) {
           if (thread) {

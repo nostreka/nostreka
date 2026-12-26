@@ -97,7 +97,7 @@ export function follow(host, threadId, focusId, update, resume, parentThreadId) 
 
   function promptSuggestion() {
     if (!suggestion || !current || !host.config?.settings.promptSuggestionsEnabled) return;
-    const shell = host.threads.get(threadId);
+    const shell = host.readThread?.(threadId) ?? host.threads.get(threadId);
     if (!shell || shell.activeRunId || shell.pendingRuntimeRequest) return;
     const runs = current.projection.runs;
     const last = runs.find(run => run.id === shell.latestRunId);
@@ -112,7 +112,7 @@ export function follow(host, threadId, focusId, update, resume, parentThreadId) 
     // case a rewind, disconnect or access change removed the step in flight.
     function visible() {
       if (signal.aborted || !host.ready || !granted(host) || host.generation !== generation ||
-          !host.threads.has(threadId)) return;
+          !(host.readThread?.(threadId) ?? host.threads.get(threadId))) return;
       return current?.projection.visibleTurnItems.find(row =>
         stepId(row) === id && expandable(row, threadId))?.item;
     }

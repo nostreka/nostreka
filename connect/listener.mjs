@@ -148,7 +148,7 @@ export async function observe(home, saved, existing, service, signal, hint) {
     await client.connect();
     if (host.person) await requirePerson({ client, ...host }, fetch, signal);
     else await requirePersonal(client);
-    for await (const _ of client.shell.subscribe({ signal })) hint();
+    for await (const _ of client.shell.subscribe({ signal, omitIdleSubagents: true, omitOlderSettled: true })) hint();
   } finally {
     contact?.close();
     await client?.close();

@@ -65,7 +65,7 @@ export function bindThreadReads(host, read, allowed = () => true) {
       const request = signal ? AbortSignal.any([signal, scope]) : scope;
       const check = () => {
         request.throwIfAborted();
-        if (!allowed() || !host.ready || !granted(host) || !host.threads.has(input.threadId)) {
+        if (!allowed() || !host.ready || !granted(host) || !(host.readThread?.(input.threadId) ?? host.threads.get(input.threadId))) {
           fail(403, "Thread file access ended.");
         }
       };

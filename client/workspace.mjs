@@ -233,10 +233,12 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
   function ensure(v) {
     if (!active(v)) fail(409, "This view changed.");
   }
-  function readable(ref) {
+  const threadOf = (host, id) => host?.readThread ? host.readThread(id) : host?.threads.get(id);
+  function readable(ref, parentThreadId) {
     if (ref?.source !== "seszat") return true;
     const host = hosts.get(ref.environmentId);
-    return granted(host) && host.threads.has(ref.threadId);
+    return granted(host) && (Boolean(threadOf(host, ref.threadId)) ||
+      Boolean(host.omitIdleSubagents && parentThreadId && host.threads.has(parentThreadId)));
   }
   function contactRef(ref) {
     return ref?.source === "seszat" && same(catalog?.contact, ref);
@@ -252,20 +254,26 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     if (!guidanceHome(v)) return;
     return catalog?.memoryRevisions?.[guidanceSpace(v)];
   }
-  const visible = row => readable(row.ref);
+  const visible = row => readable(row.ref, row.parentThreadId);
   function agentParent(host, threadId) {
-    const parentId = host?.threads.get(threadId)?.parentId;
+    const parentId = threadOf(host, threadId)?.parentId;
     const parent = parentId && host.threads.get(parentId);
     if (parent && !parent.nested) return parentId;
   }
   async function resolve(ref, spaceId = "personal") {
+    if (ref?.source === "seszat" && ref.fileId === undefined && !readable(ref)) {
+      const targetHost = hosts.get(ref.environmentId);
+      if (targetHost?.ready && granted(targetHost) && targetHost.omitIdleSubagents) {
+        await targetHost.loadThread?.(ref.threadId).catch(() => {});
+      }
+    }
     if (ref?.source !== "seszat" || ref.fileId !== undefined || !readable(ref)) fail(403, "Access to this computer is unavailable.");
     const { environmentId, threadId, messageId } = ref;
     const host = online(hosts, environmentId);
     const generation = host.generation;
     if (messageId !== undefined && (typeof messageId !== "string" || !messageId)) fail(400, "Invalid message.");
     const result = { ref: { source: "seszat", environmentId, threadId, messageId }, spaceId: "personal" };
-    if (host.threads.get(threadId).nested) {
+    if (threadOf(host, threadId)?.nested) {
       const parentThreadId = agentParent(host, threadId);
       if (!parentThreadId) fail(404, "Thread unavailable.");
       result.parentThreadId = parentThreadId;
@@ -419,7 +427,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
         miss(host.name);
         return [];
       }
-      return hits.map(hit => ({ ...hit, title: host.threads.get(hit.ref.threadId)?.title }));
+      return hits.map(hit => ({ ...hit, title: threadOf(host, hit.ref.threadId)?.title }));
     });
     return { partial: partial || groups.partial, ...(truncated && { truncated: true }), ...(missed.size && { missed: [...missed] }),
       hits: threadsFirst(hits.filter(hit => hit.contact ? hit.ref.source === "tet" || contactRef(hit.ref) : visible(hit))) };
@@ -859,7 +867,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     const inspectable = hasThread(v) && !!v.stream;
     if (live.modelLocked && host?.config) live.model = modelLabel(host.config, modelSelection);
     const owner = ownsConversation(v, host);
-    const current = owner && host.threads.get(v.ref.threadId);
+    const current = owner && threadOf(host, v.ref.threadId);
     v.lastPullRequests = current?.pullRequests;
     const move = moveAction(v, host);
     v.lastMoveBlock = move?.blocked;
@@ -893,7 +901,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     const projectId = v.ref && live.projectId !== undefined ? live.projectId : v.projectId;
     const chosen = choiceFor(v, host);
     const commandRow = v.mode === "thread" && !v.threadTab && v.ref && granted(host) &&
-      host.threads.get(v.ref.threadId);
+      threadOf(host, v.ref.threadId);
     v.lastCommands = commandRow?.backgroundCommands;
     v.lastDictation = canDictate(v);
     const handoff = hasThread(v) ? handoffStatus(v.stream?.projection()?.thread.handoff) : undefined;
@@ -1747,10 +1755,14 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       cancel: new AbortController(), live: empty(),
       panel: { watches: [], notifications: [], jobs: [], helpers: [] } };
     if (parentThreadId) {
-      if (!direct(v) || v.threadTab || agentParent(host, threadId) !== parentThreadId) fail(404, "Subagent unavailable.");
+      if (!direct(v) || v.threadTab) fail(404, "Subagent unavailable.");
+      if (agentParent(host, threadId) !== parentThreadId) {
+        await host?.loadThread?.(threadId).catch(() => {});
+        if (agentParent(host, threadId) !== parentThreadId) fail(404, "Subagent unavailable.");
+      }
       // Mount the right composer with its saved draft while the first projection loads.
-      v.live.readOnly = host.threads.get(threadId).providerNative;
-    } else if (host?.threads.get(threadId)?.nested) fail(404, "Thread unavailable.");
+      v.live.readOnly = threadOf(host, threadId).providerNative;
+    } else if (threadOf(host, threadId)?.nested) fail(404, "Thread unavailable.");
     const sameView = previous?.mode === v.mode && previous.environmentId === environmentId &&
       previous.ref?.threadId === v.ref?.threadId && previous.spaceId === v.spaceId;
     const choice = spec.choice !== undefined ? spec.choice : sameView ? previous.choice : pending?.choice;
@@ -1821,7 +1833,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     }
     const host = online(hosts, ref.environmentId);
     if (catalog && !homeConfig.remote) await library("reference", spaceId, { ref });
-    if (!host.threads.has(ref.threadId)) fail(404, "Thread unavailable.");
+    if (!threadOf(host, ref.threadId)) fail(404, "Thread unavailable.");
     const result = await readAttachment(host, ref, { ...transfer, signal });
     online(hosts, ref.environmentId);
     if (catalog && !homeConfig.remote) await library("reference", spaceId, { ref });
@@ -2397,7 +2409,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       ensure(v);
       if (!threadId || v.ref?.threadId !== threadId || currentSpace(v) !== space || readOnly(v) ||
           (v.contactOnly ? !catalog?.tetQuestions || v.contactOffline || homeOffline :
-            host !== online(hosts, v.environmentId) || host.generation !== generation || !host.threads.has(threadId)))
+            host !== online(hosts, v.environmentId) || host.generation !== generation || !threadOf(host, threadId)))
         fail(409, "This conversation changed.");
     }
     function pending() {

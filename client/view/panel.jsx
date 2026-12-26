@@ -505,9 +505,9 @@ function roster(state, data, files) {
     return request ? { ...tab, request, live: true } : tab;
   });
   tabs.push(...files);
-  // Provider tasks without a separate thread still have an inspectable result.
+  // Idle subagents omitted from the shell snapshot and provider tasks without a separate thread still appear here.
   for (const agent of agents.values()) {
-    if (!state.threadTabs || !agent.childId) tabs.push({ kind: "agent", id: agent.id, childId: agent.childId,
+    tabs.push({ kind: "agent", id: agent.id, childId: agent.childId,
       title: name(agent), status: agent.status, request: agent.request, live: !finished(agent) });
   }
   const changesIndex = tabs.findIndex(tab => tab.kind === "changes");

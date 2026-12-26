@@ -580,7 +580,7 @@ impl Observer for ListenerObserver {
                     _ => require_personal(&client).await,
                 };
                 if checked.is_ok()
-                    && let Ok(mut changes) = client.stream(SHELL, json!({})).await
+                    && let Ok(mut changes) = client.stream(SHELL, client.shell_trim_options()).await
                 {
                     while let Some(Ok(_)) = changes.next().await {
                         hint();

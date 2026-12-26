@@ -36,6 +36,7 @@ function shellCacheKey(host) {
     host.person?.subject ?? null,
     host.environmentOwnerSubject ?? null,
     Boolean(host.personal),
+    Boolean(host.omitIdleSubagents),
   ]);
 }
 
@@ -337,15 +338,20 @@ export function connections({ emit, native, changed, saved, openHost = connectHo
       const resuming = !!state.snapshot;
       let confirmed = false;
       let archiveNeeded = archived === null;
-      // The unfiltered socket includes settled threads and idle children. Only
-      // the archive needs a separate request. Start both reads in parallel on a cold load.
+      // The active shell omits idle subagent children when the server supports
+      // thread families. Only the archive needs a separate request. Start both reads in parallel on a cold load.
       let archive = !resuming || archiveNeeded ? client.threads.listArchived() : null;
       archive?.catch(() => {});
+      const trim = host.omitIdleSubagents ? { omitIdleSubagents: true } : {};
       const input = resuming
-        ? { afterSequence: state.sequence, requestCompletionMarker: true }
-        : { requestCompletionMarker: true };
+        ? { afterSequence: state.sequence, requestCompletionMarker: true, ...trim }
+        : { requestCompletionMarker: true, ...trim };
       for await (const item of client.subscribe(ORCHESTRATION_V2_WS_METHODS.subscribeShell, input, { signal })) {
         if (signal.aborted) return;
+        if (item.kind === "thread.removed") {
+          host.omittedThreads?.delete(item.threadId);
+          host.missingThreads?.delete(item.threadId);
+        }
         // These only change repositoryIdentity, which the catalog doesn't use.
         // Their sequence can be ahead of pending thread edits.
         if (item.kind === "snapshot" && item.resolvedRepositoryIdentityRoots !== undefined) continue;
@@ -421,6 +427,12 @@ export function connections({ emit, native, changed, saved, openHost = connectHo
           restored.delete(environmentId);
           keep(host, state, archived);
           host.threads = merged;
+          if (host.omittedThreads) {
+            for (const id of merged.keys()) host.omittedThreads.delete(id);
+            for (const [id, row] of host.omittedThreads) {
+              if (!merged.has(row.parentId)) host.omittedThreads.delete(id);
+            }
+          }
           host.threadTabs.refresh(added);
           host.notices.refresh(current.threads, added);
           host.tabs?.refresh();
@@ -430,13 +442,24 @@ export function connections({ emit, native, changed, saved, openHost = connectHo
           synced.resolve(true);
           host.onSnapshot?.();
           host.onSnapshot = null;
-          changed(host, undefined, [...prior.keys()].filter(id => !host.threads.has(id)));
+          const gone = [];
+          for (const [id, row] of prior) {
+            if (host.threads.has(id)) continue;
+            if (host.omitIdleSubagents && row.parentId && host.threads.has(row.parentId)) {
+              host.omittedThreads?.set(id, row);
+            } else {
+              gone.push(id);
+            }
+          }
+          changed(host, undefined, gone);
         } else {
           const rows = new Map(previous.threads.map(row => [row.id, row]));
           const activeIds = new Set();
           const updates = [];
           for (const row of current.threads) {
             activeIds.add(row.id);
+            host.omittedThreads?.delete(row.id);
+            host.missingThreads?.delete(row.id);
             const old = rows.get(row.id);
             rows.delete(row.id);
             if (row === old && host.threads.get(row.id)?.workState === states.get(row.id)) continue;
@@ -469,6 +492,12 @@ export function connections({ emit, native, changed, saved, openHost = connectHo
             for (const id of previousArchived.keys()) {
               if (!activeIds.has(id) && !nextArchived.has(id) && host.threads.delete(id)) {
                 removed.push(id);
+              }
+            }
+            if (host.omittedThreads && removed.length) {
+              const removedSet = new Set(removed);
+              for (const [id, row] of host.omittedThreads) {
+                if (removedSet.has(id) || removedSet.has(row.parentId)) host.omittedThreads.delete(id);
               }
             }
           } else if (archived?.length && updates.length) {
@@ -512,9 +541,12 @@ export function connections({ emit, native, changed, saved, openHost = connectHo
       if (!current.ready) {
         host.projectModels = null;
         host.dictates = false;
+        host.missingThreads?.clear();
+        host.loadingThreads?.clear();
         if (current.denied) {
           forget(environmentId);
           current.threads.clear();
+          host.omittedThreads?.clear();
           current.projects = [];
           host.onReady?.(false);
           host.onReady = null;
@@ -529,6 +561,46 @@ export function connections({ emit, native, changed, saved, openHost = connectHo
       if (spec.threadReadSocket) bindThreadReads(host, (input, signal) => readResource(host.client, input, signal));
       else if (spec.readThreadResource) bindThreadReads(host, spec.readThreadResource, spec.readAllowed);
       const { capabilities } = host.config.environment;
+      host.omitIdleSubagents = capabilities.shellThreadFamilies === true;
+      host.omittedThreads ??= new Map();
+      host.missingThreads = new Set();
+      host.loadingThreads = new Map();
+      host.readThread = id => host.threads.get(id) ?? host.omittedThreads.get(id);
+      host.loadThread = async id => {
+        if (!id) return;
+        const existing = host.readThread(id);
+        if (existing) return existing;
+        if (!host.omitIdleSubagents || !host.ready || !granted(host) || host.missingThreads.has(id)) return;
+        const pending = host.loadingThreads.get(id);
+        if (pending) return pending;
+        const generation = host.generation;
+        const task = (async () => {
+          try {
+            const family = await host.client.threads.getFamily(id);
+            if (!host.ready || !granted(host) || host.generation !== generation) return;
+            for (const row of family?.threads ?? []) {
+              if (row.deletedAt) {
+                host.omittedThreads.delete(row.id);
+                continue;
+              }
+              if (!host.threads.has(row.id) && !row.lineage?.sideChat && !row.lineage?.workflowStep &&
+                  row.lineage?.relationshipToParent === "subagent" && row.lineage.parentThreadId) {
+                host.omittedThreads.set(row.id, summary(row, host));
+                host.missingThreads.delete(row.id);
+              }
+            }
+            const found = host.readThread(id);
+            if (!found) host.missingThreads.add(id);
+            return found;
+          } catch {
+            return undefined;
+          } finally {
+            if (host.loadingThreads.get(id) === task) host.loadingThreads.delete(id);
+          }
+        })();
+        host.loadingThreads.set(id, task);
+        return task;
+      };
       host.openMedia = spec.openMedia ?? ((input, signal) => openMedia(spec, input, signal));
       host.deviceScreenshot = spec.deviceScreenshot ?? ((input, signal) => deviceScreenshot(spec, input, signal));
       // A remote host says itself whether it takes dictation from this person.

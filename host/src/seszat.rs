@@ -153,6 +153,8 @@ pub struct SeszatClient {
     token: String,
     wire: Arc<Mutex<Wire>>,
     closed: Arc<Stop>,
+    shell_thread_families: bool,
+    shell_older_settled: bool,
 }
 
 impl SeszatClient {
@@ -194,7 +196,7 @@ impl SeszatClient {
             .await
             .map_err(|_| disconnected())?
             .map_err(|_| disconnected())?;
-        let client = Self {
+        let mut client = Self {
             http,
             origin,
             token: token.into(),
@@ -204,6 +206,8 @@ impl SeszatClient {
                 streaming: false,
             })),
             closed: Stop::new(),
+            shell_thread_families: false,
+            shell_older_settled: false,
         };
         // Verify this socket too. Only the initial config matters to the listener.
         let config = client.rpc("server.getConfig", json!({})).await?;
@@ -211,7 +215,21 @@ impl SeszatClient {
             client.close().await;
             return Err(error("Unexpected Seszat environment."));
         }
+        let capabilities = &config["environment"]["capabilities"];
+        client.shell_thread_families = capabilities["shellThreadFamilies"].as_bool() == Some(true);
+        client.shell_older_settled = capabilities["shellOlderSettled"].as_bool() == Some(true);
         Ok(client)
+    }
+
+    pub fn shell_trim_options(&self) -> Value {
+        let mut options = serde_json::Map::new();
+        if self.shell_thread_families {
+            options.insert("omitIdleSubagents".into(), Value::Bool(true));
+        }
+        if self.shell_older_settled {
+            options.insert("omitOlderSettled".into(), Value::Bool(true));
+        }
+        Value::Object(options)
     }
 
     pub async fn rpc(&self, method: &str, payload: Value) -> Result<Value, SeszatError> {

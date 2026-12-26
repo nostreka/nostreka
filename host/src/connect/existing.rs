@@ -282,6 +282,8 @@ pub struct Existing {
     retiring: Mutex<HashMap<String, Arc<AsyncMutex<()>>>>,
     active: Mutex<HashMap<String, Route>>,
     server: Mutex<Option<Value>>,
+    /// Cached `(owner_id, environmentOwnerSubject)` for the running Seszat process.
+    owner_subject: Mutex<Option<(Value, String)>>,
 }
 
 impl Existing {
@@ -301,7 +303,19 @@ impl Existing {
             retiring: Mutex::new(HashMap::new()),
             active: Mutex::new(HashMap::new()),
             server: Mutex::new(None),
+            owner_subject: Mutex::new(None),
         }))
+    }
+
+    fn cached_owner_subject(&self, owner_id: &Value) -> Option<String> {
+        let slot = self.owner_subject.lock().unwrap();
+        slot.as_ref().filter(|(id, _)| id == owner_id).map(|(_, s)| s.clone())
+    }
+
+    fn cache_owner_subject(&self, owner_id: &Value, subject: &str) {
+        if !subject.is_empty() {
+            *self.owner_subject.lock().unwrap() = Some((owner_id.clone(), subject.to_owned()));
+        }
     }
 
     fn runtime(&self) -> Option<Value> {
@@ -659,13 +673,54 @@ impl Existing {
         if self.saved.pointer("/credentials/name").and_then(Value::as_str).is_none_or(|n| n.trim().is_empty()) {
             return fail("Missing host name.");
         }
-        let is_env_owner = matches!(mode, AttachMode::Host | AttachMode::OwnerLibrary | AttachMode::Manage)
-            && self.probe_owner(installation, async |client| {
-                let people = client.rpc("people.get", json!({})).await?;
-                Ok(str_of(&people, "environmentOwnerSubject") == subject)
-            }).await?;
+        let mut probe_session_id: Option<String> = None;
+        let is_env_owner = if matches!(mode, AttachMode::Host | AttachMode::OwnerLibrary | AttachMode::Manage) {
+            if let Some(env_owner) = self.cached_owner_subject(&installation.owner_id) {
+                env_owner == subject
+            } else {
+                let probe = self
+                    .cli
+                    .auth(
+                        &self.home,
+                        "session",
+                        "issue",
+                        &["--scope", SCOPES[0], "--ttl", "30s"],
+                    )
+                    .await?;
+                let probe_id = str_of(&probe, "sessionId").to_owned();
+                let probed = async {
+                    let client = SeszatClient::connect(
+                        &installation.local,
+                        str_of(&probe, "token"),
+                        &installation.environment_id,
+                    )
+                    .await?;
+                    let people = client.rpc("people.get", json!({})).await;
+                    client.close().await;
+                    people
+                }
+                .await;
+                match probed {
+                    Ok(people) => {
+                        let env_owner = str_of(&people, "environmentOwnerSubject");
+                        self.cache_owner_subject(&installation.owner_id, env_owner);
+                        probe_session_id = Some(probe_id);
+                        env_owner == subject
+                    }
+                    Err(_) => {
+                        let _ = self.revoke_session(&probe_id).await;
+                        return fail("Could not verify the Seszat owner.");
+                    }
+                }
+            }
+        } else {
+            false
+        };
         let scopes: &[&str] = if mode == AttachMode::Manage {
             if !is_env_owner {
+                if let Some(probe_id) = probe_session_id {
+                    let _ = self.revoke_session(&probe_id).await;
+                }
                 return fail("Only the environment owner can manage providers.");
             }
             &MANAGE_SCOPES
@@ -684,7 +739,20 @@ impl Existing {
         } else {
             format!("{prefix}{subject}")
         };
-        let grant = self.issue(tag, Some(&full), scopes).await?;
+        let grant = if let Some(probe_id) = probe_session_id {
+            // Revoke the short-lived probe while issuing the session instead of running 3 CLI starts in series.
+            let (revoked, issued) = tokio::join!(self.revoke_session(&probe_id), self.issue(tag, Some(&full), scopes));
+            match (revoked, issued) {
+                (Ok(()), Ok(grant)) => grant,
+                (Err(err), Ok(grant)) => {
+                    let _ = self.cli.auth(&self.home, "session", "revoke", &[str_of(&grant, "sessionId")]).await;
+                    return Err(err);
+                }
+                (_, Err(err)) => return Err(err),
+            }
+        } else {
+            self.issue(tag, Some(&full), scopes).await?
+        };
         let checked = self
             .check_person(installation, tag, &grant, &full, subject, start, scopes)
             .await;
@@ -754,6 +822,7 @@ impl Existing {
         if !admitted || owner.as_ref() != Some(&installation.owner_id) {
             return Err(());
         }
+        self.cache_owner_subject(&installation.owner_id, str_of(&people, "environmentOwnerSubject"));
         Ok(())
     }
 

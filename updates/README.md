@@ -47,7 +47,7 @@ export NOSTREKA_UPDATE_CERT=/path/to/dev-update.der
 export NOSTREKA_DISABLE_LTO=1
 ```
 
-A custom channel uses its own `MOZ_UPDATE_CHANNEL` and `ACCEPTED_MAR_CHANNEL_IDS` while keeping `MOZ_APP_REMOTINGNAME` (`nostreka-nostreka`) and the macOS bundle identifier unchanged, so replacing an existing installation at the same path reuses the browser profile. Gecko updates purely on a newer `MOZ_BUILD_DATE` (`YYYYMMDDhhmmss`) without bumping `displayVersion`.
+A custom channel uses its own `MOZ_UPDATE_CHANNEL` and `ACCEPTED_MAR_CHANNEL_IDS` while keeping `MOZ_APP_REMOTINGNAME` (`nostreka-nostreka`) and the macOS bundle identifier unchanged, so replacing an existing installation at the same path reuses the browser profile. Gecko updates purely on a newer `MOZ_BUILD_DATE` (`YYYYMMDDhhmmss`) without bumping `displayVersion`. Custom channels also poll for updates every 5 minutes (`app.update.interval = 300`), show the restart badge immediately once an update is staged (`app.update.badgeWaitTime = 0`), and raise `app.update.backgroundMaxErrors` to `20` so brief periods away from a private feed do not immediately trigger a manual-update warning.
 
 On macOS, MAR updates applied in place do not set `com.apple.quarantine`, so Apple notarization is not required for channel updates. Set `NOSTREKA_MAC_IDENTITY` (or `NOSTREKA_MAC_CERTIFICATE` with `python3 updates/sign-release.py --channel`) to sign with either a `Developer ID Application` certificate or a locally trusted Code Signing certificate — this keeps Hardened Runtime, Firefox entitlements, and a stable Designated Requirement (preserving TCC and Keychain permissions across updates) while skipping `notarytool` and `stapler`. Leave `NOSTREKA_MAC_IDENTITY` unset to fall back to ad-hoc signing.
 

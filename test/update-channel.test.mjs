@@ -29,6 +29,17 @@ with zipfile.ZipFile(sys.argv[1], "w") as z:
   ]);
 }
 
+function makeBrowserOmniJa(dest, interval) {
+  execFileSync("python3", [
+    "-c",
+    `import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], "w") as z:
+    z.writestr("defaults/preferences/firefox-branding.js", f'pref("app.update.interval", {sys.argv[2]});\\n')`,
+    dest,
+    String(interval),
+  ]);
+}
+
 function writeAppIni(dir, baseUrl, buildId = "20261225101500") {
   writeFileSync(join(dir, "application.ini"), `[App]
 Version=0.1a45
@@ -43,10 +54,15 @@ URL=${baseUrl}/updates/browser/%BUILD_TARGET%/%CHANNEL%/update.xml
 `);
 }
 
-test("updates.mjs validates custom channels and writes mozconfig overrides", t => {
+test("updates.mjs validates custom channels, writes branding prefs and mozconfig overrides", t => {
   const work = mkdtempSync(join(tmpdir(), "nostreka-updates-mjs-"));
   t.after(() => rmSync(work, { recursive: true, force: true }));
   mkdirSync(join(work, "engine/toolkit/mozapps/update/updater"), { recursive: true });
+  mkdirSync(join(work, "engine/browser/branding/nostreka/pref"), { recursive: true });
+  mkdirSync(join(work, "nostreka"), { recursive: true });
+  const brandingSrc = readFileSync(join(ROOT, "overlay/nostreka/firefox-branding.js"), "utf8");
+  writeFileSync(join(work, "nostreka/firefox-branding.js"), brandingSrc);
+  writeFileSync(join(work, "engine/browser/branding/nostreka/pref/firefox-branding.js"), brandingSrc);
   writeFileSync(join(work, "engine/mozconfig"), "# base\n");
   const der = makeDerCert(work);
 
@@ -68,14 +84,21 @@ test("updates.mjs validates custom channels and writes mozconfig overrides", t =
   });
   assert.notEqual(noUrl.status, 0);
 
-  // Default channel leaves mozconfig untouched.
-  execFileSync(process.execPath, [join(ROOT, "overlay/nostreka/updates.mjs"), "--mozconfig"], {
-    cwd: work,
-    env: { ...process.env, NOSTREKA_UPDATE_BASE_URL: "https://updates.example.com", NOSTREKA_UPDATE_CERT: der, NOSTREKA_UPDATE_CHANNEL: "nostreka" },
-  });
+  // Default channel leaves mozconfig untouched and keeps 1-hour update interval.
+  const defaultEnv = {
+    ...process.env,
+    NOSTREKA_UPDATE_BASE_URL: "https://updates.example.com",
+    NOSTREKA_UPDATE_CERT: der,
+    NOSTREKA_UPDATE_CHANNEL: "nostreka",
+  };
+  execFileSync(process.execPath, [join(ROOT, "overlay/nostreka/updates.mjs")], { cwd: work, env: defaultEnv });
+  const defaultBranding = readFileSync(join(work, "engine/browser/branding/nostreka/pref/firefox-branding.js"), "utf8");
+  assert.match(defaultBranding, /pref\("app\.update\.interval", 3600\);/);
+  assert.doesNotMatch(defaultBranding, /app\.update\.badgeWaitTime/);
+  execFileSync(process.execPath, [join(ROOT, "overlay/nostreka/updates.mjs"), "--mozconfig"], { cwd: work, env: defaultEnv });
   assert.equal(readFileSync(join(work, "engine/mozconfig"), "utf8"), "# base\n");
 
-  // Custom channel installs DER cert and appends mozconfig channel overrides + stable remoting name.
+  // Custom channel installs DER cert, sets fast update prefs, and appends mozconfig channel overrides + stable remoting name.
   const env = {
     ...process.env,
     NOSTREKA_UPDATE_BASE_URL: "https://updates.example.com",
@@ -87,6 +110,17 @@ test("updates.mjs validates custom channels and writes mozconfig overrides", t =
     readFileSync(join(work, "engine/toolkit/mozapps/update/updater/nostreka.der")),
     readFileSync(der),
   );
+  const devBranding = readFileSync(join(work, "engine/browser/branding/nostreka/pref/firefox-branding.js"), "utf8");
+  assert.match(devBranding, /pref\("app\.update\.interval", 300\);/);
+  assert.doesNotMatch(devBranding, /pref\("app\.update\.interval", 3600\);/);
+  assert.match(devBranding, /pref\("app\.update\.badgeWaitTime", 0\);/);
+  assert.match(devBranding, /pref\("app\.update\.backgroundMaxErrors", 20\);/);
+
+  // Re-running for the default channel restores the base branding prefs.
+  execFileSync(process.execPath, [join(ROOT, "overlay/nostreka/updates.mjs")], { cwd: work, env: defaultEnv });
+  const restoredBranding = readFileSync(join(work, "engine/browser/branding/nostreka/pref/firefox-branding.js"), "utf8");
+  assert.equal(restoredBranding, brandingSrc);
+
   execFileSync(process.execPath, [join(ROOT, "overlay/nostreka/updates.mjs"), "--mozconfig"], { cwd: work, env });
   const mozconfig = readFileSync(join(work, "engine/mozconfig"), "utf8");
   assert.match(mozconfig, /--enable-update-channel=dev/);
@@ -105,8 +139,10 @@ test("check-build.py validates custom update channel on Linux and macOS layouts"
   // Linux layout
   const linux = join(work, "linux");
   mkdirSync(join(linux, "defaults/pref"), { recursive: true });
+  mkdirSync(join(linux, "browser"), { recursive: true });
   writeAppIni(linux, baseUrl);
   makeOmniJa(join(linux, "omni.ja"));
+  makeBrowserOmniJa(join(linux, "browser/omni.ja"), 300);
   writeFileSync(join(linux, "updater"), Buffer.concat([Buffer.from("hdr"), derBytes, Buffer.from("trl")]));
   writeFileSync(join(linux, "update-settings.ini"), "[Settings]\nACCEPTED_MAR_CHANNEL_IDS=dev\n");
   writeFileSync(join(linux, "defaults/pref/channel-prefs.js"), 'pref("app.update.channel", "dev");\n');
@@ -120,14 +156,24 @@ test("check-build.py validates custom update channel on Linux and macOS layouts"
   });
   assert.notEqual(wrongChan.status, 0);
 
+  // Reject mismatched update interval for a custom channel.
+  makeBrowserOmniJa(join(linux, "browser/omni.ja"), 3600);
+  const wrongInterval = spawnSync("python3", [join(ROOT, "updates/check-build.py"), linux, der], {
+    env: { ...process.env, NOSTREKA_UPDATE_BASE_URL: baseUrl, NOSTREKA_UPDATE_CERT: der, NOSTREKA_UPDATE_CHANNEL: "dev" },
+    encoding: "utf8",
+  });
+  assert.notEqual(wrongInterval.status, 0);
+  makeBrowserOmniJa(join(linux, "browser/omni.ja"), 300);
+
   // macOS layout
   const mac = join(work, "Nostreka.app");
-  mkdirSync(join(mac, "Contents/Resources"), { recursive: true });
+  mkdirSync(join(mac, "Contents/Resources/browser"), { recursive: true });
   mkdirSync(join(mac, "Contents/MacOS/updater.app/Contents/MacOS"), { recursive: true });
   mkdirSync(join(mac, "Contents/MacOS/updater.app/Contents/Frameworks/UpdateSettings.framework"), { recursive: true });
   mkdirSync(join(mac, "Contents/Frameworks/ChannelPrefs.framework"), { recursive: true });
   writeAppIni(join(mac, "Contents/Resources"), baseUrl);
   makeOmniJa(join(mac, "Contents/Resources/omni.ja"));
+  makeBrowserOmniJa(join(mac, "Contents/Resources/browser/omni.ja"), 300);
   writeFileSync(join(mac, "Contents/MacOS/updater.app/Contents/MacOS/org.mozilla.updater"), derBytes);
   writeFileSync(join(mac, "Contents/MacOS/updater.app/Contents/Frameworks/UpdateSettings.framework/UpdateSettings"), Buffer.from("dev\0"));
   writeFileSync(join(mac, "Contents/Frameworks/ChannelPrefs.framework/ChannelPrefs"), Buffer.from("dev\0"));

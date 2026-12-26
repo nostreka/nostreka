@@ -29,9 +29,17 @@ else:
         and f'pref("app.update.channel", "{channel}");' in prefs.read_text().splitlines()
     )
 
-with ZipFile((image / "Contents/Resources" if (image / "Contents").is_dir() else image) / "omni.ja") as archive:
+resources = image / "Contents/Resources" if (image / "Contents").is_dir() else image
+with ZipFile(resources / "omni.ja") as archive:
     if b"pl" not in archive.read("res/multilocale.txt").strip().split(b","):
         raise SystemExit("The staged application has no Polish texts")
+expected_interval = 3600 if channel == "nostreka" else 300
+with ZipFile(resources / "browser/omni.ja") as archive:
+    branding = archive.read("defaults/preferences/firefox-branding.js").decode("utf-8").splitlines()
+if f'pref("app.update.interval", {expected_interval});' not in branding:
+    raise SystemExit(
+        f"Expected app.update.interval={expected_interval} in browser/omni.ja for channel {channel}"
+    )
 if not channel_ok:
     raise SystemExit(f"The staged application is not on the {channel} update channel")
 der = certificate.read_bytes()

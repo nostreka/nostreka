@@ -1391,6 +1391,35 @@ test("automatic unlock cannot reach the owner and a typed passphrase lasts half 
   assert.equal(restored.fleetDevices[host.id].name, "Renamed");
 });
 
+// Connect must not learn the system, and recording it must not look like somebody's change to another open Fleet.
+test("an installed browser records its system in the vault with a typed passphrase", async t => {
+  const setup = await fleet(t);
+  const { origin, host, phrase } = setup;
+  const enter = async (name, system) => {
+    const client = await Connect.begin(origin, name);
+    let remembered;
+    await client.unlockFleet(phrase, undefined, { installed: true, system, remember: key => { remembered = key; } });
+    await client.allowFleet({ recipient: client.id });
+    return { client, remembered };
+  };
+  const { client: desk } = await enter("Desk", "Linux");
+  assert.equal(desk.fleetDevices[desk.id].system, "Linux");
+  // Set up by a version that did not record the system, then updated.
+  const { client: old, remembered } = await enter("Laptop");
+  await desk.confirmFleet(phrase);
+  const laptop = await Connect.restore(old.credentials());
+  await laptop.unlockFleet(undefined, undefined, { installed: true, system: "macOS", remembered });
+  assert.equal(laptop.fleetDevices[laptop.id].system, undefined);
+  assert.equal((await laptop.confirmFleet(phrase)).devices[laptop.id].system, "macOS");
+  const { changed, devices } = await desk.confirmFleet(phrase);
+  assert.equal(changed, false);
+  assert.equal(devices[laptop.id].system, "macOS");
+  await desk.setFleetDevice(laptop.id, { name: "Renamed", kind: "browser" });
+  assert.equal(desk.fleetDevices[laptop.id].system, "macOS");
+  assert.equal(desk.fleetDevices[host.id].system, undefined);
+  assert.ok(!JSON.stringify(setup.devices).includes("macOS"));
+});
+
 // The first computer's profile held the owner's own key, so losing it lost the whole Fleet.
 test("the first computer continues under a new key and converts an older vault", async t => {
   const setup = await fleet(t, ["host", "tet"]);

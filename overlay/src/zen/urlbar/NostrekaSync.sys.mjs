@@ -22,6 +22,8 @@ const file = PathUtils.join(PathUtils.profileDir, "nostreka-connect-device.json"
 // Lock can delete this immediately, even during a queued profile write or shutdown.
 const unlockFile = PathUtils.join(PathUtils.profileDir, "nostreka-fleet-unlock.json");
 
+const system = Services.appinfo.OS === "Darwin" ? "macOS" : "Linux";
+
 function statusKey({ version, instance, status, devices, routes, sidebar, manager, stun }) {
   return JSON.stringify([version, instance, status, devices, routes, sidebar, manager, stun]);
 }
@@ -175,7 +177,8 @@ class SidebarSync {
       ...(unlocked ? { computer: this.fleet.devices[id]?.computer ?? id } : {}),
       ...(unlocked && kind ? { kind } : {}),
       sidebar, manager, operator, blocked, services, approvedBy, online,
-      ...(session === true && { session, lastUsed }),
+      ...(session === true && { session }),
+      ...(lastUsed && { lastUsed }),
       here: id === this.#client.id, shared: !!this.#local.issued[id],
       canRemove: (this.canApprove || id === this.#client.id) && (!sidebar || canRotate) &&
         (!manager || this.#roster.some(d => !d.pending && d.manager && d.id !== id)),
@@ -901,7 +904,7 @@ class SidebarSync {
     }
     try {
       const { signal } = this.#unlock;
-      const fleet = await this.#client.unlockFleet(undefined, signal, { remembered, localOperators, installed: true });
+      const fleet = await this.#client.unlockFleet(undefined, signal, { remembered, localOperators, installed: true, system });
       const status = await this.#enroll(fleet, signal, true);
       this.#remembered = null;
       return status;
@@ -969,7 +972,7 @@ class SidebarSync {
     let fleet;
     try {
       fleet = await this.#client.unlockFleet(passphrase, signal, {
-        localOperators, installed: true,
+        localOperators, installed: true, system,
         remember: remember ? key => { saved = key; } : undefined,
       });
     } catch (error) {

@@ -144,7 +144,9 @@ function groupComputers(devices, hosts, devicesMeta, knownNames) {
     const someBlocked = g.devices.some(d => d.blocked);
     const browserOnly = g.hosts.length === 0;
     const household = g.devices.some(d => devicesMeta?.[d.id]?.household);
-    return { ...g, primary, name, isUnknown, services, pins, online, blocked, someBlocked, browserOnly, household };
+    const system = g.browsers.map(d => devicesMeta?.[d.id]?.system).find(Boolean);
+    const lastActive = Math.max(0, ...g.browsers.map(d => d.lastUsed ?? 0));
+    return { ...g, system, lastActive, primary, name, isUnknown, services, pins, online, blocked, someBlocked, browserOnly, household };
   });
   const counts = new Map();
   for (const c of list) counts.set(c.name, (counts.get(c.name) ?? 0) + 1);
@@ -157,6 +159,7 @@ function roleSummary(c, hosts) {
   const items = [];
   const hostMap = new Map((hosts ?? []).map(h => [h.id, h]));
   if (c.browsers.length) items.push(t("Nostreka browser", "Przeglądarka Nostreka"));
+  if (c.system) items.push(c.system);
   if (c.services.has("host")) items.push(t("Runs agents", "Uruchamia agentów"));
   const isHome = c.hosts.some(d => hostMap.get(d.id)?.roles?.home === true);
   if (isHome) items.push(t("Tet home", "Dom Teta"));
@@ -165,6 +168,7 @@ function roleSummary(c, hosts) {
   if (c.services.has("storage")) items.push(t("Stores Space files", "Przechowuje pliki Spaces"));
   if (c.household) items.push(t("Shared with household", "Udostępniony domownikom"));
   if (c.duplicateName && !c.isUnknown) items.push(c.primary.id.slice(0, 12));
+  if (c.lastActive && !c.online) items.push(t(`Last active ${relDay(c.lastActive)}`, `Ostatnio aktywna ${relDay(c.lastActive)}`));
   return items.join(" · ");
 }
 

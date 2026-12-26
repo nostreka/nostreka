@@ -2018,7 +2018,9 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     const answer = request => Promise.race([request, stalled]);
     // Once the message left, an error alone does not say whether it arrived. Only a refusal does, or the host.
     async function settle(error) {
-      if (!posted || !native || retry || error.name === "AbortError") throw error;
+      if (!posted || retry || error.name === "AbortError") throw error;
+      // The web page recovers lost replies itself. Only the host can distinguish an engine refusal from a transport error.
+      if (!native && (prepared?.kind !== "thread" || !error._tag || !refuses(error))) throw error;
       if (message && !refuses(error)) {
         pending.unconfirmed = true;
         throw error;
@@ -2031,6 +2033,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       if (found) return found;
       if (found === null && error._tag && !isRpcClientError(error) && !isSeszatConnectionError(error)) {
         posted = pending.unconfirmed = false;
+        if (!native) fail(409, "The computer refused the message.");
         throw new Error("Refused");
       }
       pending.unconfirmed = true;

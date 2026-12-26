@@ -111,6 +111,14 @@ fn wait_for<F: FnMut() -> bool>(limit: Duration, mut cond: F) -> bool {
     cond()
 }
 
+fn read_complete_pid(path: &Path) -> Option<i32> {
+    let text = fs::read_to_string(path).ok()?;
+    if !text.ends_with('\n') {
+        return None;
+    }
+    text.trim().parse().ok()
+}
+
 fn setup_managed_home(tmp: &Path, role: &str, env_id: &str) -> (PathBuf, PathBuf, ManagedConfig) {
     let xdg = tmp.join("xdg");
     let base = xdg.join("nostreka");
@@ -867,14 +875,12 @@ fn wrapper_crash_and_sigterm_ignoring_child_groups_are_killed() {
     .with_stop_grace(Duration::from_millis(300));
 
     sup.tick();
+    let mut orphan_pid = None;
     assert!(wait_for(Duration::from_secs(3), || {
-        crash_child_pid_file.exists()
+        orphan_pid = read_complete_pid(&crash_child_pid_file);
+        orphan_pid.is_some()
     }));
-    let orphan_pid: i32 = fs::read_to_string(&crash_child_pid_file)
-        .unwrap()
-        .trim()
-        .parse()
-        .unwrap();
+    let orphan_pid = orphan_pid.unwrap();
     // Tick until wrapper exit is reaped and the surviving child is SIGKILLed.
     assert!(
         wait_for(Duration::from_secs(3), || {
@@ -909,14 +915,12 @@ fn wrapper_crash_and_sigterm_ignoring_child_groups_are_killed() {
     .unwrap();
     run_addon_cli(&home, &["add", stubborn_dir.to_str().unwrap()]);
     sup.tick();
+    let mut child_pid1 = None;
     assert!(wait_for(Duration::from_secs(3), || {
-        stubborn_pid_file.exists()
+        child_pid1 = read_complete_pid(&stubborn_pid_file);
+        child_pid1.is_some()
     }));
-    let child_pid1: i32 = fs::read_to_string(&stubborn_pid_file)
-        .unwrap()
-        .trim()
-        .parse()
-        .unwrap();
+    let child_pid1 = child_pid1.unwrap();
     assert!(sys::kill_exists(child_pid1));
 
     // Disable: wrapper exits on SIGTERM, child ignores SIGTERM -> supervisor SIGKILLs group at deadline.
@@ -932,15 +936,13 @@ fn wrapper_crash_and_sigterm_ignoring_child_groups_are_killed() {
     // Re-enable, then test host shutdown kills a SIGTERM-ignoring child too.
     fs::remove_file(&stubborn_pid_file).unwrap();
     run_addon_cli(&home, &["enable", "stubborn"]);
+    let mut child_pid2 = None;
     assert!(wait_for(Duration::from_secs(3), || {
         sup.tick();
-        stubborn_pid_file.exists()
+        child_pid2 = read_complete_pid(&stubborn_pid_file);
+        child_pid2.is_some()
     }));
-    let child_pid2: i32 = fs::read_to_string(&stubborn_pid_file)
-        .unwrap()
-        .trim()
-        .parse()
-        .unwrap();
+    let child_pid2 = child_pid2.unwrap();
     assert!(sys::kill_exists(child_pid2));
     let started = sup.begin_shutdown();
     sup.finish_shutdown(started);
@@ -980,12 +982,12 @@ fn dropped_supervisor_orphans_are_killed_on_next_startup() {
     let mut sup1 = AddonSupervisor::new(home.clone(), bridge_path.clone());
     sup1.prepare_startup();
     sup1.tick();
-    assert!(wait_for(Duration::from_secs(3), || pid_file.exists()));
-    let pid1: i32 = fs::read_to_string(&pid_file)
-        .unwrap()
-        .trim()
-        .parse()
-        .unwrap();
+    let mut pid1 = None;
+    assert!(wait_for(Duration::from_secs(3), || {
+        pid1 = read_complete_pid(&pid_file);
+        pid1.is_some()
+    }));
+    let pid1 = pid1.unwrap();
     assert!(sys::kill_exists(pid1));
 
     // Drop sup1 without shutdown (simulates SIGKILLed supervisor).

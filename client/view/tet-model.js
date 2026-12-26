@@ -54,7 +54,7 @@ export function tetModel(settings, call) {
       ...(available ? [] : [option(choice.model + " · " + t("Unavailable", "Niedostępny"), key(choice))]));
     select.value = key(choice);
     status.textContent = !providers.length ?
-      t("Sign in to Codex or Claude Code on Tet’s computer.", "Zaloguj się do Codexa lub Claude Code na komputerze Teta.") :
+      t("Sign in to Codex, Claude Code or Antigravity on Tet’s computer.", "Zaloguj się do Codexa, Claude Code lub Antigravity na komputerze Teta.") :
       !available ? t("Tet can’t answer on this model now. Choose another one or sign in to its provider.",
         "Tet nie może teraz odpowiadać na tym modelu. Wybierz inny albo zaloguj się do jego dostawcy.") : "";
   }

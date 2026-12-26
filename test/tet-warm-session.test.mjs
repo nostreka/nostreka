@@ -369,6 +369,18 @@ test("one chosen model runs everything Tet does", async t => {
   providers.pop();
   await assert.rejects(submit("Bez Claude"), { status: 409, message: /opus, is not available.*Settings/ });
   assert.equal((await createTetModel(db, h.home).settings()).available, false);
+
+  // Tet can talk on an agent that has no tool-free runs, but automatic prefers one that keeps it whole.
+  await h.home.model.settings({ choice: null });
+  const fx = { instanceId: "fx", model: "default" }, gemini = { instanceId: "antigravity", model: "neon" };
+  providers.splice(0, providers.length, provider("fx", "fx", "default"), provider("antigravity", "antigravity", "neon"));
+  settings.providerInstances = { fx: { driver: "fx", enabled: true }, antigravity: { driver: "antigravity", enabled: true } };
+  settings.defaultModelSelection = fx;
+  assert.deepEqual(await h.home.model.current(), gemini);
+  assert.deepEqual(await h.home.model.current({ toolFree: true }), gemini);
+  providers.pop();
+  assert.deepEqual(await h.home.model.current(), fx);
+  assert.equal(await h.home.model.current({ toolFree: true }), undefined);
 });
 
 // A run whose provider reports no usage must stay visible as uncounted, and work without a person must not count as conversation.

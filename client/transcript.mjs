@@ -357,11 +357,12 @@ export function ownQueuedMessage(run, message, subject) {
   return run && !run.startedAt && !run.workStartedAt && ownPrompt(run, message, subject);
 }
 
+// Seszat stores what the computer's owner wrote without a sender.
 function ownPrompt(run, message, subject) {
   return !run.delegatedTaskId &&
     message && message.id === run.userMessageId && message.threadId === run.threadId &&
     (message.runId == null || message.runId === run.id) &&
-    message.role === "user" && message.createdBy === "user" && message.senderSubject === subject &&
+    message.role === "user" && message.createdBy === "user" && (message.senderSubject ?? null) === (subject ?? null) &&
     !message.context?.guest && !message.scheduledTaskId && !message.notification && !message.delegatedCompletion &&
     !message.senderThreadId && !message.linkedSender && !message.workflowScript;
 }
@@ -616,7 +617,7 @@ export function transcript(projection, environmentId, subject) {
       for (const group of groups) group.before = row.ref;
       groups = [];
       if (row.role === "user" && !row.agent && row.ref.threadId === thread.id && failed.has(row.id)) row.failed = true;
-      if (queued) row.queuedRunId = queued.id;
+      if (queued) Object.assign(row, { queuedRunId: queued.id, ...(queued.queueHeld && { held: true }) });
       else if (row.ref.threadId === thread.id && !row.streaming && !row.fold && !row.attempt &&
           (row.role === "assistant" ? !interim.has(row) : row.role === "user" && fromOthers(row, byId.get(row.id), subject)))
         row.incoming = true;
@@ -625,7 +626,8 @@ export function transcript(projection, environmentId, subject) {
   }
 
   const run = runs.findLast(r => r.threadId === thread.id && activeRunStatuses.has(r.status) && r.status !== "queued") ??
-    runs.find(r => r.threadId === thread.id && r.status === "queued");
+    // Nothing starts a held message until the person sends it or writes again.
+    runs.find(r => r.threadId === thread.id && r.status === "queued" && !r.queueHeld);
   // Only Tet's last turn can be tried again, with the person's own message. An answer belongs to its closed question.
   if (tet && !run && latest?.status === "failed") {
     const failure = messages.findLast(m => m.error?.runId === latest.id);

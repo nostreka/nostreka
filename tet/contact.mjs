@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { createHash } from "node:crypto";
 import { applyThreadHistoryPage } from "@seszat/sdk";
+import { viewer } from "../client/hosts.mjs";
 import { excerpt, searchQuery, searchTerms, searchThreads } from "../client/search.mjs";
 import { eventPrefix, expandTranscript, outgoing, ownQueuedMessage, readAttachment, transcript } from "../client/transcript.mjs";
 import { answerError } from "../shared/answer.mjs";
@@ -62,7 +63,7 @@ export function createContactReader({ home, lib, conversation, assistant }) {
         // Only expand omitted detail for this entry, then apply full transcript visibility rules.
         const entry = await expandTranscript(client, projection, isTargetItem);
         check();
-        const { messages } = transcript(entry, environmentId, home.person?.subject);
+        const { messages } = transcript(entry, environmentId, viewer(home));
         const message = available(messages.find(row => row.id === messageId && row.ref.threadId === threadId));
         if (fileId && message.eventId) return conversation.jobFile(threadId, message.eventId, fileId, s);
         if (fileId) available(message.files.some(file => file.id === fileId));
@@ -104,7 +105,7 @@ export function createContactReader({ home, lib, conversation, assistant }) {
     check();
     // An event run itself has no visible activity. Its say and choice question remain in the projection.
     const { messages, workLog, running, activity, steerRunId, readOnly, archived, title } = transcript(
-      { ...projection, runs: projection.runs.filter(run => !run.applicationEvent) }, environmentId, home.person?.subject);
+      { ...projection, runs: projection.runs.filter(run => !run.applicationEvent) }, environmentId, viewer(home));
     for (const message of messages) message.canReact = false;
     for (const group of workLog) for (const step of group.entries) step.expandable = false;
     return { ref, title, messages, workLog, requests: questions(projection), lastMessageAt: messages.at(-1)?.createdAt,
@@ -254,7 +255,7 @@ export function createContactReader({ home, lib, conversation, assistant }) {
       const message = projection.messages.find(m => m.id === messageId);
       if (projection.thread.id !== threadId || projection.thread.deletedAt || projection.thread.archivedAt ||
           projection.thread.handoff?.state === "departing" || projection.thread.handoff?.state === "departed" ||
-          run?.status !== "queued" || run.completedAt || !ownQueuedMessage(run, message, home.person?.subject)) {
+          run?.status !== "queued" || run.completedAt || !ownQueuedMessage(run, message, viewer(home))) {
         fail(409, "This message is no longer queued.");
       }
       await client.threads.cancelQueuedRun(threadId, targetRunId);

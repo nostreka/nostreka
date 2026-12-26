@@ -275,3 +275,16 @@ test("edit targets use the preceding surviving turn and only the sender's own pr
   projection.thread.activeRunId = "new";
   assert.equal(rewindTargets(projection, "me").size, 0);
 });
+
+// A message held after a restart kept its thread busy for a day, with nothing to stop and no way to send it.
+test("a held message leaves the thread idle and stays in the owner's queue", () => {
+  const thread = { id: "thread", modelSelection: { model: "test" } };
+  const message = { id: "ask", threadId: "thread", role: "user", createdBy: "user", text: "Hi", attachments: [],
+    createdAt: "2026-01-01T00:00:00Z" };
+  const show = (queueHeld, subject) => transcript({ thread, messages: [message], runtimeRequests: [], visibleTurnItems: [], turnItems: [],
+    runs: [{ id: "run", threadId: "thread", status: "queued", userMessageId: "ask", queueHeld }] }, "home", subject);
+  const held = show(true, null), queued = show(undefined, null);
+  assert.deepEqual([held.running, held.activity, held.messages[0].queuedRunId, held.messages[0].held], [false, undefined, "run", true]);
+  assert.deepEqual([queued.running, queued.activity, queued.messages[0].queuedRunId, queued.messages[0].held], [true, "queued", "run", undefined]);
+  assert.equal(show(true, "guest").messages[0].queuedRunId, undefined);
+});

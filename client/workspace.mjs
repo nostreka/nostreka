@@ -2095,7 +2095,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
         body.attachments = await outgoing(attachments, host, signal);
         check();
         try {
-          await answer(send(host, ref, body, { ...pending, title: v.prefix?.title, projectId: v.projectId ?? null, modelSelection, routedComplexity, runtimeMode, freshContext,
+          await answer(send(host, ref, body, { ...pending, title: v.prefix?.title, projectId: v.projectId ?? null, modelSelection, routedComplexity, runtimeMode, freshContext, fromApp: true,
             delivery: steering ? "steer" : queue ? "queue" : "auto", targetRunId, signal, projection: pending.create ? undefined : liveThread(ref),
             posting() { signal.throwIfAborted(); posted = true; } }));
         } catch (error) {
@@ -2306,7 +2306,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     const body = compose(entry.text, selections(entry), spaceId, entry.excludePersonalGuidance);
     body.attachments = await outgoing(await waitingUploads(entry), host, signal);
     await send(host, liveRef(environmentId, threadId), body, { commandId: entry.id, messageId: entry.messageId,
-      modelSelection: chosen?.selection, freshContext: entry.freshContext, signal, posting, projection });
+      modelSelection: chosen?.selection, freshContext: entry.freshContext, fromApp: true, signal, posting, projection });
   }
   // The browser puts the message back into the draft, and only then is it dropped here.
   async function takeWaiting(v, id) {
@@ -3237,7 +3237,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
         const api = thread();
         const projection = await api.get(threadId);
         ensure(v);
-        const target = rewindTargets(projection, host.person?.subject).get(messageId);
+        const target = rewindTargets(projection, viewer(host)).get(messageId);
         if (!ready() || target?.runId !== runId || target.latestRunId !== latestRunId ||
             target.checkpointId !== checkpointId || (restoreFiles && !target.files))
           return { changed: true };
@@ -3311,6 +3311,12 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
         }
         return;
       }
+      // Seszat has no way to start one held message and keep holding the others.
+      case "resumeQueue":
+        if (!hasThread(v) || readOnly(v) || v.live.archived || !v.live.messages.some(row => row.held))
+          fail(409, "This message is no longer queued.");
+        await thread().resumeQueue(v.ref.threadId);
+        return;
       case "editQueued": case "cancelQueued": {
         const { targetRunId, messageId } = params;
         const message = v.live.messages.find(row => row.id === messageId);

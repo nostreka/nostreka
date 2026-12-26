@@ -419,6 +419,8 @@ async function automaticModel(host, projectId, signal) {
 export async function send(host, ref, message, {
   create = false, projectId = null, modelSelection, routedComplexity, automatic = false, title, commandId, messageId, delivery = "auto", targetRunId, signal,
   applicationAgentId, freshContext = false, runtimeMode: shownMode,
+  // A person sends it from an app, so Seszat also starts the messages it held before.
+  fromApp = false,
   // What the caller knows about the thread right now. Without it the whole thread is read again first.
   projection,
   // Called right before the message itself leaves. An earlier error means that nothing was sent.
@@ -475,7 +477,7 @@ export async function send(host, ref, message, {
   posting?.();
   return threads.send(threadId, {
     ...message, ...(modelSelection && { modelSelection }), ...(freshContext && { freshContext: true }),
-    commandId, messageId, delivery, targetRunId, retryOnLostAck: false,
+    commandId, messageId, delivery, targetRunId, retryOnLostAck: false, ...(fromApp && { creationSource: "web" }),
   });
 }
 

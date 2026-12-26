@@ -98,6 +98,7 @@ export function Queue({ messages, state, composer }) {
   }, [messages.length, edit, disabled]);
   if (!messages.length && !edit && !state.waiting) return null;
   const queued = messages.some(m => m.queuedRunId === edit?.targetRunId);
+  const held = messages.filter(m => m.held);
   return <section ref={list} className="outbox" aria-label={t("Queued messages", "Kolejka wiadomości")}>
     {edit ? <>
       <div className="row">
@@ -118,8 +119,10 @@ export function Queue({ messages, state, composer }) {
       const title = m.text || m.files[0]?.name || m.quote || m.reply?.text;
       const start = () => change({ messageId: m.id, targetRunId: m.queuedRunId, original: m.text, text: m.text, model: m.queuedModel });
       return <div key={m.id} className="row">
-        <small className="truncate">{[t("Queued", "W kolejce"), m.queuedModel].filter(Boolean).join(" · ")}</small>
+        <small className="truncate">{[m.held ? t("Not sent", "Nie wysłano") : t("Queued", "W kolejce"), m.queuedModel].filter(Boolean).join(" · ")}</small>
         <button className="grow truncate" title={title} onClick={start} disabled={disabled}>{title}</button>
+        {m === held[0] && <button className="accent" disabled={disabled} onClick={e => run(e.currentTarget, () => request("resumeQueue"))}>
+          {held.length > 1 ? t("Send all", "Wyślij wszystkie") : t("Send", "Wyślij")}</button>}
         <button className="accent" data-edit-queued="" onClick={start} disabled={disabled}>{t("Edit", "Edytuj")}</button>
         <Tool icon={X} label={t("Withdraw", "Wycofaj")} disabled={disabled} action={() => composer.current?.restore(m, { withdrawOnly: true })} />
       </div>;

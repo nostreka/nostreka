@@ -960,22 +960,25 @@ test("a reply after the continuation was deleted starts a new thread with the hi
 });
 
 test("a web reply after the continuation was deleted starts a new thread with the history", { timeout: 20_000 }, async t => {
-  const { tet, live } = importedHome(t);
+  const { tet, live, lib } = importedHome(t);
   const work = workHost(t);
   const page = tab(await openPortal(t, { tet, work }));
   await page.show(chat());
   page.type("Pierwsza");
   await page.send();
   work.list();
-  const old = live().threadId;
+  // A thread that came from another computer has an ID of another form.
+  const old = "thread:import:" + "a".repeat(32);
+  lib.moveContinuation(live(), { environmentId: "laptop", threadId: old });
+  await work.host.client.threads.create({ threadId: old, commandId: "moved", initialMessage: { messageId: "moved", text: "Przeniesiona" } });
   work.remove(old);
   await page.show(chat());
   page.type("Druga");
   await page.send();
-  assert.deepEqual(texts(work), ["Pierwsza", "Druga"]);
-  assert.notEqual(work.created[1].threadId, old);
-  assert.equal(live().threadId, work.created[1].threadId);
-  assert.equal(work.created[1].title, "Pomidory");
+  assert.deepEqual(texts(work), ["Pierwsza", "Przeniesiona", "Druga"]);
+  assert.notEqual(work.created[2].threadId, old);
+  assert.equal(live().threadId, work.created[2].threadId);
+  assert.equal(work.created[2].title, "Pomidory");
 });
 
 test("an imported chat follows its thread to another computer", async t => {

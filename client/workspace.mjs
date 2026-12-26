@@ -791,7 +791,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     const reservation = !!capabilities?.threadHandoffReservation;
     const blocked = homeConfig && (!catalog || homeOffline || listed[threadKey(v.ref)] == null) ? "home" :
       !capabilities?.peerLinks || (homeConfig && reservesMove(v) && (!reservation || !catalog.handoffs)) ||
-      (v.originRef && !catalog.continuationsFollow) ? "update" :
+      (v.originRef && !catalog?.continuationsFollow) ? "update" :
       row.subagentsWorking || row.runningSubagentCount ? "agents" :
       row.handoffBlocked || v.live.running || busy(row) || v.outbox.sending || v.outbox.checking ? "working" : undefined;
     return { blocked, reservation };
@@ -1875,10 +1875,11 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     if (!fork && v.ref && !replaces) return { ref: v.ref, create: pairedArchive(v) && !host.threads.has(v.ref.threadId) };
     // A split portal reserves on its Tet channel before preparing the host's create.
     if (reservedThreadId !== undefined) {
+      if (continues && !repeat && typeof reservedThreadId === "string" && !host.threads.has(reservedThreadId) &&
+          await isDeleted(host, reservedThreadId)) fail(409, "The thread that continued this conversation was deleted.");
       if (native || home || standaloneLibrary || typeof reservedThreadId !== "string" ||
           !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(reservedThreadId) || (!repeat && host.threads.has(reservedThreadId)))
         fail(409, "Invalid thread reservation.");
-      if (continues && !repeat && await isDeleted(host, reservedThreadId)) fail(409, "The thread that continued this conversation was deleted.");
       return { ref: liveRef(environmentId, reservedThreadId), create: true };
     }
     const connected = home && !homeOffline;

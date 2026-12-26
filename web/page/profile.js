@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
-// Only device IDs, the computer chosen for new threads, the view chosen for threads
-// and (for a tab session) ciphertext go into Web Storage.
+// Only device IDs, the computer chosen for new threads, the view chosen for threads,
+// the theme, model choices and (for a tab session) ciphertext go into Web Storage.
 // The non-exportable wrapping keys stay in IndexedDB. Same-origin code can
 // use them, so the origin and its scripts must be trusted.
 export const browserSlot = "nostreka.browser";
 export const signInSlot = "nostreka.sign-in";
 const hostSlot = "nostreka.default-host.";
 const viewSlot = "nostreka.thread-views.";
+const choiceSlot = "nostreka.choices.";
 const tabHiddenSlot = "nostreka.tab-hidden.";
 const tabReloadWindowMs = 15_000;
 const utf8 = new TextEncoder();
@@ -69,11 +70,34 @@ export function saveThreadView(id, trusted, threadId, details, threadOnly) {
   try { (trusted ? localStorage : sessionStorage).setItem(viewSlot + id, value); } catch {}
 }
 
+// The theme and model choices. The page reads the theme before it unlocks, so the saved
+// device ID says where they are. Without one, after locking, nothing is saved.
+function choiceRecord() {
+  const trusted = localStorage.getItem(browserSlot);
+  const storage = trusted ? localStorage : sessionStorage;
+  const id = trusted || sessionStorage.getItem(signInSlot);
+  return id && { storage, name: choiceSlot + id, values: JSON.parse(storage.getItem(choiceSlot + id) || "{}") };
+}
+
+export function savedChoice(name) {
+  try { return choiceRecord()?.values[name] ?? null; } catch { return null; }
+}
+
+export function saveChoice(name, value) {
+  try {
+    const record = choiceRecord();
+    if (!record) return false;
+    record.storage.setItem(record.name, JSON.stringify({ ...record.values, [name]: value }));
+    return true;
+  } catch { return false; }
+}
+
 export function clearTemporaryTab(id) {
   if (sessionStorage.getItem(signInSlot) === id) sessionStorage.removeItem(signInSlot);
   sessionStorage.removeItem(signInSlot + id);
   sessionStorage.removeItem(hostSlot + id);
   sessionStorage.removeItem(viewSlot + id);
+  sessionStorage.removeItem(choiceSlot + id);
   sessionStorage.removeItem(tabHiddenSlot + id);
 }
 
@@ -121,6 +145,7 @@ export function forgetDevice(id, trusted) {
   if (storage.getItem(slot) === id) storage.removeItem(slot);
   storage.removeItem(hostSlot + id);
   storage.removeItem(viewSlot + id);
+  storage.removeItem(choiceSlot + id);
   if (!trusted) {
     sessionStorage.removeItem(slot + id);
     sessionStorage.removeItem(tabHiddenSlot + id);

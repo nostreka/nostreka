@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { applyViewDelta, bind, forgetGuidance, publish } from "./bridge.js";
-import { fileDraft, fileDraftKey, forgetSessionDrafts } from "./profile.js";
+import { fileDraft, fileDraftKey, forgetSessionDrafts, saveChoice, savedChoice } from "./profile.js";
 import { freshNotices, groupOpenThreads, isWorkingMoveError, jobKey, jobRequest, moveByPlan, moveChangesAccess, movedNote, moveReviewLines, noticeDefault, noticeKinds, noticeText, pageNeed, pageRequestOf, sees, spaceActivity, spaceChoices, spaceFoldSummary, spaceLabel, tetOfflineMoveNote, waitingAction, waitingCount, workingMoveNote } from "./integration.js";
 import { jobPages, normalize, remoteAddress, searchTerms, waitingRows, waitingTabs } from "./exchange.js";
 import { button, confirm, dialog, el, field, flash, icon, locale, noBrowserAccess, noConfirmation, notice, notSent, openSpaceButton, report, reset, t, tool } from "./ui.js";
@@ -55,7 +55,7 @@ const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 const isPortal = !!document.querySelector('meta[name="portal"]');
 get("documents").firstElementChild.textContent = t("Licenses and source", "Licencje i kod źródłowy");
 // Connect and the sign-in page share an origin. Keep routes, pending
-// sends, per-host preferences and drafts private to the unlocked document.
+// sends and drafts private to the unlocked document.
 const memory = Object.create(null);
 const temporary = {
   getItem: name => memory[name] ?? null,
@@ -64,6 +64,15 @@ const temporary = {
 };
 const localStorage = isPortal ? temporary : window.localStorage;
 const sessionStorage = isPortal ? temporary : window.sessionStorage;
+// The theme and model choices last as long as access on this browser or tab.
+// When they can't be saved, they last as long as the page.
+const choices = isPortal ? {
+  getItem: name => temporary.getItem(name) ?? savedChoice(name),
+  setItem(name, value) {
+    if (saveChoice(name, value)) temporary.removeItem(name);
+    else temporary.setItem(name, value);
+  },
+} : localStorage;
 const sessionKeys = () => Object.keys(isPortal ? memory : sessionStorage);
 const drafts = new Map();
 const opening = el("p", "empty muted", t("Loading…", "Wczytywanie…"));
@@ -116,7 +125,7 @@ const spaceFilter = tool(filterLabel, "filter", chooseSpaces);
 let threadSignature, shortcutSignature, listSignature;
 const systemDark = matchMedia("(prefers-color-scheme: dark)");
 const root = document.documentElement;
-root.dataset.theme = localStorage.getItem("nostreka.theme") || "";
+root.dataset.theme = choices.getItem("nostreka.theme") || "";
 
 function gate(title, detail, ...controls) {
   get("desk").hidden = true;
@@ -1961,7 +1970,7 @@ function theme() {
   control.replaceChildren(icon(dark ? "sun" : "moon"));
   control.onclick = () => {
     root.dataset.theme = dark ? "light" : "dark";
-    localStorage.setItem("nostreka.theme", root.dataset.theme);
+    choices.setItem("nostreka.theme", root.dataset.theme);
     theme();
   };
 }
@@ -2256,8 +2265,8 @@ function autoTiersKey(environmentId) {
 }
 
 function modes(environmentId) {
-  return { chatModes: JSON.parse(localStorage.getItem(chatModesKey(environmentId)) || "{}"),
-    autoTiers: JSON.parse(localStorage.getItem(autoTiersKey(environmentId)) || "{}") };
+  return { chatModes: JSON.parse(choices.getItem(chatModesKey(environmentId)) || "{}"),
+    autoTiers: JSON.parse(choices.getItem(autoTiersKey(environmentId)) || "{}") };
 }
 
 async function open({ follow, show, ...route }, { reconnect = false, background = reconnect, runtimeMode, showTab, invite } = {}) {
@@ -2337,7 +2346,7 @@ async function open({ follow, show, ...route }, { reconnect = false, background 
   }
   // A standalone session learns its default host from the first open.
   if (!route.environmentId && value.state.mode === "thread" &&
-      (localStorage.getItem(chatModesKey(value.state.environmentId)) || localStorage.getItem(autoTiersKey(value.state.environmentId)))) {
+      (choices.getItem(chatModesKey(value.state.environmentId)) || choices.getItem(autoTiersKey(value.state.environmentId)))) {
     post("close", { id: value.id }).catch(() => {});
     return open({ ...route, environmentId: value.state.environmentId }, { reconnect, background, runtimeMode });
   }
@@ -2731,18 +2740,18 @@ bind(async (method, params) => {
       return;
     case "modelFavorites": {
       const name = slot + ".modelFavorites." + current.environmentId;
-      const ids = new Set(JSON.parse(localStorage.getItem(name) || "[]"));
+      const ids = new Set(JSON.parse(choices.getItem(name) || "[]"));
       if (params.id) {
         if (params.favorite) ids.add(params.id);
         else ids.delete(params.id);
-        localStorage.setItem(name, JSON.stringify([...ids]));
+        choices.setItem(name, JSON.stringify([...ids]));
       }
       return [...ids];
     }
     case "chooseModel": {
       if (params.autoTier) {
         const result = await call(method, params);
-        localStorage.setItem(autoTiersKey(current.environmentId), JSON.stringify(result.autoTiers || {}));
+        choices.setItem(autoTiersKey(current.environmentId), JSON.stringify(result.autoTiers || {}));
         active.choice = null;
         edit(draft());
         return;
@@ -2750,9 +2759,9 @@ bind(async (method, params) => {
       if (params.setMode) {
         const choice = await call(method, params);
         const name = chatModesKey(current.environmentId);
-        const modes = JSON.parse(localStorage.getItem(name) || "{}");
+        const modes = JSON.parse(choices.getItem(name) || "{}");
         modes[params.setMode] = choice[params.setMode];
-        localStorage.setItem(name, JSON.stringify(modes));
+        choices.setItem(name, JSON.stringify(modes));
         return;
       }
       active.choice = await call(method, params);

@@ -60,13 +60,7 @@ export function createBackup(dir, { storageHostId, rootId }, { hosts, work, lib,
     state.files = [...sent.keys()];
   }
 
-  async function snapshot(store) {
-    if (state.snapshotAt && Date.now() - state.snapshotAt < day) return;
-    // Include uncheckpointed commits. Sample before copying so concurrent edits
-    // can trigger another export next day. Backup bookkeeping lives separately.
-    const stamp = [join(dir, "tet.sqlite"), join(dir, "tasks/tasks.db")].flatMap(path =>
-      [path, path + "-wal"].map(name => statSync(name, { bigint: true, throwIfNoEntry: false })?.mtimeNs?.toString()));
-    if (JSON.stringify(stamp) === JSON.stringify(state.stamp)) return;
+  async function refreshFiles(store) {
     // Sync can delete files on the storage host. An older host has no list, so the record stands.
     const held = await live(store.backupFiles(rootId, signal));
     if (held) {
@@ -75,6 +69,16 @@ export function createBackup(dir, { storageHostId, rootId }, { hosts, work, lib,
       // Export a conversation with a lost file again on the next run.
       for (const thread of Object.values(state.threads)) if (thread.files.some(sha => !sent.has(sha))) delete thread.stamp;
     }
+  }
+
+  async function snapshot(store) {
+    if (state.snapshotAt && Date.now() - state.snapshotAt < day) return;
+    // Include uncheckpointed commits. Sample before copying so concurrent edits
+    // can trigger another export next day. Backup bookkeeping lives separately.
+    const stamp = [join(dir, "tet.sqlite"), join(dir, "tasks/tasks.db")].flatMap(path =>
+      [path, path + "-wal"].map(name => statSync(name, { bigint: true, throwIfNoEntry: false })?.mtimeNs?.toString()));
+    if (JSON.stringify(stamp) === JSON.stringify(state.stamp)) return;
+    await refreshFiles(store);
     const stage = mkdtempSync(join(dir, "snapshot-"));
     let worker;
     try {
@@ -97,6 +101,7 @@ export function createBackup(dir, { storageHostId, rootId }, { hosts, work, lib,
       }
       state.snapshotAt = Date.now();
       state.stamp = stamp;
+      state.needsPrune = true;
       await save();
     } finally {
       await worker?.terminate();
@@ -137,7 +142,35 @@ export function createBackup(dir, { storageHostId, rootId }, { hosts, work, lib,
     const bytes = Buffer.from(JSON.stringify(record, null, 2) + "\n");
     const sha = digest(bytes);
     if (sha !== last?.sha) await write(store, "threads/" + id + ".json", [bytes], bytes.length);
+    if (last?.files?.some(sha256 => !files.has(sha256))) state.needsPrune = true;
     state.threads[id] = { stamp, sha, files: [...files] };
+  }
+
+  async function prune(store) {
+    if (!state.snapshotAt || (!state.needsPrune && state.prunedAt)) return;
+    // Record before pruning so a lost reply or crash forces a file-list sync before the next export.
+    state.pruning = true;
+    await save();
+    let removed;
+    try {
+      removed = await live(store.pruneBackup(rootId, signal));
+    } catch (e) {
+      // An older storage host has no prune action; keep going until it is updated.
+      if (e.status === 400 && e.message === "Unsupported storage action.") {
+        delete state.pruning;
+        await save();
+        return;
+      }
+      if (e.status === 401 || e.status === 503) interrupt(e);
+      throw e;
+    }
+    if (!Array.isArray(removed)) return;
+    for (const sha of removed) sent.delete(sha);
+    state.files = [...sent.keys()];
+    delete state.pruning;
+    delete state.needsPrune;
+    state.prunedAt = Date.now();
+    await save();
   }
 
   async function exportThreads(store) {
@@ -159,10 +192,12 @@ export function createBackup(dir, { storageHostId, rootId }, { hosts, work, lib,
       } catch { status.failed = true; }
     }
     // A subagent follows its parent, including across paired machines.
+    let partial = false;
     for (const { environmentId, rows, read, status } of listings) {
       status.failed = false;
       for (const row of rows) {
         signal.throwIfAborted();
+        const sentBefore = sent.size;
         try {
           let ref = liveRef(environmentId, row.id);
           const seen = new Set();
@@ -178,6 +213,7 @@ export function createBackup(dir, { storageHostId, rootId }, { hosts, work, lib,
           await exportThread(store, environmentId, row, spaceId, read);
         } catch {
           status.failed = true;
+          if (sent.size > sentBefore) partial = true;
           // Every further read of an unreachable computer would wait for its own timeout.
           if (work.list().some(host => host.environmentId === environmentId && host.ready === false)) break;
         }
@@ -185,6 +221,7 @@ export function createBackup(dir, { storageHostId, rootId }, { hosts, work, lib,
       if (!status.failed) status.at = Date.now();
       await save();
     }
+    return partial;
   }
 
   async function run() {
@@ -199,9 +236,16 @@ export function createBackup(dir, { storageHostId, rootId }, { hosts, work, lib,
           if (!store.hasBackupRoot(rootId)) throw Object.assign(new Error(), { status: 404 });
         } else await live(store.backupRoot(rootId, signal));
         error = retryAt = null;
-        await exportThreads(store);
+        if (state.pruning) {
+          await refreshFiles(store);
+          delete state.pruning;
+          await save();
+        }
+        const partial = await exportThreads(store);
         signal.throwIfAborted();
         await snapshot(store);
+        signal.throwIfAborted();
+        if (!partial) await prune(store);
       };
       if (local) await exportTo(lib.spaceFiles);
       else await work.storage.call(storageHostId, exportTo);

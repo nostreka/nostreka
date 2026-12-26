@@ -6,6 +6,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { runInNewContext } from "node:vm";
@@ -71,8 +72,16 @@ test("only a home can atomically replace a backup over Connect", async t => {
   const path = "home/tet.sqlite";
   const bytes = randomBytes(130000);
   await assert.rejects(ordinary.client.writeBackup("vault", path, [bytes], { size: bytes.length }), { status: 403 });
+  await assert.rejects(ordinary.client.pruneBackup("vault"), { status: 403 });
   const { client } = await pairStorageChannel(t, store, {}, true);
   await assert.rejects(client.backupRoot("absent"), { status: 404 });
+  await assert.rejects(client.pruneBackup("absent"), { status: 404 });
+  const orphan = randomBytes(64);
+  const orphanSha = createHash("sha256").update(orphan).digest("hex");
+  await client.writeBackup("vault", "files/" + orphanSha, [orphan], { size: orphan.length });
+  // Without home/tet.sqlite on disk, pruning must leave staged files alone.
+  assert.deepEqual(await client.pruneBackup("vault"), []);
+  assert.equal(fs.existsSync(join(root, "files", orphanSha)), true);
   await client.writeBackup("vault", path, [bytes], { size: bytes.length });
   await assert.rejects(client.writeBackup("vault", path, [bytes], { size: bytes.length + 1 }), { status: 400 });
   const stop = new AbortController();
@@ -85,6 +94,39 @@ test("only a home can atomically replace a backup over Connect", async t => {
   }
   await assert.rejects(client.writeBackup("vault", path, interrupted(), { size: 2 * bytes.length, signal: stop.signal }));
   assert.deepEqual(fs.readFileSync(join(root, path)), bytes);
+  // With a valid home snapshot that does not reference the file, only the unreferenced 64-hex file is removed.
+  const emptyDbPath = join(dir, "empty.sqlite");
+  { using emptyDb = new DatabaseSync(emptyDbPath); emptyDb.exec("CREATE TABLE t(x)"); }
+  const emptyDbBytes = fs.readFileSync(emptyDbPath);
+  await client.writeBackup("vault", path, [emptyDbBytes], { size: emptyDbBytes.length });
+  // A malformed thread record must abort pruning before deleting anything.
+  const badThread = join(root, "threads", `${"a".repeat(64)}.json`);
+  fs.mkdirSync(join(root, "threads"), { recursive: true });
+  fs.writeFileSync(badThread, JSON.stringify({ messages: [{ text: "missing files array" }] }));
+  await assert.rejects(client.pruneBackup("vault"), { status: 409 });
+  assert.equal(fs.existsSync(join(root, "files", orphanSha)), true);
+  fs.writeFileSync(badThread, JSON.stringify({ messages: [{ files: [{ sha256: "not-a-hash" }] }] }));
+  await assert.rejects(client.pruneBackup("vault"), { status: 409 });
+  assert.equal(fs.existsSync(join(root, "files", orphanSha)), true);
+  fs.unlinkSync(badThread);
+  // A concurrent backup write blocks pruning with 409 instead of racing with it.
+  const holdWrite = Promise.withResolvers();
+  const writeStarted = Promise.withResolvers();
+  async function* slowWrite() {
+    writeStarted.resolve();
+    await holdWrite.promise;
+    yield emptyDbBytes;
+  }
+  const writing = client.writeBackup("vault", path, slowWrite(), { size: emptyDbBytes.length });
+  await writeStarted.promise;
+  await assert.rejects(client.pruneBackup("vault"), { status: 409 });
+  assert.equal(fs.existsSync(join(root, "files", orphanSha)), true);
+  holdWrite.resolve();
+  await writing;
+  fs.writeFileSync(join(root, "files", "note.txt"), "keep");
+  assert.deepEqual(await client.pruneBackup("vault"), [orphanSha]);
+  assert.equal(fs.existsSync(join(root, "files", orphanSha)), false);
+  assert.equal(fs.existsSync(join(root, "files", "note.txt")), true);
 });
 
 // Catches regressions in 1-hop forced-relay >50 MiB chunked transfer, uploadId resume across disconnects, idempotent SHA-256 commit, Range reads, mid-transfer revocation, and zero Tet-home byte proxying.

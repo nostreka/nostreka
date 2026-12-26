@@ -453,6 +453,12 @@ export function serveStorage(channel, store, {
         await sendJson({ id, ok: true, value: msg.files ? await spaceFiles.backupFiles(msg.rootId) : undefined });
         return;
       }
+      if (action === "pruneBackup") {
+        if (!backupWriter) fail(403, "Only the Tet home can prune backups.");
+        const value = await spaceFiles.pruneBackup(msg.rootId, signal);
+        await sendJson({ id, ok: true, value });
+        return;
+      }
       if (action === "uploadChunk" || action === "backup") {
         const backup = action === "backup";
         if (backup && !backupWriter) fail(403, "Only the Tet home can export backups.");
@@ -1014,6 +1020,7 @@ export function storageClient(channel, {
     backupRoot: (rootId, signal) => call("backupRoot", { rootId }, signal),
     // An older host ignores `files` and answers without a list.
     backupFiles: (rootId, signal) => call("backupRoot", { rootId, files: true }, signal),
+    pruneBackup: (rootId, signal) => call("pruneBackup", { rootId }, signal),
     writeBackup: (rootId, path, chunks, { size, signal }) => upload({ action: "backup", rootId, path, size }, chunks, signal),
     transport,
     hello: signal => call("hello", {}, signal),

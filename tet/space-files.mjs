@@ -5,6 +5,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import defaultFs from "node:fs";
 import { hostname } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, resolve, sep } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { pipeline } from "node:stream/promises";
 import { moveToSystemTrash } from "./system-trash.mjs";
 
@@ -513,6 +514,8 @@ export function createSpaceFiles(db, options = {}) {
   // Load host-local approved roots. Never accept root paths over remote APIs.
   const roots = new Map();
   const backupRoots = new Map();
+  const activeBackupWrites = new Map(); // rootId -> count
+  const pruningBackupRoots = new Map(); // rootId -> Promise
   if (defaultSpacesPath && options.enableDefaultRoot !== false) {
     assertRootPathAllowed(defaultSpacesPath, { builtIn: true });
     roots.set("spaces", {
@@ -1237,7 +1240,21 @@ export function createSpaceFiles(db, options = {}) {
     check(root, 404, "Backup root not configured.");
     check(typeof path === "string" && /^(?:home\/(?:tet\.sqlite|tasks\.db)|threads\/[a-f0-9]{64}\.json|files\/[a-f0-9]{64})$/.test(path),
       400, "Invalid backup path.");
-    const { realPath, stagingDir } = verifyApprovedRoot(root, { requireWritable: true });
+    while (pruningBackupRoots.has(rootId)) {
+      signal?.throwIfAborted();
+      await pruningBackupRoots.get(rootId).catch(() => {});
+    }
+    signal?.throwIfAborted();
+    activeBackupWrites.set(rootId, (activeBackupWrites.get(rootId) ?? 0) + 1);
+    const { realPath, stagingDir } = (() => {
+      try { return verifyApprovedRoot(root, { requireWritable: true }); }
+      catch (err) {
+        const next = (activeBackupWrites.get(rootId) ?? 1) - 1;
+        if (next <= 0) activeBackupWrites.delete(rootId);
+        else activeBackupWrites.set(rootId, next);
+        throw err;
+      }
+    })();
     const temp = join(stagingDir, `upload-${randomUUID()}.part`);
     try {
       const digest = createHash("sha256");
@@ -1253,6 +1270,100 @@ export function createSpaceFiles(db, options = {}) {
       placeStagedFileAtomic(temp, fullPath);
     } finally {
       fs.rmSync(temp, { force: true });
+      const next = (activeBackupWrites.get(rootId) ?? 1) - 1;
+      if (next <= 0) activeBackupWrites.delete(rootId);
+      else activeBackupWrites.set(rootId, next);
+    }
+  }
+
+  // Remove files in `files/` that neither the current home snapshot nor any exported thread refers to.
+  async function pruneBackup(rootId, signal) {
+    signal?.throwIfAborted();
+    const root = backupRoots.get(rootId);
+    check(root, 404, "Backup root not configured.");
+    check(!(activeBackupWrites.get(rootId) > 0) && !pruningBackupRoots.has(rootId), 409, "Backup write in progress.");
+    const runPrune = async () => {
+      const { realPath } = verifyApprovedRoot(root, { requireWritable: true });
+      const filesDir = join(realPath, "files");
+      const filesStat = await fs.promises.lstat(filesDir).catch(e => { if (e.code === "ENOENT") return null; throw e; });
+      if (!filesStat) return [];
+      check(!filesStat.isSymbolicLink() && filesStat.isDirectory(), 403, "Invalid backup files directory.");
+      check(isSameOrInside(fs.realpathSync(filesDir), realPath), 403, "Backup files directory escapes backup root.");
+
+      const homeDir = join(realPath, "home");
+      const homeStat = await fs.promises.lstat(homeDir).catch(e => { if (e.code === "ENOENT") return null; throw e; });
+      if (!homeStat) return [];
+      check(!homeStat.isSymbolicLink() && homeStat.isDirectory(), 403, "Invalid backup home directory.");
+      check(isSameOrInside(fs.realpathSync(homeDir), realPath), 403, "Backup home directory escapes backup root.");
+
+      const dbPath = join(homeDir, "tet.sqlite");
+      const dbStat = await fs.promises.lstat(dbPath).catch(e => { if (e.code === "ENOENT") return null; throw e; });
+      if (!dbStat) return [];
+      check(!dbStat.isSymbolicLink() && dbStat.isFile(), 403, "Invalid backup database.");
+
+      const referenced = new Set();
+
+      // Match tet/restore.mjs: keep every file referenced by `home/tet.sqlite` and every exported thread.
+      {
+        using db = new DatabaseSync(dbPath, { readOnly: true, timeout: 5000 });
+        const has = db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?");
+        if (has.get("lib_files") && has.get("lib_messages")) {
+          const rows = db.prepare(`SELECT DISTINCT file.value->>'sha256' sha256
+            FROM lib_files f JOIN lib_messages m USING(seq), json_each(m.body,'$.files') file
+            WHERE f.bytes IS NULL AND file.value->>'id'=f.id`).all();
+          for (const row of rows) {
+            check(typeof row.sha256 === "string" && /^[a-f0-9]{64}$/.test(row.sha256), 409, "Invalid backup file reference.");
+            referenced.add(row.sha256);
+          }
+        }
+      }
+
+      const threadsDir = join(realPath, "threads");
+      const threadsStat = await fs.promises.lstat(threadsDir).catch(e => { if (e.code === "ENOENT") return null; throw e; });
+      if (threadsStat) {
+        check(!threadsStat.isSymbolicLink() && threadsStat.isDirectory(), 403, "Invalid backup threads directory.");
+        check(isSameOrInside(fs.realpathSync(threadsDir), realPath), 403, "Backup threads directory escapes backup root.");
+        for (const entry of await fs.promises.readdir(threadsDir, { withFileTypes: true })) {
+          signal?.throwIfAborted();
+          if (!/^[a-f0-9]{64}\.json$/.test(entry.name)) continue;
+          const threadPath = join(threadsDir, entry.name);
+          const stat = await fs.promises.lstat(threadPath);
+          check(!stat.isSymbolicLink() && stat.isFile(), 403, "Invalid backup thread file.");
+          const record = JSON.parse(await fs.promises.readFile(threadPath, "utf8"));
+          check(Array.isArray(record?.messages), 409, "Invalid backup thread record.");
+          for (const message of record.messages) {
+            check(Array.isArray(message?.files), 409, "Invalid backup message files.");
+            for (const file of message.files) {
+              check(file && typeof file === "object", 409, "Invalid backup file entry.");
+              if (file.missing === true && file.sha256 === undefined) continue;
+              check(typeof file.sha256 === "string" && /^[a-f0-9]{64}$/.test(file.sha256), 409, "Invalid backup file reference.");
+              referenced.add(file.sha256);
+            }
+          }
+        }
+      }
+
+      const fresh = verifyApprovedRoot(root, { requireWritable: true });
+      check(fresh.realPath === realPath, 409, "Storage root changed.");
+
+      const removed = [];
+      for (const name of await fs.promises.readdir(filesDir)) {
+        signal?.throwIfAborted();
+        if (!/^[a-f0-9]{64}$/.test(name) || referenced.has(name)) continue;
+        const target = join(filesDir, name);
+        const stat = await fs.promises.lstat(target).catch(e => { if (e.code !== "ENOENT") throw e; });
+        if (!stat?.isFile()) continue;
+        await fs.promises.unlink(target).catch(e => { if (e.code !== "ENOENT") throw e; });
+        removed.push(name);
+      }
+      return removed;
+    };
+    const promise = runPrune();
+    pruningBackupRoots.set(rootId, promise);
+    try {
+      return await promise;
+    } finally {
+      if (pruningBackupRoots.get(rootId) === promise) pruningBackupRoots.delete(rootId);
     }
   }
 
@@ -3395,6 +3506,7 @@ export function createSpaceFiles(db, options = {}) {
     hasBackupRoot: id => backupRoots.has(id),
     writeBackup,
     backupFiles,
+    pruneBackup,
     roots: listApprovedRoots,
     hasRoot: rootId => roots.has(rootId),
     hasHostRoot,

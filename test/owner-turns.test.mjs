@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -65,4 +65,24 @@ test("an isolated Space keeps the owner's turns and subagents, and nobody else's
     // Filing the Space away takes nothing from the work that goes on there.
     await home.call("editSpace", "personal", { id: space.id, archived: true }, t.signal, true);
     assert.deepEqual(await library(), [true, true]);
+  });
+
+// Catches a turn resumed by a host restart that starts before the bridge and so loses the owner's tools.
+test("right after a restart an owner's turn waits for the bridge, once and only briefly",
+  { skip: !existsSync(archive) && "Run ./build-seszat.sh --upstream first." }, async t => {
+    const dir = mkdtempSync(join(tmpdir(), "nostreka-owner-bridge-")), file = join(dir, "tasks-bridge.json");
+    process.env.NOSTREKA_LOCAL_TASKS_FILE = file;
+    t.after(() => { delete process.env.NOSTREKA_LOCAL_TASKS_FILE; rmSync(dir, { recursive: true, force: true }); });
+    const { rules, runPromise, succeed } = await engineRules(dir);
+    const wait = wanted => runPromise(rules.localTasksStarting(succeed(wanted)));
+
+    assert.equal(await wait(false), false);
+    const late = wait(true);
+    writeFileSync(file, JSON.stringify({ url: "http://127.0.0.1:4000/tasks", token: "t".repeat(40), author: "seszat", pid: process.pid }), { mode: 0o600 });
+    assert.equal(await late, true);
+    assert.equal(rules.readLocalTasksEnv().NTSK_SERVER, "http://127.0.0.1:4000/tasks");
+
+    rmSync(file);
+    assert.equal(await wait(true), true);
+    assert.equal(rules.localTasksStarting(succeed(true)), undefined);
   });

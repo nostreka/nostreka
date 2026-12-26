@@ -2483,12 +2483,23 @@ function registered(service, { environmentId, account, operator, direct }) {
   Services.prefs.setStringPref(accessPref, JSON.stringify(access));
 }
 
+// This profile left the Connect server and can return to it, so what was written for its computers waits.
+function keepDrafts(server, kept) {
+  const access = draftAccess();
+  for (const entry of Object.values(access)) {
+    if (kept && entry.operator) entry.server ??= server;
+    else if (!kept && entry.server === server) delete entry.server;
+  }
+  Services.prefs.setStringPref(accessPref, JSON.stringify(access));
+}
+const keptOperators = () => Object.values(draftAccess()).filter(entry => entry.server).map(entry => entry.operator);
+
 // `routes` are all the grants this computer has left. The conversation client does the same with waiting messages.
 function endAccess(routes) {
   const access = draftAccess();
   for (const [name, entry] of Object.entries(access)) {
     const [service] = name.split(" ");
-    if (!entry.operator || routes.some(route => route.side === "device" && route.host === entry.operator && route.service === service)) continue;
+    if (!entry.operator || entry.server || routes.some(route => route.side === "device" && route.host === entry.operator && route.service === service)) continue;
     dropDrafts(entry);
     delete access[name];
     Services.prefs.setStringPref(accessPref, JSON.stringify(access));
@@ -5152,6 +5163,8 @@ export function initWindow(win) {
       disconnected,
       registered,
       endAccess,
+      keepDrafts,
+      keptOperators,
       refreshAvailability,
       listening,
       event,

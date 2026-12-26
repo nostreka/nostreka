@@ -228,6 +228,8 @@ test("a message waits out a locked Fleet, also across a restart, and leaves once
 
   const locked = await browser(t, disk, remote, false);
   assert.deepEqual([locked.events.length, waits(disk), remote.accepted.size], [0, 1, 0]);
+  // The browser left this computer's Connect server and can return to it.
+  locked.app.endAccess([], ["operator"]);
   locked.app.endAccess([{ side: "device", service: "host", host: "operator" }]);
   locked.connect();
   await until(() => !waits(disk));

@@ -317,9 +317,11 @@ export function start(mark) {
     get("setup").hidden = !!joining || sync.connected;
     get("joining").hidden = !joining;
     get("pending").hidden = step !== "pending" || !!sync.fleet;
-    get("linked").hidden = !sync.fleet && !sync.localUnlocked && !sync.canSetupFleet && !(sync.connected && sync.canDisconnect);
+    get("linked").hidden = !sync.fleet && !sync.connected;
     get("lock").hidden = !sync.fleet && !sync.localUnlocked;
     get("disconnect").hidden = !sync.connected;
+    get("changeServer").hidden = !sync.canLeave;
+    renderLeftServers();
     if (get("linked").hidden) get("account").open = false;
     get("next").disabled = sync.status === "locked";
     if (!joining) step = "sign-in";
@@ -338,6 +340,29 @@ export function start(mark) {
     message("revocations", pending ? t(`Pending revocations (${pending}). Keep the computers that issued it online until cleanup finishes.`,
       `Trwa cofanie dostępu (${pending}). Pozostaw komputery, które go przyznały, online do zakończenia operacji.`) : "");
   }
+
+  let shownServers = "";
+  function renderLeftServers() {
+    const servers = sync.connected ? [] : sync.leftServers;
+    if (shownServers === String(servers)) return;
+    shownServers = String(servers);
+    const box = get("leftServers");
+    box.hidden = !servers.length;
+    box.replaceChildren(...servers.map(server => {
+      const { host } = new URL(server);
+      return line(element("p", t(`Your access on ${host} is saved on this computer.`, `Twój dostęp na ${host} jest zapisany na tym komputerze.`)),
+        button(t(`Return to ${host}`, `Wróć do ${host}`), () => {
+          checkController?.abort();
+          run(() => sync.returnTo(server));
+        }));
+    }));
+  }
+
+  // Leaving can be undone with one click, so it needs no confirmation.
+  get("changeServer").addEventListener("click", () => run(async () => {
+    await sync.leave();
+    get("custom").open = true;
+  }));
 
   get("disconnect").addEventListener("click", () => {
     if (window.confirm(t("Disconnect this computer and remove the operators it approved? Downloaded data stays here.", "Odłączyć ten komputer i usunąć zatwierdzonych przez niego operatorów? Pobrane dane pozostaną tutaj."))) {

@@ -199,8 +199,11 @@ const fleetUnlock = PathUtils.join(PathUtils.profileDir, "nostreka-fleet-unlock.
 async function restoreSaved() {
   const signedOut = callbacks.signedOut();
   if (signedOut && !managed) callbacks.endAccess([]);
-  await broker("restoreSaved", { connect: await IOUtils.exists(fleetUnlock), signedOut }).catch(() => {});
+  await broker("restoreSaved", { connect: await IOUtils.exists(fleetUnlock), signedOut, kept: callbacks.keptOperators() }).catch(() => {});
 }
+
+// Drafts and waiting messages for the computers of a server this profile left stay until it returns there.
+export const keepDrafts = (server, kept) => callbacks?.keepDrafts(server, kept);
 
 async function saveRemotes(list) {
   if (managed) throw new Error();
@@ -472,7 +475,7 @@ export async function connectRoutes(args) {
   // Locking Fleet empties the list too. Only a directory or a sign-out says that access is gone.
   const signedOut = callbacks.signedOut();
   if (signedOut || args.directory) callbacks.endAccess(args.routes);
-  const payload = { ...args, languages, signedOut };
+  const payload = { ...args, languages, signedOut, kept: callbacks.keptOperators() };
   return broker("routes", args.local && localAvailable ? { ...payload, root, personalHome: host.enabled ? home : undefined } : payload);
 }
 

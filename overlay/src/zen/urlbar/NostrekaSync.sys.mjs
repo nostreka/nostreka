@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 import { setTimeout, clearTimeout } from "resource://gre/modules/Timer.sys.mjs";
 import {
-  allHosts, broker, canSwitch, chooseAfterRestart, connectRoutes, ensureClient, host, localOperator, localOperators, managed,
-  protectLocal, readLocal, usingConnect, withdrawHost,
+  allHosts, broker, canSwitch, chooseAfterRestart, connectRoutes, ensureClient, host, keepDrafts, localOperator, localOperators,
+  managed, protectLocal, readLocal, usingConnect, withdrawHost,
 } from "./NostrekaHost.sys.mjs";
 import { Connect, fleetHosts } from "./NostrekaConnect.sys.mjs";
 import {
@@ -21,6 +21,8 @@ const same = (a, b) => canonicalJSON(a) === canonicalJSON(b);
 const file = PathUtils.join(PathUtils.profileDir, "nostreka-connect-device.json");
 // Lock can delete this immediately, even during a queued profile write or shutdown.
 const unlockFile = PathUtils.join(PathUtils.profileDir, "nostreka-fleet-unlock.json");
+// A server this profile left keeps its files beside the current ones, under its address.
+const leftFile = (path, origin) => path.replace(/json$/, encodeURIComponent(origin) + ".json");
 
 const system = Services.appinfo.OS === "Darwin" ? "macOS" : "Linux";
 
@@ -64,6 +66,7 @@ class SidebarSync {
   #watchingNetwork = false;
   #failures = 0;
   #working = false;
+  #leftServers = [];
 
   status = "off";
   pairingError = false;
@@ -154,6 +157,9 @@ class SidebarSync {
   get working() { return this.sharing && this.#working; }
   get synced() { return { ...this.#local?.synced }; }
   get origin() { return this.#client?.origin; }
+  // Servers this profile can return to without a new approval.
+  get leftServers() { return this.#leftServers; }
+  get canLeave() { return this.connected && this.status !== "denied"; }
   get name() { return this.#client?.name; }
   get revision() { return this.#local?.revision ?? 0; }
   get sidebar() { return !!this.#local?.sidebar && this.status !== "denied"; }
@@ -269,7 +275,6 @@ class SidebarSync {
   }
 
   async #restore() {
-    const { signal } = this.#unlock;
     Services.obs.addObserver(() => {
       this.#stopping = true;
       this.#unlock.abort();
@@ -278,6 +283,14 @@ class SidebarSync {
       this.#watch?.abort();
       clearTimeout(this.#timer);
     }, "quit-application-granted");
+    const names = (await IOUtils.getChildren(PathUtils.profileDir)).map(path => PathUtils.filename(path));
+    this.#leftServers = names.map(name => /^nostreka-connect-device\.(.+)\.json$/.exec(name)?.[1])
+      .filter(Boolean).map(decodeURIComponent);
+    await this.#load();
+  }
+
+  async #load() {
+    const { signal } = this.#unlock;
     if (!(await IOUtils.exists(file))) return;
     const { credentials, local } = readLocal((await IOUtils.readJSON(file)).value);
     this.#client = await Connect.restore(credentials, { checkSidebar });
@@ -359,6 +372,8 @@ class SidebarSync {
   begin(server, name, signal) {
     return this.#run(async () => {
       if (this.#client || this.status !== "off") throw new Error("Already connected");
+      const origin = URL.parse(server.trim())?.origin;
+      if (this.#leftServers.includes(origin)) return void await this.#return(origin);
       ensureClient();
       this.#client = await Connect.begin(server, name.trim(), signal, { checkSidebar });
       this.#local = { active: false, joinPending: true, items: {}, revision: 0, issued: {} };
@@ -395,6 +410,71 @@ class SidebarSync {
       this.#client = this.#local = null;
       this.#status("off");
     });
+  }
+
+  // Another server gets its own identity. This one keeps the enrollment, with or without a connection to it.
+  leave() {
+    return this.#run(async () => {
+      if (!this.canLeave) throw new Error("Connect first.");
+      const { origin } = this;
+      if (this.localPair) {
+        await broker("cancelLocalPair", { id: this.localPair.id }).catch(() => {});
+        delete this.#local.pair;
+        await this.#save();
+      }
+      keepDrafts(origin, true);
+      if (await IOUtils.exists(unlockFile)) await IOUtils.move(unlockFile, leftFile(unlockFile, origin));
+      await IOUtils.move(file, leftFile(file, origin));
+      this.#leftServers = [...this.#leftServers, origin];
+      this.#forget();
+      // Without this server only the original assignments can work after a restart.
+      if (canSwitch) chooseAfterRestart(false);
+      if (!managed) await connectRoutes(await this.initialRoutes()).catch(() => {});
+    });
+  }
+
+  returnTo(origin) {
+    return this.#run(async () => {
+      if (this.connected || !this.#leftServers.includes(origin)) throw new Error("Leave the current server first.");
+      await this.#return(origin);
+    });
+  }
+
+  async #return(origin) {
+    const left = leftFile(file, origin), unlock = leftFile(unlockFile, origin);
+    // Check that it opens before it replaces an unfinished sign-in.
+    readLocal((await IOUtils.readJSON(left)).value);
+    if (this.#client) {
+      // The other server may be unreachable. Its request expires on its own.
+      this.#client.cancel().catch(() => {});
+      this.#forget();
+    }
+    await IOUtils.move(left, file);
+    if (await IOUtils.exists(unlock)) await IOUtils.move(unlock, unlockFile);
+    this.#leftServers = this.#leftServers.filter(server => server !== origin);
+    keepDrafts(origin, false);
+    ensureClient();
+    await this.#load();
+    if (!managed) await connectRoutes(await this.initialRoutes()).catch(() => {});
+  }
+
+  #forget() {
+    clearTimeout(this.#timer);
+    this.#unlock.abort();
+    this.#unlock = new AbortController();
+    this.#closeManagement();
+    this.#client?.lock();
+    this.#client = this.#local = this.#latest = this.#fleet = this.#localGrant = this.#remembered = null;
+    this.#legacyManager = this.#verified = this.#statusKey = this.#ticket = null;
+    this.#roster = [];
+    this.#routes = [];
+    this.#editors = [];
+    this.#deferredThreads = [];
+    this.#sought.clear();
+    this.#attached = this.#dirty = this.#working = this.#changesPending = this.routeError = this.pairingError = false;
+    this.#failures = 0;
+    Services.obs.notifyObservers(null, guidanceRevokedTopic);
+    this.#status("off");
   }
 
   start() {

@@ -404,3 +404,52 @@ test("provider updates survive panel changes and only offer a retry after failur
   assert.ok(ui.button("Update 2"));
   assert.equal(starts, 1);
 });
+
+test("a broken provider shows why and offers another check", async () => {
+  const row = { driver: "codex", instanceId: "codex", displayName: "Codex", enabled: true, installed: true,
+    status: "error", problem: "failed", auth: { status: "unknown", canAuthenticate: true } };
+  const reads = [];
+  const ui = await providers(false, async (method, input) => {
+    if (method === "getHostSettings") return {};
+    assert.equal(method, "listProviders");
+    reads.push(input.refresh);
+    return [{ ...row }];
+  });
+  const shown = text => ui.list.querySelectorAll("small").some(node => node.textContent?.startsWith(text));
+  assert.ok(shown("The CLI is installed but doesn’t work."));
+  Object.assign(row, { status: "ready", problem: undefined });
+  await ui.button("Check again").click();
+  assert.equal(reads.at(-1), true);
+  assert.ok(!shown("The CLI is installed") && !ui.button("Check again"));
+});
+
+// The installer finishes before the engine has checked the new CLI. A CLI removed later must offer Install again.
+test("a new CLI stays in progress until the computer has checked it", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  for (const checked of [true, false]) {
+    const row = { driver: "codex", instanceId: "codex", displayName: "Codex", enabled: true, installed: false,
+      status: "warning", problem: "unknown", auth: { status: "unauthenticated" }, setup: { canInstall: true } };
+    let install = { phase: "succeeded" };
+    const ui = await providers(false, async method => {
+      if (method === "getHostSettings") return {};
+      if (method === "listProviders") return [{ ...row }];
+      if (method === "provider.install.start") install = { operationId: "new", phase: "downloading" };
+      return install;
+    });
+    const shown = text => ui.list.querySelectorAll("small").some(node => node.textContent === text);
+    assert.ok(shown("Not installed"));
+    await ui.button("Install").click();
+    assert.ok(shown("Installing…"));
+    install = { operationId: "new", phase: "succeeded" };
+    t.mock.timers.tick(2000);
+    await setImmediate();
+    assert.ok(shown("Checking…") && !shown("Not installed") && !ui.button("Install"));
+    if (checked) row.installed = true;
+    for (let i = 0; i < 31; i++) {
+      t.mock.timers.tick(2000);
+      await setImmediate();
+    }
+    assert.ok(!shown("Checking…"));
+    assert.equal(!!ui.button("Install"), !checked);
+  }
+});

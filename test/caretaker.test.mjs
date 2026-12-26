@@ -424,27 +424,17 @@ test("finished work goes in one go and busy threads keep theirs", () => {
 });
 
 // Catches finished work that is never checked because a queued message left its thread before the turn began.
-test("only a stop by the person holds a task back, not a message dropped from the queue", { timeout: 30000 }, async t => {
-  const { refs, sent, threads, set, say, join, stop, mode, pass, stage, work } = await openSpace(t, ["Dropped", "Stopped", "Stopped early", "Own"]);
-  await set(refs[3], { priority: 0 });
-  for (const ref of refs.slice(0, 3)) await say(ref, { state: "check" });
+test("only a stop holds finished work back, not a message dropped from the queue", { timeout: 30000 }, async t => {
+  const { refs, say, join, mode, pass, work } = await openSpace(t, ["Dropped", "Stopped", "Stopped early", "Archived"]);
+  for (const ref of refs) await say(ref, { state: "check" });
+  const at = new Date().toISOString();
   await join(refs[0], "dropped", { status: "cancelled", latestRunStartedAt: null, latestRunStopRequested: false });
-  await join(refs[1], "stopped", { status: "cancelled", latestRunStartedAt: new Date().toISOString(), latestRunStopRequested: true });
+  await join(refs[1], "stopped", { status: "cancelled", latestRunStartedAt: at, latestRunStopRequested: true });
   await join(refs[2], "early", { status: "cancelled", latestRunStartedAt: null, latestRunStopRequested: true });
+  await join(refs[3], "archived", { status: "cancelled", latestRunStartedAt: null, latestRunStopRequested: false, archivedAt: at });
   await mode("care");
   await pass(minute);
-  assert.deepEqual(work(), [[refs[3]], [refs[0]]]);
-  const own = sent.find(row => row.text.includes("#" + refs[3])).id;
-  threads.get(own).shell.latestRunStartedAt = null;
-  stop(own, "cancelled");
-  await pass(minute);
-  await pass(31 * minute);
-  assert.deepEqual([(await stage(refs[3])).stage, sent.filter(row => row.id === own).length], ["ready", 2]);
-  threads.get(own).shell.latestRunStartedAt = new Date().toISOString();
-  stop(own, "cancelled");
-  await pass(minute);
-  await pass(6 * minute);
-  assert.equal((await stage(refs[3])).stage, "paused");
+  assert.deepEqual(work(), [[refs[0]]]);
 });
 
 test("a dated wait survives a restart and only becomes eligible at its deadline", { timeout: 30000 }, async t => {

@@ -2070,6 +2070,11 @@ async function submit(active, method, params, call) {
     return sent;
   } catch (error) {
     if (view !== active) throw error;
+    // A verified refusal settles even a repeated command. A preparation error only concerns this attempt.
+    if (prepared && error.status === 409 && error.message === "The computer refused the message.") {
+      saveSend(active, earlier === previous ? null : earlier);
+      throw new Error(notSent);
+    }
     if (!prepared || error.refused || (error.status >= 400 && error.status < 500 && error.status !== 410)) {
       saveSend(active, error.refused ? null : previous ?? earlier);
       throw !prepared && error.name !== "AbortError" && (!error.status || error.status === 500 || error.unanswered) ? new Error(notSent) : error;

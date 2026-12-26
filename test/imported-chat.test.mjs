@@ -241,6 +241,48 @@ test("two tabs replying at once share one thread and each text is sent once", { 
   assert.deepEqual(threads.map(row => [row.threadId, row.title, row.originRef]), [[live().threadId, "Pomidory", archive]]);
 });
 
+test("a refused web message stays in the field of a new thread", async t => {
+  const { tet } = importedHome(t);
+  const work = workHost(t);
+  const page = tab(await openPortal(t, { tet, work }));
+  await page.show({ environmentId: "laptop", spaceId: "personal" });
+  page.type("Plan");
+  work.host.client.threads.create = refuseCommand;
+  await assert.rejects(page.send(), /The message wasn’t sent/);
+  assert.equal(page.text(), "Plan");
+  assert.equal(page.field().unconfirmed, false);
+});
+
+function refuseCommand() {
+  throw Object.assign(new Error("Rejected"), { _tag: "OrchestrationDispatchCommandError" });
+}
+
+test("the web distinguishes an engine refusal from a reply already accepted", async t => {
+  const { tet } = importedHome(t);
+  const work = workHost(t);
+  const page = tab(await openPortal(t, { tet, work }));
+  await page.show(chat());
+  page.type("Ile krzaków?");
+  const { threads } = work.host.client, { create } = threads;
+  threads.create = refuseCommand;
+  await assert.rejects(page.send(), /The message wasn’t sent/);
+  assert.equal(page.text(), "Ile krzaków?");
+  assert.equal(page.field().unconfirmed, false);
+
+  // A refusal on retry also settles the earlier attempt with the same IDs.
+  threads.create = async () => { throw new Error("Connection lost"); };
+  await assert.rejects(page.send(), /No confirmation/);
+  assert.equal(page.field().unconfirmed, true);
+  threads.create = refuseCommand;
+  await assert.rejects(page.send(), /The message wasn’t sent/);
+  assert.equal(page.field().unconfirmed, false);
+
+  threads.create = async input => { await create(input); refuseCommand(); };
+  await page.send();
+  assert.deepEqual(texts(work), ["Ile krzaków?"]);
+  assert.equal(page.text(), "");
+});
+
 // Catches a lost answer sent twice: while the host does not list the thread yet, and again after a reload.
 test("an unconfirmed reply is sent once, also after a reload", { timeout: 20_000 }, async t => {
   const { tet } = importedHome(t);
@@ -617,13 +659,16 @@ test("a sent text never looks unsent", { timeout: 20_000 }, async t => {
   const { work, portal, page } = await spacePage(t);
   const shown = await page();
   shown.type("Plan");
-  const gate = Promise.withResolvers(), { call } = work.app;
+  const reached = Promise.withResolvers(), gate = Promise.withResolvers(), { call } = work.app;
   work.app.call = async (id, method, ...rest) => {
-    if (method === "send") await gate.promise;
+    if (method === "send") {
+      reached.resolve();
+      await gate.promise;
+    }
     return call(id, method, ...rest);
   };
   const started = shown.start();
-  await delay(30);
+  await reached.promise;
   await shown.show({ environmentId: "laptop" });
   await shown.show({ mode: "space", spaceId: "personal" });
   assert.equal(shown.text(), "Plan");
@@ -657,14 +702,15 @@ test("a text refused after the person left is free again", { timeout: 20_000 }, 
       await assert.rejects(shown.start(), /No confirmation/, name);
     }
     shown.type("Plan");
-    const gate = Promise.withResolvers(), { call } = work.app;
+    const reached = Promise.withResolvers(), gate = Promise.withResolvers(), { call } = work.app;
     work.app.call = async (id, method, ...rest) => {
       if (method !== refused) return call(id, method, ...rest);
+      reached.resolve();
       await gate.promise;
       throw Object.assign(new Error("No model is ready."), { status: 409 });
     };
     const started = assert.rejects(shown.start(), { message: "No model is ready." }, name);
-    await delay(20);
+    await reached.promise;
     await shown.show({ environmentId: "laptop" });
     const home = { mode: "space", spaceId: "personal" };
     if (back === "before") {

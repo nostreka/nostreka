@@ -134,7 +134,7 @@ export const Message = memo(function Message({ message, flags, links, focus }) {
       onClick={e => run(e.currentTarget, () => request("readNotification", { id: message.notificationId }))}>
       <Bell />{t("Mark as read", "Oznacz jako przeczytane")}</button>}
     {message.queuedRunId && <div className="queue-actions row wrap">
-      <small>{t("Queued", "W kolejce")}</small>
+      <small>{message.held ? t("Not sent", "Nie wysłano") : t("Queued", "W kolejce")}</small>
       {writable && <>
         <button className="accent" onClick={e => run(e.currentTarget, () => links.restore(message))}>
           {t("Withdraw and edit", "Wycofaj i edytuj")}

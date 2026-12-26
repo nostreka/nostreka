@@ -1901,7 +1901,7 @@ async function handle(entry, method, params, current = () => valid(entry)) {
       push(entry, { type: "state", state: await ready(entry) });
       return;
     }
-    case "checkProviders": case "previewFile": case "readThreadResource": case "inspectThread": case "changePermissions": case "editQueued": case "refreshPullRequests": case "workDetail": case "waitingRequests":
+    case "checkProviders": case "previewFile": case "readThreadResource": case "inspectThread": case "changePermissions": case "editQueued": case "resumeQueue": case "refreshPullRequests": case "workDetail": case "waitingRequests":
     case "spaceStorageStatus": case "setSpaceStorage": case "recreateSpaceFolder":
     case "resolveIntegrationAction":
     case "searchSettings": case "memoryPages": case "contactMemory": case "reminders": case "watches": case "changeReminder": case "quietHours": case "backgroundSettings": case "tetModel":

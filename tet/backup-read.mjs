@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { hash } from "node:crypto";
+import { viewer } from "../client/hosts.mjs";
 import { expandTranscript, readAttachment, transcript } from "../client/transcript.mjs";
 import { fail, liveRef } from "../shared/seszat.mjs";
 import { verifyAccess } from "./jobs.mjs";
@@ -28,7 +29,7 @@ export async function readBackup(host, action, { threadId, messageId, fileId }, 
         projection = { ...projection, visibleTurnItems: projection.visibleTurnItems.filter(row => listed(host, row.sourceThreadId)) };
       }
       const expanded = await expandTranscript(client, projection);
-      const { messages } = transcript(expanded, environmentId, host.person?.subject);
+      const { messages } = transcript(expanded, environmentId, viewer(host));
       result = messages.filter(m => !m.guidance && ["user", "assistant"].includes(m.role)).map(m => {
         const { id, role, author, text, createdAt, quote, reply } = m;
         const files = m.files.map(({ id, name, mime, ref }) => ({ id, name, mime, threadId: ref.threadId }));

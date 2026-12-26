@@ -131,7 +131,7 @@ export function createCatalog(lib, hosts, readers = hosts, matterSpace = () => n
       const host = requireAccess(spaceId, live);
       const { projection } = await host.client.threads.getSnapshot(live.threadId, { bounded: true });
       requireAccess(spaceId, live);
-      working = busy(projection.thread) || projection.runs.some(run =>
+      working = busy(projection.thread) || projection.runs.some(run => !run.queueHeld &&
         ["running", "queued", "starting", "waiting"].includes(run.status));
     }
     return review();

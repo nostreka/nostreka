@@ -538,7 +538,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
         item.threadId === ref.threadId && "async-answer:" + item.requestId === answerId);
       if (card) messages.push({ role: "assistant", text: card.questions.map(q => q.question).join("\n").slice(0, 2000) });
     }
-    const running = projection.runs.find(run =>
+    const running = projection.runs.find(run => !run.queueHeld &&
       ["preparing", "queued", "starting", "running", "waiting"].includes(run.status));
     // An asynchronous question may still be open long after the turn that asked it.
     const busyRun = running?.id ?? thread.activeRunId;

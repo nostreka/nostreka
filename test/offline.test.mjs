@@ -423,7 +423,6 @@ test("rewindMessage sends expectedLatestRunId and reports changed when the serve
     ...projection,
     thread: { ...projection.thread, activeProviderThreadId: providerThreadId },
     runs: [{ ...run, providerThreadId }],
-    messages: projection.messages.map(m => m.id === "ask" ? { ...m, senderSubject: "me" } : m),
     providerThreads: [{ id: providerThreadId, threadId, providerSessionId }],
     providerSessions: [{ id: providerSessionId, capabilities }],
     checkpointScopes: [{ id: scopeId, threadId, kind: "root_run" }],

@@ -360,7 +360,7 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
       check();
     }
     const dispatch = freshContext => send(home, ref, message, { create, title, commandId, messageId, automatic, modelSelection, applicationAgentId,
-      freshContext, delivery: targetRunId ? "steer" : queue ? "queue" : "auto", targetRunId, signal });
+      freshContext, fromApp: kind !== "work", delivery: targetRunId ? "steer" : queue ? "queue" : "auto", targetRunId, signal });
     try {
       if (kind === "tet") await assistant.dispatchTurn(s, fresh, dispatch, { commandId });
       else if (!landed) await dispatch(false);

@@ -2,7 +2,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { ORCHESTRATION_V2_WS_METHODS } from "@seszat/contracts";
 import { applyThreadHistoryPage, applyThreadStreamItem, initialThreadStreamState, isEnvironmentAuthorizationError } from "@seszat/sdk";
-import { personalState } from "./hosts.mjs";
+import { personalState, viewer } from "./hosts.mjs";
 import { childOf } from "./inspection.mjs";
 import { expandTranscript, transcript } from "./transcript.mjs";
 import { threadStatus } from "./thread-status.mjs";
@@ -37,7 +37,7 @@ const threadScope = (host, threadId) => JSON.stringify([host.environmentId, host
 export async function savedThread(host, { base, details }) {
   const offline = { threads: { getTurnItem() { throw new Error("Offline."); } } };
   const projection = await expandTranscript(offline, base.projection, undefined, new Map(details)).catch(() => base.projection);
-  const mapped = transcript(projection, host.environmentId, host.person?.subject);
+  const mapped = transcript(projection, host.environmentId, viewer(host));
   for (const message of mapped.messages) message.canReact = false;
   return { ...mapped, ...threadStatus(projection, personalState(host, projection.thread)), hasOlder: !!base.historyCursor, reconnecting: true };
 }
@@ -168,7 +168,7 @@ export function follow(host, threadId, focusId, update, resume, parentThreadId) 
       const projection = await expandTranscript(client, state.projection, undefined, cache);
       if (signal.aborted || !host.ready || !granted(host) || host.generation !== generation) return;
       if (cache !== details) continue;
-      const mapped = transcript(projection, environmentId, host.person?.subject);
+      const mapped = transcript(projection, environmentId, viewer(host));
       if (!host.canReact) for (const message of mapped.messages) message.canReact = false;
       const located = focus && mapped.messages.some(message =>
         message.id === focus && message.ref.threadId === threadId);

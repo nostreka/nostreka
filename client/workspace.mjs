@@ -3384,12 +3384,19 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
           fail(409, "This message is no longer queued.");
         await thread().resumeQueue(v.ref.threadId);
         return;
-      case "editQueued": case "cancelQueued": {
+      case "editQueued": case "promoteQueued": case "cancelQueued": {
         const { targetRunId, messageId } = params;
         const message = v.live.messages.find(row => row.id === messageId);
         if (!v.ref || readOnly(v) || v.live.archived || !targetRunId ||
             message?.queuedRunId !== targetRunId || !same(message.ref, v.ref))
           fail(409, "This message is no longer queued.");
+        if (method === "promoteQueued") {
+          if (!hasThread(v) || !message.promoteToRunId || params.activeRunId !== message.promoteToRunId)
+            fail(409, "This message cannot be sent now.");
+          await thread().dispatch({ type: "queued-message.promote-to-steer", commandId: randomUUID(),
+            threadId: v.ref.threadId, queuedRunId: targetRunId, targetRunId: message.promoteToRunId });
+          return;
+        }
         if (method === "editQueued") {
           const { text } = params;
           const original = v.stream?.projection()?.messages.find(row => row.id === messageId && row.threadId === v.ref.threadId);

@@ -288,3 +288,67 @@ test("a held message leaves the thread idle and stays in the owner's queue", () 
   assert.deepEqual([queued.running, queued.activity, queued.messages[0].queuedRunId, queued.messages[0].held], [true, "queued", "run", undefined]);
   assert.equal(show(true, "guest").messages[0].queuedRunId, undefined);
 });
+
+test("Send now targets the active provider turn and never skips compaction", () => {
+  const thread = { id: "thread", modelSelection: { model: "test" } };
+  const active = { id: "run", threadId: thread.id, status: "running", activeAttemptId: "attempt", rootNodeId: "root", userMessageId: "ask" };
+  const queued = { id: "next", threadId: thread.id, status: "queued", userMessageId: "later" };
+  const prompt = { id: "ask", threadId: thread.id, role: "user", createdBy: "user", text: "Hi", attachments: [],
+    createdAt: "2026-01-01T00:00:00Z" };
+  const turn = { id: "turn", nodeId: "root", runAttemptId: active.activeAttemptId, status: "running" };
+  const turns = { supportsActiveSteering: true };
+  const projection = { thread, runs: [active, queued], messages: [prompt, { ...prompt, id: "later", text: "Update" }],
+    runtimeRequests: [], visibleTurnItems: [], turnItems: [], providerTurns: [turn],
+    providerSessions: [{ id: "session", capabilities: { turns } }] };
+  const target = subject => transcript(projection, "home", subject).messages.find(m => m.id === "later")?.promoteToRunId;
+  assert.equal(target(), "run");
+  assert.equal(target("guest"), undefined);
+  turns.supportsActiveSteering = false;
+  assert.equal(target(), undefined);
+  Object.assign(turns, { supportsInterrupt: true, supportsSteeringByInterruptRestart: true });
+  assert.equal(target(), "run");
+  turn.inputAccepted = false;
+  assert.equal(target(), undefined);
+  turn.inputAccepted = true;
+  projection.turnItems.push({ type: "compaction", status: "running", runId: active.id, providerTurnId: "other" });
+  assert.equal(target(), "run");
+  projection.turnItems[0].providerTurnId = turn.id;
+  assert.equal(target(), undefined);
+  projection.turnItems[0].status = "completed";
+  assert.equal(target(), "run");
+  prompt.text = "/compact";
+  assert.equal(target(), undefined);
+  active.status = "starting";
+  assert.equal(target(), undefined);
+  prompt.text = "Hi";
+  assert.equal(target(), "run");
+  queued.freshContext = true;
+  assert.equal(target(), undefined);
+});
+
+test("a rejected promotion keeps the original queue entry and a stale click cannot target another turn", async t => {
+  const { workspace } = await import("../build/seszat/client/workspace.mjs");
+  const thread = { id: "thread" }, environmentId = "home", commands = [];
+  const host = { environmentId, ready: true, generation: 1, controller: new AbortController(), projects: [],
+    threads: new Map([[thread.id, thread]]), config: { environment: { capabilities: {} }, providers: [], settings: {} },
+    client: { threads: { async dispatch(command) { commands.push(command); throw new Error("Rejected"); } } } };
+  let update;
+  const app = workspace({ hosts: new Map([[environmentId, host]]), native: true, emit() {},
+    followThread(_, threadId, focus, handle) {
+      update = handle;
+      return { threadId, stop() {}, promptSuggestion() {}, projection: () => ({ thread, runs: [] }) };
+    } });
+  t.after(() => app.dispose());
+  await app.open({ id: "view", environmentId, threadId: thread.id });
+  const row = { id: "later", ref: { environmentId, threadId: thread.id }, queuedRunId: "queued", promoteToRunId: "active",
+    files: [{ id: "file", name: "notes.txt" }] };
+  const messages = [{ ...row, id: "first", queuedRunId: "first-run", files: [] }, row];
+  const original = structuredClone(messages);
+  update({ messages });
+  const send = activeRunId => app.call("view", "promoteQueued", { messageId: row.id, targetRunId: "queued", activeRunId });
+  await assert.rejects(send("previous"), { status: 409 });
+  await assert.rejects(send("active"), /Rejected/);
+  assert.deepEqual(commands, [{ type: "queued-message.promote-to-steer", commandId: commands[0].commandId,
+    threadId: thread.id, queuedRunId: "queued", targetRunId: "active" }]);
+  assert.deepEqual(messages, original);
+});

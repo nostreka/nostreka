@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 import {
   AgentAttachmentCreateUploadUrlInput, AuthOrchestrationReadScope, ChatAttachmentId,
-  getProviderAttachmentLimitError, isProviderNativeSubagentThread, isProviderSendTurnSupportedImageMimeType,
-  PROVIDER_SEND_TURN_MAX_FILE_BYTES, secretRequestPageUrl, sessionGrantsScope, WS_METHODS,
+  getProviderAttachmentLimitError, isCompactionCommandMessage, isProviderNativeSubagentThread, isProviderSendTurnSupportedImageMimeType,
+  latestProviderTurnForAttempt, PROVIDER_SEND_TURN_MAX_FILE_BYTES, secretRequestPageUrl, sessionGrantsScope, WS_METHODS,
 } from "@seszat/contracts";
 import * as Schema from "effect/Schema";
 import { activeRunStatuses, supersededWork, turnFolds } from "./t3/turnFolds.mjs";
@@ -353,6 +353,25 @@ function activity(item, checkpoints) {
   if (label) return { label, status };
 }
 
+// A queued message targets one specific turn. Never use Send now to skip compaction.
+function canPromote({ thread, providerThreads, providerSessions, providerTurns, turnItems }, run, prompt) {
+  if (!run || run.status === "queued" || run.status === "waiting" || (prompt && isCompactionCommandMessage(prompt))) return false;
+  const turn = latestProviderTurnForAttempt((providerTurns ?? []).filter(t => t.nodeId === run.rootNodeId), run.activeAttemptId);
+  if (turn?.inputAccepted === false || turnItems.some(item =>
+    (turn && item.providerTurnId === turn.id && item.type === "compaction" && item.status === "running") ||
+    (item.runId === run.id && item.type === "run_interrupt_request" && item.status !== "cancelled"))) return false;
+  const id = run.providerThreadId ?? thread.activeProviderThreadId;
+  const provider = providerThreads?.find(p => p.id === id) ??
+    providerThreads?.find(p => p.appThreadId === thread.id && p.providerSessionId != null);
+  const session = provider?.providerSessionId != null ? providerSessions?.find(s => s.id === provider.providerSessionId) :
+    providerSessions?.findLast(s => s.status !== "stopped" && s.status !== "error");
+  const turns = session?.capabilities.turns;
+  if (turns && !turns.supportsActiveSteering && !(turns.supportsInterrupt && turns.supportsSteeringByInterruptRestart)) return false;
+  // Seszat can hold the steer until a starting provider attaches.
+  if (run.status === "preparing" || run.status === "starting") return true;
+  return !!turns && turn?.status === "running";
+}
+
 export function ownQueuedMessage(run, message, subject) {
   return run && !run.startedAt && !run.workStartedAt && ownPrompt(run, message, subject);
 }
@@ -576,6 +595,10 @@ export function transcript(projection, environmentId, subject) {
   // in the live stream after snapshots have dropped the message and its files.
   const pending = new Map(runs.filter(r => (r.status === "queued" || r.status === "cancelled") &&
     ownQueuedMessage(r, byId.get(r.userMessageId), subject)).map(r => [r.userMessageId, r]));
+  const run = runs.findLast(r => r.threadId === thread.id && activeRunStatuses.has(r.status) && r.status !== "queued") ??
+    // Nothing starts a held message until the person sends it or writes again.
+    runs.find(r => r.threadId === thread.id && r.status === "queued" && !r.queueHeld);
+  const promote = !tet && pending.size && canPromote(projection, run, byId.get(run?.userMessageId));
   const itemized = new Set(projection.turnItems.filter(isMessage).map(item => item.messageId));
   for (const message of byId.values()) {
     if (seen.has(message.id) || (itemized.has(message.id) && !pending.has(message.id))) continue;
@@ -617,17 +640,17 @@ export function transcript(projection, environmentId, subject) {
       for (const group of groups) group.before = row.ref;
       groups = [];
       if (row.role === "user" && !row.agent && row.ref.threadId === thread.id && failed.has(row.id)) row.failed = true;
-      if (queued) Object.assign(row, { queuedRunId: queued.id, ...(queued.queueHeld && { held: true }) });
-      else if (row.ref.threadId === thread.id && !row.streaming && !row.fold && !row.attempt &&
+      if (queued) {
+        row.queuedRunId = queued.id;
+        if (queued.queueHeld) row.held = true;
+        if (promote && !queued.freshContext && queued.outputSchema === undefined) row.promoteToRunId = run.id;
+      } else if (row.ref.threadId === thread.id && !row.streaming && !row.fold && !row.attempt &&
           (row.role === "assistant" ? !interim.has(row) : row.role === "user" && fromOthers(row, byId.get(row.id), subject)))
         row.incoming = true;
       messages.push(row);
     }
   }
 
-  const run = runs.findLast(r => r.threadId === thread.id && activeRunStatuses.has(r.status) && r.status !== "queued") ??
-    // Nothing starts a held message until the person sends it or writes again.
-    runs.find(r => r.threadId === thread.id && r.status === "queued" && !r.queueHeld);
   // Only Tet's last turn can be tried again, with the person's own message. An answer belongs to its closed question.
   if (tet && !run && latest?.status === "failed") {
     const failure = messages.findLast(m => m.error?.runId === latest.id);

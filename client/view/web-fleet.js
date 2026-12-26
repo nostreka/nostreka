@@ -11,8 +11,9 @@ function relDay(ts) {
   const diff = Date.now() - ts;
   if (diff < 60_000) return t("just now", "przed chwilą");
   if (diff < 3_600_000) return t(`${Math.floor(diff / 60_000)}m ago`, `${Math.floor(diff / 60_000)} min temu`);
-  if (diff < 86_400_000) return t("today", "dzisiaj");
-  if (diff < 2 * 86_400_000) return t("yesterday", "wczoraj");
+  const midnight = new Date().setHours(0, 0, 0, 0);
+  if (ts >= midnight) return t("today", "dzisiaj");
+  if (ts >= new Date(midnight - 1).setHours(0, 0, 0, 0)) return t("yesterday", "wczoraj");
   return date(new Date(ts));
 }
 

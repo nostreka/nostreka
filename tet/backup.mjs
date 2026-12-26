@@ -173,9 +173,17 @@ export function createBackup(dir, { storageHostId, rootId }, { hosts, work, lib,
     await save();
   }
 
+  // Remote errors can contain private text and signed URLs.
+  function warn(environmentId, threadId, operation, error) {
+    const status = Number.isInteger(error?.status) ? error.status : undefined;
+    const kind = status === 504 ? "TimeoutError" :
+      ["TimeoutError", "AbortError", "TypeError", "RangeError"].includes(error?.name) ? error.name : "Error";
+    console.warn("Backup failed", { environmentId, threadId, operation, kind, status });
+  }
+
   async function exportThreads(store) {
     const sources = new Map([...work.list(), ...hosts.values()].map(host => [host.environmentId, host]));
-    const listings = [];
+    const listings = new Map();
     const parents = new Map();
     for (const [environmentId, host] of sources) {
       signal.throwIfAborted();
@@ -188,16 +196,20 @@ export function createBackup(dir, { storageHostId, rootId }, { hosts, work, lib,
       try {
         const rows = await read("backupThreads", {});
         for (const row of rows) parents.set(key(environmentId, row.id), row.parent);
-        listings.push({ environmentId, rows, read, status });
-      } catch { status.failed = true; }
+        listings.set(environmentId, { rows, read, status });
+      } catch (error) {
+        status.failed = true;
+        warn(environmentId, undefined, "backupThreads", error);
+      }
     }
     // A subagent follows its parent, including across paired machines.
     let partial = false;
-    for (const { environmentId, rows, read, status } of listings) {
+    for (const [environmentId, { rows, read, status }] of listings) {
       status.failed = false;
-      for (const row of rows) {
+      threads: for (const row of rows) {
         signal.throwIfAborted();
         const sentBefore = sent.size;
+        let operation = "parent";
         try {
           let ref = liveRef(environmentId, row.id);
           const seen = new Set();
@@ -205,13 +217,23 @@ export function createBackup(dir, { storageHostId, rootId }, { hosts, work, lib,
             const id = key(ref.environmentId, ref.threadId);
             const parent = parents.get(id);
             if (parent === false) break;
+            // Only a successful listing can establish that a parent is gone.
+            if (parent === null || (!parents.has(id) && listings.has(ref.environmentId))) continue threads;
             if (seen.has(id) || !parent) throw new Error("Parent unavailable.");
             seen.add(id);
             ref = parent;
           }
+          operation = "space";
           const spaceId = lib.spaceOf(ref) ?? "personal";
-          await exportThread(store, environmentId, row, spaceId, read);
-        } catch {
+          operation = "export";
+          await exportThread(store, environmentId, row, spaceId, async (action, params) => {
+            operation = action;
+            const result = await read(action, params);
+            operation = "write";
+            return result;
+          });
+        } catch (error) {
+          warn(environmentId, row.id, operation, error);
           status.failed = true;
           if (sent.size > sentBefore) partial = true;
           // Every further read of an unreachable computer would wait for its own timeout.

@@ -75,6 +75,8 @@ test("a paired home exports and restores visible history even when an attachment
   const fileId = "old-" + randomUUID();
   const removedId = "pending-" + randomUUID();
   let assetStatus = 503;
+  let gap = false, timeout = false;
+  const orphan = { id: "orphan", lineage: { relationshipToParent: "subagent", parentThreadId: "deleted" } };
   function source(environmentId, id) {
     const url = "https://synthetic.invalid";
     const thread = { id, title: id, createdAt, updatedAt: createdAt, modelSelection: {}, archivedAt: id === "old" ? createdAt : null };
@@ -94,9 +96,22 @@ test("a paired home exports and restores visible history even when an attachment
       client: { httpBaseUrl: url, getState: () => ({ phase: "connected", environmentId, generation: 1 }),
         getSessionState: () => ({ authenticated: true, scopes: ["orchestration:read"] }), getDescriptor: () => ({ environmentId }),
         rpc: (_, { resource }) => ({ relativeUrl: "/api/assets/a.b/" + resource.attachmentId + ".bin" }),
-        threads: { list: () => [thread, { id: "foreign", ownerSubject: "someone", title: secret }],
-          getSnapshot: requested => ({ projection: requested === id ? projection :
-            { ...projection, thread: { id: requested, ownerSubject: "someone" } } }) } } };
+        threads: { list: () => [thread, orphan, { id: "foreign", ownerSubject: "someone", title: secret }],
+          getSnapshot(requested, { bounded }) {
+            if (requested !== id) return { projection: { ...projection, thread: { id: requested, ownerSubject: "someone" } } };
+            if (id !== "old") return { projection };
+            assert.equal(bounded, true);
+            return { projection: { ...projection, messages: projection.messages.slice(1), turnItems: [], visibleTurnItems: [] },
+              historyCursor: "recent", hasMoreHistory: true };
+          },
+          getHistoryPage(requested, { cursor, throughEntryId }) {
+            assert.equal(requested, "old");
+            if (timeout) throw Object.assign(new Error(secret), { _tag: "SeszatHttpError", reason: "timeout" });
+            if (cursor === "recent" && !throughEntryId)
+              return { items: [], messages: [], hasMoreHistory: true, nextCursor: gap ? "recent" : "older" };
+            return { items: projection.visibleTurnItems, messages: projection.messages.slice(0, 1),
+              detached: !!throughEntryId, hasMoreHistory: false };
+          } } } };
   }
   const home = source("home", "tet"), host = source("work", "old");
   const call = channel(t, server => serveWork(server, ":memory:", "grant", host), workClient);
@@ -109,13 +124,27 @@ test("a paired home exports and restores visible history even when an attachment
     return backup.status();
   };
   await assert.rejects(call("backupMessages", { threadId: "foreign" }), { status: 403 });
+  const warnings = t.mock.method(console, "warn", () => {});
+  timeout = true;
+  assert.ok((await run()).hosts.find(h => h.environmentId === "work").failed);
+  assert.deepEqual(warnings.mock.calls[0].arguments, ["Backup failed", {
+    environmentId: "work", threadId: "old", operation: "backupMessages", kind: "TimeoutError", status: 504,
+  }]);
+  timeout = false;
+  gap = true;
+  assert.ok((await run()).hosts.find(h => h.environmentId === "work").failed);
+  assert.equal(fs.readdirSync(join(root, "threads")).length, 1);
+  gap = false;
   const failed = (await run()).hosts.find(h => h.environmentId === "work");
   assert.ok(failed.failed);
   assert.equal(failed.at, undefined);
+  assert.deepEqual(warnings.mock.calls.map(({ arguments: [, row] }) => [row.threadId, row.operation]),
+    [["old", "backupMessages"], ["old", "backupMessages"], ["old", "backupFile"]]);
+  assert.doesNotMatch(JSON.stringify(warnings.mock.calls.map(call => call.arguments)), /Magnolia|notes.txt|In bloom/);
   assetStatus = 404;
   const first = await run();
   assert.equal(first.error, null);
-  assert.ok(first.snapshotAt && first.hosts.every(row => row.at));
+  assert.ok(first.snapshotAt && first.hosts.every(row => row.at && !row.failed));
   const names = fs.readdirSync(join(root, "threads"));
   assert.equal(names.length, 2);
   assert.deepEqual(fs.readdirSync(join(root, "home")).sort(), ["tasks.db", "tet.sqlite"]);
@@ -131,7 +160,12 @@ test("a paired home exports and restores visible history even when an attachment
   const renamed = await run();
   assert.equal(names.filter((name, i) => fs.statSync(join(root, "threads", name)).ino !== before[i]).length, 1);
   host.ready = false;
-  assert.equal((await run()).hosts.find(h => h.environmentId === "work").at, renamed.hosts.find(h => h.environmentId === "work").at);
+  // A missing listing is not proof that the parent was deleted.
+  orphan.delegatedFrom = { environmentId: "work", threadId: "old" };
+  const offline = await run();
+  assert.equal(offline.hosts.find(h => h.environmentId === "work").at, renamed.hosts.find(h => h.environmentId === "work").at);
+  assert.ok(offline.hosts.find(h => h.environmentId === "home").failed);
+  assert.equal(warnings.mock.calls.at(-1).arguments[1].operation, "parent");
   for (const name of fs.readdirSync(root, { recursive: true })) {
     const path = join(root, name);
     if (fs.statSync(path).isFile()) assert.equal(fs.readFileSync(path).includes(secret), false);

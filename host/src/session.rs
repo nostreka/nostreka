@@ -1810,7 +1810,10 @@ pub fn run_session(
             verify(&mut conn, &service.secret)?;
             service.identify(&mut conn)?
         };
-        return LocalTet::new(&service, &host, false)?.serve(tet_lock, pidfd.raw_fd());
+        let tet = LocalTet::new(&service, &host, false)?;
+        // Tet runs without its log when the file cannot be opened.
+        let _ = crate::service::keep_log(tet.folder.join("tet.log"));
+        return tet.serve(tet_lock, pidfd.raw_fd());
     }
 
     let lock_flags = if attach_only {

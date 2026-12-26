@@ -7,6 +7,22 @@ import { fail, liveRef } from "../shared/seszat.mjs";
 import { verifyAccess } from "./jobs.mjs";
 import { listed, listThreads, ownsThread } from "./lineage.mjs";
 
+// Files of the conversation each host read last. Finding one again would page through a long history.
+const recentFiles = new WeakMap();
+const fileKey = (threadId, messageId, fileId) => JSON.stringify([threadId, messageId, fileId]);
+
+// A busy computer can miss the SDK's time limit on one of many pages.
+async function historyPage(client, threadId, cursor, signal) {
+  for (let attempt = 1; ; attempt++) {
+    signal?.throwIfAborted();
+    try {
+      return await client.threads.getHistoryPage(threadId, { cursor });
+    } catch (error) {
+      if (attempt === 3 || error?._tag !== "SeszatHttpError" || error.reason !== "timeout") throw error;
+    }
+  }
+}
+
 // Read compact pages instead of fetching every tool result in a single snapshot.
 // Merge once so replies and publications can refer across page boundaries.
 async function fullHistory(client, { projection, historyCursor, hasMoreHistory }, signal) {
@@ -15,10 +31,9 @@ async function fullHistory(client, { projection, historyCursor, hasMoreHistory }
   const older = [];
   const messages = new Map(projection.messages.map(message => [message.id, message]));
   for (;;) {
-    signal?.throwIfAborted();
     if (!historyCursor || seen.has(historyCursor)) fail(502, "Incomplete thread history.");
     seen.add(historyCursor);
-    const page = await client.threads.getHistoryPage(projection.thread.id, { cursor: historyCursor });
+    const page = await historyPage(client, projection.thread.id, historyCursor, signal);
     if (page.detached) fail(502, "Incomplete thread history.");
     older.push(...page.items);
     for (const message of page.messages ?? []) if (!messages.has(message.id)) messages.set(message.id, message);
@@ -54,7 +69,9 @@ async function read(host, action, { threadId, messageId, fileId }, signal, conve
     const { thread } = snapshot.projection;
     if (thread.id !== threadId || thread.deletedAt || !ownsThread(host, thread)) fail(403, "Conversation unavailable.");
     if (action === "backupFile") {
-      result = await readAttachment(host, { ...liveRef(environmentId, threadId), messageId, fileId }, { signal, allowMissing: true });
+      result = await readAttachment(host, { ...liveRef(environmentId, threadId), messageId, fileId }, {
+        signal, allowMissing: true, known: recentFiles.get(host)?.get(fileKey(threadId, messageId, fileId)),
+      });
     } else {
       let projection = await fullHistory(client, snapshot, signal);
       if (projection.visibleTurnItems.some(row => row.sourceThreadId !== threadId)) {
@@ -63,6 +80,7 @@ async function read(host, action, { threadId, messageId, fileId }, signal, conve
       }
       const expanded = await expandTranscript(client, projection);
       const { messages } = transcript(expanded, environmentId, viewer(host));
+      recentFiles.set(host, new Map(messages.flatMap(m => m.files.map(file => [fileKey(file.ref.threadId, m.id, file.id), file]))));
       result = messages.filter(m => !m.guidance && ["user", "assistant"].includes(m.role)).map(m => {
         const { id, role, author, text, createdAt, quote, reply } = m;
         const files = m.files.map(({ id, name, mime, ref }) => ({ id, name, mime, threadId: ref.threadId }));

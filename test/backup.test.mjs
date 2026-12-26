@@ -75,7 +75,7 @@ test("a paired home exports and restores visible history even when an attachment
   const fileId = "old-" + randomUUID();
   const removedId = "pending-" + randomUUID();
   let assetStatus = 503;
-  let gap = false, timeout = false;
+  let gap = false, timeout = false, slowPages = 0, fileSearches = 0;
   const orphan = { id: "orphan", lineage: { relationshipToParent: "subagent", parentThreadId: "deleted" } };
   function source(environmentId, id) {
     const url = "https://synthetic.invalid";
@@ -106,7 +106,8 @@ test("a paired home exports and restores visible history even when an attachment
           },
           getHistoryPage(requested, { cursor, throughEntryId }) {
             assert.equal(requested, "old");
-            if (timeout) throw Object.assign(new Error(secret), { _tag: "SeszatHttpError", reason: "timeout" });
+            if (throughEntryId) fileSearches++;
+            if (timeout || slowPages-- > 0) throw Object.assign(new Error(secret), { _tag: "SeszatHttpError", reason: "timeout" });
             if (cursor === "recent" && !throughEntryId)
               return { items: [], messages: [], hasMoreHistory: true, nextCursor: gap ? "recent" : "older" };
             return { items: projection.visibleTurnItems, messages: projection.messages.slice(0, 1),
@@ -142,7 +143,10 @@ test("a paired home exports and restores visible history even when an attachment
     [["old", "backupMessages"], ["old", "backupMessages"], ["old", "backupFile"]]);
   assert.doesNotMatch(JSON.stringify(warnings.mock.calls.map(call => call.arguments)), /Magnolia|notes.txt|In bloom/);
   assetStatus = 404;
+  // One slow page must not cost a long conversation its export, nor each file another walk through the history.
+  slowPages = 2;
   const first = await run();
+  assert.equal(fileSearches, 0);
   assert.equal(first.error, null);
   assert.ok(first.snapshotAt && first.hosts.every(row => row.at && !row.failed));
   const names = fs.readdirSync(join(root, "threads"));

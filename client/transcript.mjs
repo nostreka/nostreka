@@ -804,7 +804,8 @@ export async function readAsset(host, relativeUrl, { write, signal, allowMissing
   return write ? { size } : { base64: Buffer.concat(chunks).toString("base64") };
 }
 
-export async function readAttachment(host, ref, { write, signal, version, allowMissing = false } = {}) {
+// `known` is the file's entry when the caller has already read the thread's transcript.
+export async function readAttachment(host, ref, { write, signal, version, allowMissing = false, known } = {}) {
   try {
     const { client } = host;
     if (ref.source !== "seszat" || !validId(ref.fileId) || !ref.messageId ||
@@ -812,7 +813,7 @@ export async function readAttachment(host, ref, { write, signal, version, allowM
         (await client.getDescriptor()).environmentId !== ref.environmentId ||
         !sessionGrantsScope(await client.getSessionState(), AuthOrchestrationReadScope))
       throw new Error();
-    const file = await findFile(client, ref);
+    const file = known ?? await findFile(client, ref);
     if (!file || (file.version && !belongsToThread(file.id, ref.threadId)) ||
         (version !== undefined && (!file.publishedHeight || file.version !== version))) throw new Error();
     const { relativeUrl } = await client.rpc(WS_METHODS.assetsCreateUrl, {

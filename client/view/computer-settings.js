@@ -48,6 +48,27 @@ export function computerSettings({
     unavailable: t("Unavailable", "Niedostępny"),
     warning: t("Needs attention", "Wymaga uwagi"),
     error: t("Unavailable", "Niedostępny"),
+    checking: t("Checking…", "Sprawdzam…"),
+  };
+  const problems = {
+    credentials: t("Couldn’t read the saved sign-in on this computer. Unlock its keychain and check again, or sign in again.",
+      "Nie udało się odczytać zapisanego logowania na tym komputerze. Odblokuj pęk kluczy i sprawdź ponownie albo zaloguj się jeszcze raz."),
+    tokenSharing: t("ChatGPT isn’t sharing access with Codex. Sign in again and allow it.",
+      "ChatGPT nie udostępnia Codexowi dostępu. Zaloguj się ponownie i wyraź na to zgodę."),
+    path: t("The CLI file set for this provider is missing or can’t run. Correct its path in Seszat on this computer.",
+      "Brakuje pliku CLI ustawionego dla tego dostawcy albo nie da się go uruchomić. Popraw jego ścieżkę w Seszat na tym komputerze."),
+    plan: t("This account needs a paid plan. Upgrade it or sign in with another one.",
+      "To konto wymaga płatnego planu. Zmień plan albo zaloguj się na inne konto."),
+    server: t("Couldn’t reach this provider’s server. Check that it’s running and its address in Seszat is correct.",
+      "Brak połączenia z serwerem tego dostawcy. Sprawdź, czy działa i czy jego adres w Seszat jest poprawny."),
+    blocked: t("macOS blocks this CLI. Reinstall it on this computer.",
+      "macOS blokuje to CLI. Zainstaluj je od nowa na tym komputerze."),
+    timeout: t("The CLI didn’t respond in time.", "CLI nie odpowiedziało na czas."),
+    failed: t("The CLI is installed but doesn’t work. If checking again doesn’t help, reinstall it on this computer.",
+      "CLI jest zainstalowane, ale nie działa. Jeśli ponowne sprawdzenie nie pomoże, zainstaluj je od nowa na tym komputerze."),
+    unverified: t("Couldn’t confirm the sign-in.", "Nie udało się potwierdzić logowania."),
+    unknown: t("The provider reports a problem. See the details in Seszat on this computer.",
+      "Dostawca zgłasza problem. Szczegóły zobaczysz w Seszat na tym komputerze."),
   };
 
   // One switcher and one live channel for all per-computer sections. A page
@@ -217,6 +238,9 @@ export function computerSettings({
   let setup, progressTimer;
   const updating = row => ["queued", "running"].includes(row.updateState?.status);
   const installing = state => ["downloading", "extracting", "verifying"].includes(state?.phase);
+  // The computer still checks a new CLI after its installer finishes. A CLI removed later must not look like that.
+  const checkingCli = row => row.problem === "checking" || (!row.installed && row.install?.phase === "succeeded"
+    && Date.now() < setup.installs.get(row.instanceId));
 
   autoUpdate.addEventListener("change", async () => {
     const current = panel, checked = autoUpdate.checked;
@@ -236,7 +260,7 @@ export function computerSettings({
 
   async function readProviders(refresh, current = panel, capabilities, background = false) {
     if (capabilities?.methods.includes("createProviderInstance")) {
-      setup = { pending: new Map(), errors: new Map(), items: new Map() };
+      setup = { pending: new Map(), errors: new Map(), items: new Map(), installs: new Map() };
     }
     if (background && reading) {
       setup.refreshPending = true;
@@ -286,7 +310,11 @@ export function computerSettings({
         setup.rows = rows;
         const waiting = waitingForSignIn(rows);
         if (!waiting) signIns.delete(computer);
-        const maintaining = rows.some(row => updating(row) || installing(row.install));
+        for (const { instanceId, install } of rows) {
+          if (installing(install)) setup.installs.set(instanceId, Infinity);
+          else if (setup.installs.get(instanceId) === Infinity) setup.installs.set(instanceId, Date.now() + 60_000);
+        }
+        const maintaining = rows.some(row => updating(row) || installing(row.install) || checkingCli(row));
         if (maintaining || waiting) {
           progressTimer = setTimeout(() => {
             if (panel !== current || !setup || (!maintaining && Date.now() >= signIns.get(computer)?.until)) return;
@@ -334,7 +362,7 @@ export function computerSettings({
   function maintenanceState(row) {
     return JSON.stringify([row.status, row.auth.status, row.auth.canAuthenticate, row.auth.canLogout,
       row.auth.action?.elicitationId, row.updateState, row.install, row.installed, row.version, row.versionAdvisory,
-      setup.pending.get(row.driver), setup.errors.get(row.instanceId)]);
+      row.problem, checkingCli(row), setup.pending.get(row.driver), setup.errors.get(row.instanceId)]);
   }
 
   async function maintain(row, method, input) {
@@ -349,6 +377,7 @@ export function computerSettings({
     }
     try {
       await current.request(method, input);
+      if (current === panel && method === "provider.install.start") setup.installs.set(instanceId, Infinity);
     } catch {
       if (current !== panel) return;
       setup.errors.set(instanceId, update
@@ -365,9 +394,10 @@ export function computerSettings({
   function maintenance(row, item, actions) {
     const { instanceId, driver, updateState, install, versionAdvisory: advisory } = row;
     const pending = setup.pending.get(driver);
-    const checking = pending === "update" && !updating(row); // The computer hasn't said yet whether it waits or runs.
-    const running = updating(row) || checking;
     const active = installing(install);
+    // After Update is pressed, the computer hasn't said yet whether it waits or runs.
+    const checking = !updating(row) && (pending === "update" || (!pending && !active && checkingCli(row)));
+    const running = updating(row) || checking;
     const failed = install?.phase === "failed" || updateState?.status === "failed";
     if (running || active || pending) {
       const progress = element("div");
@@ -681,7 +711,8 @@ export function computerSettings({
   function providerItem(row) {
     const { instanceId, driver, displayName, origin, enabled, installed, status, availability } = row;
     const missingSdk = driver === "claudeAgent" && availability === "unavailable";
-    const state = missingSdk ? "missingSdk" : !enabled || status === "disabled" ? "disabled" : !installed ? "missing"
+    const state = missingSdk ? "missingSdk" : !enabled || status === "disabled" ? "disabled"
+      : row.problem === "checking" ? "checking" : !installed ? "missing"
       : row.auth.status === "unauthenticated" ? "login" : availability === "unavailable" ? "unavailable"
       : status === "ready" ? "ready" : status === "warning" ? "warning" : "error";
     const item = element("li");
@@ -712,7 +743,7 @@ export function computerSettings({
     menu.className = "actions";
     more.append(element("summary", t("Manage", "Zarządzaj")), menu);
     const entry = { item };
-    const busy = setup && enabled && !row.applicationOnly && (updating(row) || installing(row.install) || setup.pending.has(driver));
+    const busy = setup && enabled && !row.applicationOnly && (updating(row) || installing(row.install) || checkingCli(row) || setup.pending.has(driver));
     item.append(name);
     if (!busy) item.append(badge);
     if (setup) {
@@ -730,6 +761,14 @@ export function computerSettings({
       if (!setup || installed || row.auth.action) {
         (again ? menu : actions).append(button(again ? t("Sign in again", "Zaloguj ponownie") : t("Sign in", "Zaloguj"), entry.login));
       }
+    }
+    // Not installed and signed out already say what is wrong, unless there is a more exact reason.
+    const reason = ["error", "warning"].includes(state) || ["path", "tokenSharing"].includes(row.problem) ? problems[row.problem] : null;
+    if (!busy && reason) {
+      const hint = element("small", reason);
+      hint.className = "provider-hint";
+      item.append(hint);
+      if (!row.applicationOnly) actions.append(button(t("Check again", "Sprawdź ponownie"), () => readProviders(true)));
     }
     if (enabled && !row.applicationOnly && row.auth.canLogout) menu.append(button(t("Sign out", "Wyloguj"), () =>
       providerAction("provider.auth.logout", { instanceId })));

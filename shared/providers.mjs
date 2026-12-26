@@ -9,13 +9,33 @@ function check(valid) {
   if (!valid) throw new Error("Invalid provider request.");
 }
 
-function providerRow({ instanceId, driver, displayName, enabled, installed, auth, status, availability, usageLimits, setup,
-    version, installedVersion, versionAdvisory, updateState, applicationOnly, mcpStartupFailures, usageAccounts }) {
+// Engine messages can name private paths, accounts and raw errors, so only a known reason leaves the host.
+const problems = [
+  ["checking", /has not been checked in this session yet|^Checking .* availability\.+$/],
+  ["credentials", /could not read its local credentials/],
+  ["tokenSharing", /token sharing is disabled/],
+  ["path", /Make sure the configured executable exists/],
+  ["plan", /needs a paid plan/],
+  ["server", /reach the configured .* server|connect to the configured .* server/],
+  ["blocked", /^macOS (is blocking|killed)/],
+  ["timeout", /Timed out|did not respond/],
+  ["failed", /failed to run|Failed to execute|probe failed|failed while checking|could not complete its local health check/],
+  ["unverified", /Could not verify .* authentication|access is not checked yet|^Antigravity is installed\. Connect/],
+];
+
+function providerProblem({ enabled, availability, status, message }) {
+  if (!enabled || availability === "unavailable" || !["error", "warning"].includes(status)) return undefined;
+  return problems.find(([, pattern]) => pattern.test(message))?.[0] ?? "unknown";
+}
+
+function providerRow(provider) {
+  const { instanceId, driver, displayName, enabled, installed, auth, status, availability, usageLimits, setup,
+    version, installedVersion, versionAdvisory, updateState, applicationOnly, mcpStartupFailures, usageAccounts } = provider;
   const url = URL.parse(auth.endpoint);
   const origin = url && ["http:", "https:"].includes(url.protocol) ? url.origin : undefined;
   return {
     instanceId, driver, enabled, installed, status, availability, origin, version, installedVersion,
-    applicationOnly, mcpStartupFailures, usageAccounts,
+    applicationOnly, mcpStartupFailures, usageAccounts, problem: providerProblem(provider),
     setup: setup && { canInstall: setup.canInstall, documentationUrl: setup.documentationUrl },
     versionAdvisory: versionAdvisory && { status: versionAdvisory.status, canUpdate: versionAdvisory.canUpdate,
       latestVersion: versionAdvisory.latestVersion, currentVersion: versionAdvisory.currentVersion },

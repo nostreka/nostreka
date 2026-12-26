@@ -650,3 +650,27 @@ test("an agent preview does not cancel the regular storage section's usage scan"
   await request("cancelStoragePreview", { includeManagedStorage: true });
   assert.deepEqual(signals.map(signal => signal.aborted), [true, true, false]);
 });
+
+// The engine's message can name private paths and accounts, so a manager only learns which known problem it is.
+test("a provider problem leaves the host as a reason without the engine's message", async () => {
+  const cases = [
+    ["error", "Claude Agent CLI is installed but failed to run.", "failed"],
+    ["error", "Codex app-server provider probe failed: spawn /home/private/bin EACCES.", "failed"],
+    ["error", "Could not start Codex CLI (`/home/private/codex`). Check Settings. Make sure the configured executable exists and can be run.", "path"],
+    ["error", "Timed out while checking Codex app-server provider status.", "timeout"],
+    ["warning", 'Claude Code could not read its local credentials from the macOS Keychain. Run with CLAUDE_CONFIG_DIR set to "/home/private".', "credentials"],
+    ["warning", "Codex provider status has not been checked in this session yet.", "checking"],
+    ["warning", "Checking Cursor SDK availability...", "checking"],
+    ["error", "Couldn't reach the configured OpenCode server at https://private.example. Check that the server is running.", "server"],
+    ["error", "Something new about private@example.org", "unknown"],
+    ["warning", undefined, "unknown"],
+    ["ready", "private", undefined],
+  ];
+  const providers = cases.map(([status, message]) => ({ instanceId: "a", driver: "codex", enabled: true, installed: true, auth: {}, status, message }));
+  providers.push({ ...providers[0], enabled: false }, { ...providers[0], availability: "unavailable" });
+  const manager = providerManager({ rpc: async () => ({ providers }), async close() {} }, () => {});
+  const rows = await manager.request("listProviders");
+  assert.deepEqual(rows.map(row => row.problem), [...cases.map(c => c[2]), undefined, undefined]);
+  assert.ok(!JSON.stringify(rows).includes("private"));
+  await manager.close();
+});

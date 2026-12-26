@@ -101,6 +101,24 @@ test("contact answers keep the original question and attachment binding across t
   assert.deepEqual(replies[1], { id: threadId, requestId });
 });
 
+test("closing a web workspace during a catalog read does not keep Tet alive with retries", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const app = workspace({ hosts: new Map(), emit() {} });
+  let reads = 0;
+  app.setHome({ remote: true, async request({ method, params }, signal) {
+    if (method === "changes" && !params.after) return { status: 200, data: { revision: "first" } };
+    if (method === "catalog") reads++;
+    return new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)));
+  } });
+  await new Promise(setImmediate);
+  t.mock.timers.tick(200);
+  assert.equal(reads, 1);
+  app.dispose();
+  await new Promise(setImmediate);
+  t.mock.timers.tick(30_000);
+  assert.equal(reads, 1);
+});
+
 // Opening Tet in a tab during an unconfirmed send must neither double-submit nor mint a new retry ID.
 test("native Tet views share an in-flight send and retry the same command", async t => {
   const ref = { source: "seszat", environmentId: "home", threadId: "tet" };

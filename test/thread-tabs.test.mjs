@@ -1421,6 +1421,13 @@ test("host updates only the owning thread and reconciles events arriving during 
   await setImmediate();
   assert.deepEqual(parent.tabs.map(tab => tab.kind), ["device", "agent"]);
   assert.equal(parent.tabs[0].sessionThreadId, "child");
+  assert.equal(parent.tabs[0].serveSim, undefined);
+  feeds.get("subscribeDeviceState").enqueue({ hosts: [{ id: "pool", kind: "simlock" }],
+    devices: [{ hostId: "pool", id: "emulator-5554", platform: "android" }],
+    sessions: [{ threadId: parent.id, hostId: "pool", deviceId: "emulator-5554", platform: "android" }] });
+  await setImmediate();
+  assert.equal(parent.tabs[0].platform, "android");
+  assert.equal(parent.tabs[0].serveSim, true);
   // Settling the parent must leave the child's tab reachable without keeping the device open.
   parent.settledAt = new Date().toISOString();
   tabs.refresh([]);

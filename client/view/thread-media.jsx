@@ -195,7 +195,7 @@ function Surface({ threadId, tab, host, close, openRow, retry, expired, desktop,
   // state below.
   const key = keyOf(tab), asking = usePage(key), remote = key !== null;
   const help = asking.request ?? note;
-  const device = tab.kind === "device" && tab.platform;
+  const device = tab.kind === "device" && (tab.serveSim ? "ios" : tab.platform);
   const canvas = useRef(), stage = useRef(), viewport = useRef(), session = useRef(), pointer = useRef();
   const [control, setControl] = useState();
   const [waits, setPending] = useState("");

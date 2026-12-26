@@ -126,6 +126,22 @@ test("device chunks, input admission, touch encoding and cancellation", async t 
   }
 });
 
+// A Simlock host has no serve-emu socket. It takes serve-sim packets for an Android emulator, Back included.
+test("an Android emulator on a Simlock host takes input in the iOS hub's format", async t => {
+  const ws = channel(), inputs = [];
+  const tab = { kind: "device", hostId: "simlock", deviceId: "emulator-5554", platform: "android", serveSim: true };
+  const session = await mediaSession({ openMedia(input) { inputs.push(input); return ws; } }, "thread", tab);
+  t.after(() => session.close());
+  await session.send({ type: "takeControl" });
+  assert.deepEqual(inputs, [{ hostId: "simlock", deviceId: "emulator-5554", platform: "ios" }]);
+  ws.receive(Uint8Array.of(0x83).buffer);
+  await session.send({ type: "touch", action: "down", x: 0.1, y: 0.7 });
+  await session.send({ type: "button", button: "back" });
+  await session.send({ type: "key", action: "down", key: "h", code: "KeyH", text: "h" });
+  assert.deepEqual(ws.sent.map(packet => [packet[0], JSON.parse(packet.toString("utf8", 1))]),
+    [[3, { type: "begin", x: 0.1, y: 0.7 }], [4, { button: "back" }], [6, { type: "down", usage: 11 }]]);
+});
+
 // A paste targeting the composer's selection belongs to the canvas only while it has focus.
 test("preview captures document paste only while focused and bound", t => {
   globalThis.window = new EventTarget();

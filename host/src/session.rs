@@ -222,6 +222,51 @@ fn apply_host_agent_env(cmd: &mut Command, config_path: Option<&Path>) -> AppRes
     Ok(())
 }
 
+// A migration can keep writing for much longer than a normal launch. Observe
+// the files without opening SQLite or competing for its locks.
+const STARTUP_IDLE: Duration = Duration::from_secs(90);
+
+struct StartupWatch {
+    files: [PathBuf; 5],
+    stamps: [Option<(std::time::SystemTime, u64)>; 5],
+    bytes_read: u64,
+    last_change: Instant,
+}
+
+impl StartupWatch {
+    fn new(home: &Path) -> Self {
+        let data = home.join("userdata");
+        Self {
+            files: [
+                "state.sqlite",
+                "state.sqlite-wal",
+                "state.sqlite-journal",
+                "environment-id",
+                "server-runtime.json",
+            ]
+            .map(|name| data.join(name)),
+            stamps: [None; 5],
+            bytes_read: 0,
+            last_change: Instant::now(),
+        }
+    }
+
+    fn stalled(&mut self, now: Instant, bytes_read: Option<u64>) -> bool {
+        let stamps = self.files.each_ref().map(|path| {
+            let meta = fs::metadata(path).ok()?;
+            Some((meta.modified().ok()?, meta.len()))
+        });
+        // Ignore small background reads, including our own readiness probes.
+        let bytes = bytes_read.unwrap_or(self.bytes_read);
+        if stamps != self.stamps || bytes.saturating_sub(self.bytes_read) >= 256 * 1024 {
+            self.bytes_read = bytes;
+            self.stamps = stamps;
+            self.last_change = now;
+        }
+        now.duration_since(self.last_change) >= STARTUP_IDLE
+    }
+}
+
 impl LocalHost {
     pub fn new(home: PathBuf, binary: PathBuf, project: PathBuf) -> Self {
         let state = home.join("service.json");
@@ -388,14 +433,8 @@ impl LocalHost {
         }
         self.process = Some(child);
 
-        // A registered service waits as long as its engine lives, so a long
-        // migration can finish. Other launches keep a startup limit, which leaves
-        // room for the engine to read PATH from a slow login shell.
-        let deadline = self
-            .managed
-            .is_none()
-            .then(|| Instant::now() + Duration::from_secs(45));
-        while !sys::is_stopping() && deadline.is_none_or(|d| Instant::now() < d) {
+        let mut watch = self.managed.is_none().then(|| StartupWatch::new(&self.home));
+        while !sys::is_stopping() {
             if let Some(proc) = self.process.as_mut()
                 && proc.try_wait()?.is_some()
             {
@@ -420,6 +459,12 @@ impl LocalHost {
                     Err(AppError::Message(m)) => return Err(AppError::Message(m)),
                     Err(_) => {}
                 }
+            }
+            if watch
+                .as_mut()
+                .is_some_and(|w| w.stalled(Instant::now(), sys::process_bytes_read(self.pid)))
+            {
+                return Err(AppError::msg("Local service startup stalled"));
             }
             std::thread::sleep(Duration::from_millis(200));
         }
@@ -1974,6 +2019,32 @@ pub fn resolve_path(path: &Path) -> io::Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn startup_waits_for_migration_writes_but_expires_after_silence() {
+        let tmp = sys::create_temp_dir(&std::env::temp_dir(), "nostreka-start-").unwrap();
+        let data = tmp.path().join("userdata");
+        fs::create_dir(&data).unwrap();
+        let mut watch = StartupWatch::new(tmp.path());
+        let mut now = Instant::now();
+        assert!(!watch.stalled(now + Duration::from_secs(46), None));
+        for name in ["state.sqlite", "state.sqlite-wal", "state.sqlite-wal"] {
+            now += STARTUP_IDLE - Duration::from_secs(1);
+            fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(data.join(name))
+                .unwrap()
+                .write_all(b"page")
+                .unwrap();
+            assert!(!watch.stalled(now, None));
+        }
+        // An index scan reads pages without changing the database.
+        now += STARTUP_IDLE - Duration::from_secs(1);
+        assert!(!watch.stalled(now, Some(1_000_000)));
+        assert!(!watch.stalled(now + STARTUP_IDLE - Duration::from_secs(1), None));
+        assert!(watch.stalled(now + STARTUP_IDLE, Some(1_000_100)));
+    }
 
     /// Catches a paired host with an adopted Seszat home pointing its engine at a bridge descriptor
     /// the Connect listener never writes, which leaves owner turns without Tasks or integrations.

@@ -205,6 +205,28 @@ pub fn process_start_time(pid: i32) -> Option<u64> {
     )
 }
 
+/// Startup can scan the entire event history before writing the first index page.
+#[cfg(target_os = "linux")]
+pub fn process_bytes_read(pid: i32) -> Option<u64> {
+    fs::read_to_string(format!("/proc/{pid}/io"))
+        .ok()?
+        .lines()
+        .find_map(|line| line.strip_prefix("rchar: ")?.parse().ok())
+}
+
+#[cfg(target_os = "macos")]
+pub fn process_bytes_read(pid: i32) -> Option<u64> {
+    let mut usage: libc::rusage_info_v2 = unsafe { std::mem::zeroed() };
+    let rc = unsafe {
+        libc::proc_pid_rusage(
+            pid,
+            libc::RUSAGE_INFO_V2,
+            (&mut usage as *mut libc::rusage_info_v2).cast(),
+        )
+    };
+    (rc == 0).then_some(usage.ri_diskio_bytesread)
+}
+
 pub fn pipe_cloexec() -> io::Result<(File, File)> {
     let mut fds = [0 as libc::c_int; 2];
     if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {

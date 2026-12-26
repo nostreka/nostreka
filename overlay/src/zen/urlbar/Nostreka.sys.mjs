@@ -979,6 +979,10 @@ function persist(entry) {
     if (other.view === view || !sharedDraft(other.view) || key(other.view) !== pref) continue;
     const changed = other.view.sealedDraft !== sealedDraft;
     Object.assign(other.view, { sealedDraft, sealedPending });
+    if (changed && view.mode === "tet" && sealedDraft && other.view.spaceId !== view.spaceId) {
+      other.view.spaceId = view.spaceId;
+      void ready(other).then(state => push(other, { type: "state", state })).catch(() => {});
+    }
     if (changed) push(other, { type: "draft", draft: publicDraft(view) });
   }
 }
@@ -987,6 +991,7 @@ function loadTetDraft(view) {
   const saved = JSON.parse(Services.prefs.getStringPref(key(view), "{}"));
   view.sealedDraft = saved.sealedDraft;
   view.sealedPending = saved.sealedPending;
+  if (view.mode === "tet") view.spaceId = draft(view).tetSpaceId ?? view.spaceId;
 }
 
 function draft(view) {
@@ -1155,6 +1160,7 @@ function saveDraft(entry, next, replace = false, before = draft(entry.view)) {
     const pending = readLocal(view.sealedPending);
     if (!pending.edited) view.sealedPending = protectLocal({ ...pending, edited: true });
   }
+  if (view.mode === "tet") next = { ...next, tetSpaceId: spaceOf(view) };
   view.sealedDraft = next.text || next.files?.length || next.source || next.quote || next.reply || next.point || next.choice || next.runtimeMode
     ? protectLocal(next) : undefined;
   persist(entry);
@@ -1293,6 +1299,7 @@ function ready(entry) {
     });
   }
   const environmentId = view.environmentId = owner.environmentId;
+  if (sharedDraft(view)) loadTetDraft(view);
   const spaceId = spaceOf(view);
   const threadTab = view.threadTab && threadTabDescriptor(view);
   if (view.threadTab && !threadTab) throw new Error("Thread tab unavailable");
@@ -1324,8 +1331,7 @@ function ready(entry) {
   }
   const position = view.sealedDocument && readLocal(view.sealedDocument);
   if (position) view.title = position.name;
-  if (sharedDraft(view)) loadTetDraft(view);
-  else if (threadId && !view.sealedDraft && !view.sealedPending &&
+  if (!sharedDraft(view) && threadId && !view.sealedDraft && !view.sealedPending &&
       catalog?.hiddenHelpers?.[JSON.stringify([environmentId, threadId])] === false) {
     // Add to chats can happen while this device is offline. Move the draft on first open.
     loadTetDraft(view);
@@ -1887,7 +1893,14 @@ async function handle(entry, method, params, current = () => valid(entry)) {
     }
     case "switchSpace": {
       if (!catalog?.spaces.some(space => space.id === params.spaceId)) break;
-      if ((view.mode && view.mode !== "spaces") || view.threadId || view.threadTab || view.originRef || view.sending) break;
+      if (view.sending || view.sealedPending || view.threadTab) break;
+      if (view.mode === "tet") {
+        view.spaceId = params.spaceId;
+        if (view.sealedDraft) saveDraft(entry, draft(view));
+        push(entry, { type: "state", state: await ready(entry) });
+        return;
+      }
+      if ((view.mode && view.mode !== "spaces") || view.threadId || view.originRef) break;
       view.spaceId = params.spaceId;
       if (view.mode === "spaces") {
         view.section = params.section;

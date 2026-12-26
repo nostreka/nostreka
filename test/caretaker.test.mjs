@@ -60,7 +60,8 @@ async function openSpace(t, titles) {
       if (world.closed) throw Object.assign(new Error("Closed"), { status: 403 });
       sent.push({ id: ref.threadId, text, nudge: true });
       Object.assign(threads.get(ref.threadId), { result: { status: "working", runId: commandId } });
-      Object.assign(threads.get(ref.threadId).shell, { activeRunId: commandId, settledAt: null });
+      Object.assign(threads.get(ref.threadId).shell, { activeRunId: commandId, settledAt: null, latestUserAuthoredMessageAt: new Date(clock.now).toISOString() });
+      if (world.lose) throw Object.assign(new Error("Lost"), { status: 503 });
     },
   });
   let caretaker = open();
@@ -462,4 +463,26 @@ test("a thread closes when another one takes its task up", { timeout: 30000 }, a
   assert.equal(sent.length, 2);
   await pass(minute);
   assert.deepEqual(sent.map(row => closed(row.id)), [true, false]);
+});
+
+// Catches the caretaker's own message, whose receipt was lost, passing for the person's and keeping the thread open for ever.
+test("a message with a lost receipt stays the caretaker's", { timeout: 30000 }, async t => {
+  const { refs, sent, world, set, say, stop, answer, end, closed, hidden, mode, pass } = await openSpace(t, ["Asked"]);
+  await set(refs[0], { priority: 0 });
+  await mode("care");
+  await say(refs[0], { state: "decide", next: "Which one?" });
+  stop(sent[0].id, "completed");
+  await pass(minute);
+  await pass(10 * minute);
+  await answer(refs[0], "The blue one.");
+  world.lose = true;
+  await pass(minute);
+  world.lose = false;
+  await pass(minute);
+  assert.equal(hidden(sent[0].id), "caretaker");
+  await end(refs[0]);
+  stop(sent[0].id, "completed");
+  await pass(minute);
+  await pass(minute);
+  assert.equal(closed(sent[0].id), true);
 });

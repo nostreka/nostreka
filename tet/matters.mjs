@@ -1931,7 +1931,7 @@ export function createMatters(db, {
   // A helper's thread closes once its work is over, and writing to it opens it again. An hour leaves time for a follow-up.
   // A thread the person wrote in or added to their chats is theirs to close, and a question keeps it open.
   // Tet answers a consultation's question within its own turn or never.
-  const closing = new Map();
+  const closing = new Map(), closes = 20; // In one round, so that a long backlog holds nothing up.
   function finished(row) {
     const data = JSON.parse(row.data);
     // Rows saved before matters had runs are over once they are no longer active.
@@ -1941,10 +1941,12 @@ export function createMatters(db, {
       (data.state !== "question" || data.consultation) && (!run || run.delivered) && now() - (data.endedAt?.at ?? 0) >= 60 * minute;
   }
   async function closeFinished(signal) {
+    let left = closes;
     for (const row of sql.all`SELECT * FROM tet_matters WHERE kind='job' AND status IN ('active','delivered','cancelled')
       AND data->>'$.closed' IS NOT COALESCE(data->>'$.runId','')`) {
       if (signal.aborted) return;
       if (queues.has(row.id) || closing.get(row.id) > now() || !finished(row)) continue;
+      if (!left--) return;
       await serial(row.id, async () => {
         const latest = get(row.id);
         if (!latest || !finished(latest)) return;

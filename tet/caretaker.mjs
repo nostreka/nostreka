@@ -180,6 +180,8 @@ export function createCaretaker(db, { kata, spaces, projectsIn, readers, taskHos
       if (job.message) {
         // The person leads this thread. It gets the answer and nothing more from here.
         if (job.answer) await adopt(job.spaceId, { ref: job.ref, commandId: job.id }, signal);
+        // Noted before it leaves too, or a lost answer would make this message pass for the person's.
+        if (!job.answer) own(job.ref);
         await write(job.spaceId, { ref: job.ref, text: job.message.text, commandId: job.message.id }, signal);
         if (job.answer) job.delivered = true;
         else own(job.ref);
@@ -342,8 +344,9 @@ export function createCaretaker(db, { kata, spaces, projectsIn, readers, taskHos
     const jobs = atWork(space.id);
     if (settings(space.id).mode === "off" && !jobs.length && !openThreads(space.id).length) return;
     const projects = projectsIn(space.id);
-    const board = await kata.board(projects, signal);
+    // Read after the threads, the board has everything that the idle ones wrote.
     const threads = await threadStates(), { states } = threads;
+    const board = await kata.board(projects, signal);
     let used = 0;
     // Before the rest of the round, which goes on from what the board says now.
     await close(space.id, board, threads);

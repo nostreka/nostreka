@@ -1687,7 +1687,7 @@ test("a work host closes only a thread nobody else has a part in", async t => {
     return call("settle", { space, threadId, known: [messageId], ...own.fields });
   };
   assert.deepEqual(await settle({}, { messages: [{ id: "own", threadId, role: "user", createdBy: "user", text: "Wait" }] }), { settled: false, person: true });
-  for (const more of [{ pinnedAt: "now" }, { snoozedUntil: "later" }, { autoSettleDisabledAt: "now" }, { pullRequests: [{ watch: {} }] }])
+  for (const more of [{ settledOverride: "active" }, { pinnedAt: "now" }, { snoozedUntil: "later" }, { autoSettleDisabledAt: "now" }, { limitRecovery: { autoResume: true } }, { pullRequests: [{ watch: {} }] }])
     assert.deepEqual(await settle(more), { settled: false });
   assert.deepEqual(await settle({ settledAt: "now" }), { settled: true });
   // A long thread leaves its older messages out of the snapshot.

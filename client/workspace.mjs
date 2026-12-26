@@ -3232,7 +3232,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
         const host = online(hosts, v.environmentId);
         const ready = () => ownsConversation(v, host) && !v.live.running && !v.outbox.pending &&
           !v.outbox.sending && !v.prepared && v.live.latestRun?.id === latestRunId;
-        if (!ready() || !runId || typeof restoreFiles !== "boolean") fail(409, "This conversation changed.");
+        if (!ready() || !runId || typeof restoreFiles !== "boolean") return { changed: true };
         const threadId = v.ref.threadId;
         const api = thread();
         const projection = await api.get(threadId);
@@ -3240,12 +3240,18 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
         const target = rewindTargets(projection, host.person?.subject).get(messageId);
         if (!ready() || target?.runId !== runId || target.latestRunId !== latestRunId ||
             target.checkpointId !== checkpointId || (restoreFiles && !target.files))
-          fail(409, "This conversation changed.");
+          return { changed: true };
         const commandId = randomUUID();
         v.outbox.sending = true;
         try {
-          await api.dispatch({ type: "checkpoint.rollback", commandId, threadId, scopeId: target.scopeId,
-            checkpointId, restoreFiles });
+          try {
+            await api.dispatch({ type: "checkpoint.rollback", commandId, threadId, scopeId: target.scopeId,
+              checkpointId, restoreFiles, expectedLatestRunId: latestRunId });
+          } catch (reason) {
+            if (reason?.message?.includes("The thread received another run before rollback."))
+              return { changed: true };
+            throw reason;
+          }
           // Dispatch acknowledges scheduling only. Wait for the provider's result on our live stream.
           for (let i = 0; i < 150; i++) {
             const current = v.stream?.projection();

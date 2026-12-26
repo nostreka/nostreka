@@ -11,6 +11,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { runInNewContext } from "node:vm";
 import { Connect } from "../overlay/src/zen/urlbar/NostrekaConnect.sys.mjs";
 import { openBrowserChannel } from "../client/browser-channel.mjs";
+import { routes } from "../shared/routes.mjs";
 
 // A restart or a late OS lock must not let a data request escape while host discovery continues.
 test("a protected profile keeps directory access but stops sidebar transfers", async t => {
@@ -1070,7 +1071,7 @@ test("web and phone sessions get their own sealed Browser route and one switch e
   // A new session does not wait for a computer.
   const web = await pair("web"), phone = await pair("mobile");
   const [tab] = await tabs(web), [app] = await tabs(phone);
-  assert.deepEqual([tab.browser.scope, tab.browser.placement, tab.session], ["owner", "existing-only", true]);
+  assert.deepEqual([tab.browser.scope, tab.browser.placement, tab.session], ["owner", "open", true]);
   assert.deepEqual([app.web, app.browser.session], [undefined, "mobile"]);
   const served = await tabs(browser);
   assert.deepEqual(served.map(r => [r.device, r.web, r.browser.session]), [
@@ -1137,6 +1138,46 @@ test("web and phone sessions get their own sealed Browser route and one switch e
   await lockedWeb.confirmWeb(phrase, new AbortController().signal);
   await lockedWeb.saveBrowserAccess({ peer: web.id, enabled: false });
   assert.deepEqual(await tabs(lockedWeb), []);
+});
+
+// Catches a session that keeps opening tabs in the previous default Browser, or needs to sign in again to learn the new one.
+test("a web session learns the default Browser from its own grants, also after a change on a computer", async t => {
+  const { owner, origin, phrase, info } = await fleet(t);
+  info.browserSessions = 1;
+  await owner.unlockFleet(phrase, undefined, { installed: true });
+  await owner.allowFleet({ recipient: owner.id });
+  const add = async name => {
+    const browser = await Connect.begin(origin, name, undefined, { operator: true, services: ["browser"] });
+    await owner.addFleetHost({ id: browser.id, services: ["browser"], name });
+    return browser.id;
+  };
+  const first = await add("A"), second = await add("B");
+  const paired = await Connect.begin(origin, "web");
+  await paired.unlockFleet(phrase);
+  await paired.allowFleet({ recipient: paired.id, web: true });
+  const { credentials, hosts } = paired.webProfile();
+  const web = await Connect.restore(credentials);
+  await web.resumeWeb(hosts);
+  const grants = async () => (await web.routes(await web.status())).filter(r => r.service === "browser");
+  const open = list => list.filter(r => r.browser.placement === "open").map(r => r.host);
+  const before = await grants();
+  assert.deepEqual([before.length, open(before)], [2, [first]]);
+  await owner.unlockFleet(phrase, undefined, { installed: true });
+  await owner.saveBrowserAccess({ primary: second });
+  const after = await grants();
+  assert.deepEqual(open(after), [second]);
+  const keys = list => list.map(r => [r.id, r.token, r.secret]).sort();
+  assert.deepEqual(keys(after), keys(before));
+});
+
+// Catches a change of the default Browser that disconnects the tabs a person is watching.
+test("a new default Browser reconnects computers but not the person's own channels", () => {
+  const down = [], update = routes(() => {}, route => down.push(route.id));
+  const list = generation => ["owner", "executor"].map(scope =>
+    ({ id: scope, host: "browser", device: "device", service: "browser", side: "host", mode: "control", browser: { scope, generation } }));
+  update(list(1), null);
+  update(list(2), null);
+  assert.deepEqual(down, ["executor"]);
 });
 
 // Connect says which device is a session. Only the passphrase entered in one, or the owner's switch, may give it Browser.

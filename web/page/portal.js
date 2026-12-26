@@ -1813,7 +1813,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     if (status !== 200) throw failure(status, data.error);
     return data.value;
   }
-  // Owner grants stay "existing-only" so changing the default Browser never disconnects viewers.
+  // The grant of this session names the default Browser. One from an older Nostreka names none until the owner next enters the Fleet passphrase.
   const browserNames = () => {
     const list = [...browsers].map(([id, route]) => ({ id, name: "Browser " + id.slice(0, 8),
       opens: route.browser?.placement === "open" }));

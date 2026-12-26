@@ -293,7 +293,16 @@ export function Composer({ ref, state, pro, history, sent, preview, onPoint, jum
       // Save the complete draft before irreversibly discarding any history.
       if (rewind !== undefined) {
         const { runId, latestRunId, checkpointId } = message.rewind;
-        const result = await request("rewindMessage", { messageId: id, runId, latestRunId, checkpointId, restoreFiles: rewind });
+        let result;
+        try {
+          result = await request("rewindMessage", { messageId: id, runId, latestRunId, checkpointId, restoreFiles: rewind });
+        } catch (reason) {
+          if (reason.name === "AbortError") throw reason;
+          return setError(hostError(reason.message) || t("Couldn’t rewind the thread. The message is in your draft.",
+            "Nie udało się cofnąć wątku. Wiadomość jest w szkicu."));
+        }
+        if (result.changed) return setError(t("The thread changed meanwhile, so it didn’t go back. The message is in your draft.",
+          "Wątek zmienił się w międzyczasie, więc nie został cofnięty. Wiadomość jest w szkicu."));
         if (result.failed) return setError(t("Couldn’t rewind the thread. The message is in your draft.",
           "Nie udało się cofnąć wątku. Wiadomość jest w szkicu."));
         if (result.unconfirmed) return setError(t("Rewind not confirmed. Check the thread before sending.",

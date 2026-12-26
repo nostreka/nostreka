@@ -411,3 +411,46 @@ test("Tet's conversation opens from its copy and sends a waiting message once", 
   next.app.endAccess([{ side: "device", service: "host", host: "tet-operator" }]);
   await until(() => !disk.size);
 });
+
+test("rewindMessage sends expectedLatestRunId and reports changed when the server rejects a stale run", { timeout: 8000 }, async t => {
+  const scopeId = "scope", checkpointId = "cp-0", providerThreadId = "pt", providerSessionId = "ps";
+  const capabilities = {
+    threads: { canRollbackThread: true },
+    checkpointing: { providerRollbackReturnsSnapshot: true, providerCanRollbackConversation: true },
+    context: { canConsumeHandoffSummaries: false },
+  };
+  const rewindable = {
+    ...projection,
+    thread: { ...projection.thread, activeProviderThreadId: providerThreadId },
+    runs: [{ ...run, providerThreadId }],
+    messages: projection.messages.map(m => m.id === "ask" ? { ...m, senderSubject: "me" } : m),
+    providerThreads: [{ id: providerThreadId, threadId, providerSessionId }],
+    providerSessions: [{ id: providerSessionId, capabilities }],
+    checkpointScopes: [{ id: scopeId, threadId, kind: "root_run" }],
+    checkpoints: [{ id: checkpointId, scopeId, threadId, ordinalWithinScope: 0, appRunOrdinal: null, status: "ready", conversationOnly: false }],
+  };
+  const dispatched = [];
+  const remote = computer();
+  remote.projection = rewindable;
+  const baseClient = remote.client.bind(remote);
+  remote.client = () => {
+    const client = baseClient();
+    client.threads.dispatch = async command => {
+      dispatched.push(command);
+      throw new Error("The thread received another run before rollback.");
+    };
+    return client;
+  };
+  const app = await browser(t, new Map(), remote);
+  app.connect();
+  await until(() => app.events.some(e => e.type === "snapshot"));
+  await app.app.open({ id: "view", ...open });
+  await until(() => app.views.get("view")?.latestRun?.id === "run");
+  const result = await app.app.call("view", "rewindMessage", {
+    messageId: "ask", runId: "run", latestRunId: "run", checkpointId, restoreFiles: false,
+  });
+  assert.deepEqual(result, { changed: true });
+  assert.equal(dispatched.length, 1);
+  assert.equal(dispatched[0].type, "checkpoint.rollback");
+  assert.equal(dispatched[0].expectedLatestRunId, "run");
+});

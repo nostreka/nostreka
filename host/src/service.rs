@@ -1358,9 +1358,9 @@ pub fn ready(base: &Path, config: &ManagedConfig) -> bool {
     true
 }
 
-/// launchd discards what a launch agent prints, so the service writes it to `path`.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn keep_log(path: PathBuf) -> io::Result<()> {
+/// Write what this process and its children print to `path`. launchd discards the output of
+/// a launch agent, and Tet outlives the terminal or browser that started it.
+pub(crate) fn keep_log(path: PathBuf) -> io::Result<()> {
     let log = sys::open_no_follow(
         &path,
         libc::O_WRONLY | libc::O_CREAT | libc::O_APPEND,
@@ -1382,7 +1382,6 @@ fn keep_log(path: PathBuf) -> io::Result<()> {
 
 /// Move a log longer than `limit` to `<path>.1`. Its writers append, so they
 /// continue at the start of the emptied file.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn rotate_log(path: &Path, limit: u64) -> io::Result<()> {
     if fs::metadata(path)?.len() <= limit {
         return Ok(());

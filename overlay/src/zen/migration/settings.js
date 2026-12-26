@@ -2184,6 +2184,7 @@ export function start(mark) {
     }
     const control = get("assignment");
     control.dataset.step = action;
+    control.hidden = action === "undo" && Hosts.usingConnect && !sync.hasVerifiedHosts;
     control.disabled = (action === "check" || action === "switch") && offline();
     message("assignment", {
       check: t("Check Connect access", "Sprawdź dostęp przez Connect"),

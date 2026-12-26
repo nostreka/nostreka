@@ -203,7 +203,7 @@ async function restoreSaved() {
 }
 
 // Drafts and waiting messages for the computers of a server this profile left stay until it returns there.
-export const keepDrafts = (server, kept) => callbacks?.keepDrafts(server, kept);
+export const keepDrafts = server => callbacks?.keepDrafts(server);
 
 async function saveRemotes(list) {
   if (managed) throw new Error();
@@ -947,7 +947,8 @@ async function start(ready) {
       throw new Error("Unexpected conversation client");
     }
     viewOrigin = hello.origin;
-    loaded = managed ? restoreSaved().then(() => broker("configure", { path: config })) : loadRemotes();
+    // The servers this profile left decide which waiting messages stay.
+    loaded = managed ? callbacks.initialRoutes().then(restoreSaved).then(() => broker("configure", { path: config })) : loadRemotes();
     loaded.then(() => {
       if (client !== processHandle) return;
       // Bind saved drafts to the encrypted registry even when the SDK is offline.

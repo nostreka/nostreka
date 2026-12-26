@@ -21,8 +21,8 @@ const same = (a, b) => canonicalJSON(a) === canonicalJSON(b);
 const file = PathUtils.join(PathUtils.profileDir, "nostreka-connect-device.json");
 // Lock can delete this immediately, even during a queued profile write or shutdown.
 const unlockFile = PathUtils.join(PathUtils.profileDir, "nostreka-fleet-unlock.json");
-// A server this profile left keeps its files beside the current ones, under its address.
-const leftFile = (path, origin) => path.replace(/json$/, encodeURIComponent(origin) + ".json");
+// A server this profile left keeps its enrollment and saved unlock together, in a file under its address.
+const leftFile = origin => file.replace(/json$/, encodeURIComponent(origin) + ".json");
 
 const system = Services.appinfo.OS === "Darwin" ? "macOS" : "Linux";
 
@@ -159,6 +159,8 @@ class SidebarSync {
   get origin() { return this.#client?.origin; }
   // Servers this profile can return to without a new approval.
   get leftServers() { return this.#leftServers; }
+  // Whether Connect hosts can replace the original assignments after a restart.
+  get hasVerifiedHosts() { return !!this.#local?.verified; }
   get canLeave() { return this.connected && this.status !== "denied"; }
   get name() { return this.#client?.name; }
   get revision() { return this.#local?.revision ?? 0; }
@@ -287,6 +289,13 @@ class SidebarSync {
     this.#leftServers = names.map(name => /^nostreka-connect-device\.(.+)\.json$/.exec(name)?.[1])
       .filter(Boolean).map(decodeURIComponent);
     await this.#load();
+    // Leaving or returning stopped halfway. The current enrollment is complete, so its copy can go.
+    if (this.#leftServers.includes(this.origin)) await this.#dropLeft(this.origin);
+  }
+
+  async #dropLeft(origin) {
+    this.#leftServers = this.#leftServers.filter(server => server !== origin);
+    await IOUtils.remove(leftFile(origin), { ignoreAbsent: true }).catch(error => { console.error(error); });
   }
 
   async #load() {
@@ -319,11 +328,15 @@ class SidebarSync {
     }
   }
 
+  async #write(path, data) {
+    await IOUtils.writeJSON(path, data, { tmpPath: path + ".tmp" });
+    await IOUtils.setPermissions(path, 0o600);
+  }
+
   async #save(local = this.#local) {
     const credentials = this.#client.credentials();
     const value = protectLocal({ credentials, local });
-    await IOUtils.writeJSON(file, { value }, { tmpPath: file + ".tmp" });
-    await IOUtils.setPermissions(file, 0o600);
+    await this.#write(file, { value });
     this.#instance = credentials.instance;
     this.#vaultRevision = credentials.vaultRevision;
   }
@@ -422,9 +435,12 @@ class SidebarSync {
         delete this.#local.pair;
         await this.#save();
       }
-      keepDrafts(origin, true);
-      if (await IOUtils.exists(unlockFile)) await IOUtils.move(unlockFile, leftFile(unlockFile, origin));
-      await IOUtils.move(file, leftFile(file, origin));
+      keepDrafts(origin);
+      const { value } = await IOUtils.readJSON(file);
+      const unlock = await IOUtils.readJSON(unlockFile).catch(() => null);
+      await this.#write(leftFile(origin), { value, unlock: unlock?.value });
+      await IOUtils.remove(file);
+      await IOUtils.remove(unlockFile, { ignoreAbsent: true }).catch(error => { console.error(error); });
       this.#leftServers = [...this.#leftServers, origin];
       this.#forget();
       // Without this server only the original assignments can work after a restart.
@@ -441,18 +457,17 @@ class SidebarSync {
   }
 
   async #return(origin) {
-    const left = leftFile(file, origin), unlock = leftFile(unlockFile, origin);
+    const { value, unlock } = await IOUtils.readJSON(leftFile(origin));
     // Check that it opens before it replaces an unfinished sign-in.
-    readLocal((await IOUtils.readJSON(left)).value);
+    readLocal(value);
     if (this.#client) {
       // The other server may be unreachable. Its request expires on its own.
       this.#client.cancel().catch(() => {});
       this.#forget();
     }
-    await IOUtils.move(left, file);
-    if (await IOUtils.exists(unlock)) await IOUtils.move(unlock, unlockFile);
-    this.#leftServers = this.#leftServers.filter(server => server !== origin);
-    keepDrafts(origin, false);
+    if (unlock) await this.#write(unlockFile, { value: unlock });
+    await this.#write(file, { value });
+    await this.#dropLeft(origin);
     ensureClient();
     await this.#load();
     if (!managed) await connectRoutes(await this.initialRoutes()).catch(() => {});

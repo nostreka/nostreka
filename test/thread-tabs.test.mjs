@@ -31,7 +31,7 @@ function sidebar(restored = new Promise(() => {})) {
   const prefs = new Map();
   // This computer's own local AI, which is not set up here.
   const context = { host: { environmentId: "" }, catalog, catalogPending: false, homeOffline: false, sees, spaceLabel, tetOfflineMoveNote, hostFor: id => remotes.get(id), hostRoutes: new Set(["route"]),
-    viewOrigin: "local", sync: { computerNames: {} }, updateNotifications() {}, browserStopped() {}, browserParent() {}, detachBrowserTabs() {}, locale: "en", pl: false, t: en => en,
+    viewOrigin: "local", sync: { computerNames: {}, leftServers: [] }, updateNotifications() {}, browserStopped() {}, browserParent() {}, detachBrowserTabs() {}, locale: "en", pl: false, t: en => en,
     Services: { locale: { acceptLanguages: "en-US, en" }, obs: { addObserver() {}, notifyObservers() {} }, prefs: { getStringPref: (name, otherwise) => prefs.get(name) ?? otherwise,
       setStringPref: (name, value) => prefs.set(name, value), deleteBranch(name) { for (const key of prefs.keys()) if (key.startsWith(name)) prefs.delete(key); } } }, PathUtils: { join() {} },
     settingsURL: "about:preferences", isSettings: () => false, isScreen: () => false, wantsTab: () => false, hideScreen() {},
@@ -41,7 +41,7 @@ function sidebar(restored = new Promise(() => {})) {
   context.allHosts = () => [...remotes.values()];
   context.createTetBrowser = runInNewContext(chrome("Tet") + "\ncreateTetBrowser", { pl: false });
   const api = runInNewContext(chrome("") + "\n({ windows, remember, restore, forget, viewFor, mark, tabSpaceId, topLevelSpaces, moveTabToSpace, browserReason, status, activeBrowserRun, threadParent, closeThreadTabs," +
-    " tabLabelChanged, disconnected, registered, endAccess, homeRemoved, adoptThread, keepVisible, holdClose, canStopOnSettle, canClearThread, clearThread, closeSettled, showWork, refreshWork, tetView, persist, sessions," +
+    " tabLabelChanged, disconnected, registered, endAccess, keepDrafts, keptOperators, homeRemoved, adoptThread, keepVisible, holdClose, canStopOnSettle, canClearThread, clearThread, closeSettled, showWork, refreshWork, tetView, persist, sessions," +
     " handle, bound, page, release, hostLabel, threadTabDescriptor, decorateState, receive, openNotice, openWaitingThread, listen(next) { bridge = next; }," +
     " sharedReference, sharedDestination, bindReference, canAutoOpenThread, remoteTabsFor, publicAddress, pickInvite, newRemoteTab })", context);
   const host = { ...context, setTimeout, clearTimeout, remotes, managed: false, documents: () => ({}), notify() {},
@@ -1341,6 +1341,10 @@ test("a draft waits out a locked Fleet and goes only with the access to its comp
     [s => s.connectRoutes({ directory: {}, routes: thread }), [true, false]],
     [s => s.connectRoutes({ routes: [] }), [true, true]],
     [s => { s.context.signedOut = true; return s.connectRoutes({ routes: [] }); }, [false, false]],
+    // Another Connect server knows nothing about these computers. The access can still end after the return.
+    [s => { s.context.signedOut = true; s.api.keepDrafts("server"); s.context.sync.leftServers = ["server"]; return s.connectRoutes({ routes: [] }); }, [true, true]],
+    [s => { s.api.keepDrafts("server"); s.context.sync.leftServers = ["server"]; return s.connectRoutes({ directory: {}, routes: [] }); }, [true, true]],
+    [s => { s.api.keepDrafts("server"); return s.connectRoutes({ directory: {}, routes: home }); }, [false, true]],
     [s => s.receive({ event: "registered", environmentId: "host", routeId: "route", account: "another", operator: "operator" }), [false, true]],
     [s => s.api.homeRemoved(null, "home-host"), [true, false]],
   ]) {

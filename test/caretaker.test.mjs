@@ -389,6 +389,23 @@ test("old tasks are looked through a few at a time, once in a while", { timeout:
   assert.equal(sent.length, 3);
 });
 
+// Catches finished work that waits behind a single thread, and a thread for each task that comes in.
+test("a lot of finished work is checked side by side", { timeout: 30000 }, async t => {
+  const { refs, sent, say, mode, most, pass } = await openSpace(t, Array.from({ length: 13 }, (_, i) => `Task ${i}`));
+  await most(5);
+  for (const ref of refs.slice(0, 12)) await say(ref, { state: "check" });
+  await mode("care");
+  await pass(61 * minute);
+  const seen = i => refs.filter(ref => sent[i].text.includes("#" + ref + ":"));
+  assert.deepEqual(sent.map((_, i) => seen(i).length), [5, 5]);
+  await say(refs[12], { state: "check" });
+  await pass(30 * minute);
+  assert.equal(sent.length, 2);
+  await pass(31 * minute);
+  assert.deepEqual(sent.map((_, i) => seen(i).length), [5, 5, 3]);
+  assert.equal(new Set(sent.flatMap((_, i) => seen(i))).size, 13);
+});
+
 // Catches one release per change, a visit per finished task, and taking work from an agent that is still on it.
 test("finished work goes in one go and busy threads keep theirs", () => {
   const now = Date.parse("2026-12-25T12:00:00Z");

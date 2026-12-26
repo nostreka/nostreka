@@ -58,6 +58,10 @@ pub struct UpdateRecord {
     /// missing space for its database copy.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting: Option<String>,
+    /// When a Browser update goes ahead in spite of tabs in use, in seconds
+    /// since the epoch. A newer release does not move it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest: Option<u64>,
     /// The build this host holds the account's update slot for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub slot: Option<u64>,
@@ -445,6 +449,7 @@ pub fn control(root: &Path, op: &str) -> AppResult<serde_json::Value> {
             "now": record.now,
             "rollback": record.rollback,
             "waiting": record.waiting,
+            "latest": record.latest,
             "failed": record.failed,
             "reports": record.reports,
             "rolledBack": record.rolled_back,

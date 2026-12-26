@@ -4,7 +4,7 @@
 use super::*;
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// The tabs a restart may end.
 #[derive(Clone, Copy)]
@@ -14,6 +14,9 @@ pub(crate) enum Tabs<'a> {
     /// Tabs nobody uses. The next worker opens them again. A worker that cannot
     /// keep tabs treats this as `None`.
     Unused,
+    /// All of them. The next worker opens them again and names what a page lost.
+    /// A worker that cannot do that treats this as `Unused`.
+    Any,
     /// Exactly the set the owner saw. These pages are lost.
     Set(&'a str),
 }
@@ -23,13 +26,22 @@ fn request(home: &Path, action: &str, tabs: Tabs) -> AppResult<Value> {
     sys::private(&path, sys::FileKind::Socket)?;
     let mut socket = UnixStream::connect(path)?;
     // The worker asks Firefox about unused tabs for up to 5 seconds.
-    let patience = if matches!(tabs, Tabs::Unused) { 8 } else { 3 };
+    // A page that hangs keeps a forced drain waiting for two script timeouts more.
+    let patience = match tabs {
+        Tabs::Any => 30,
+        Tabs::Unused => 8,
+        _ => 3,
+    };
     socket.set_read_timeout(Some(Duration::from_secs(patience)))?;
     socket.set_write_timeout(Some(Duration::from_secs(3)))?;
     let mut data = json!({"op":"maintenance","action":action});
     match tabs {
         Tabs::None => {}
         Tabs::Unused => data["unused"] = json!(true),
+        Tabs::Any => {
+            data["unused"] = json!(true);
+            data["force"] = json!(true);
+        }
         Tabs::Set(set) => data["tabSet"] = json!(set),
     }
     writeln!(socket, "{data}")?;
@@ -63,19 +75,30 @@ pub(super) fn shutdown(home: &Path) -> AppResult<()> {
     request(home, "shutdown", Tabs::None).map(|_| ())
 }
 
-/// Ask the worker to keep unused tabs before a service stop. Returns `false`
+/// Ask the worker to keep its tabs before a service stop. Returns `false`
 /// when the worker did not answer `status`, so the stop skips `shutdown` too.
-pub(super) fn keep_unused(home: &Path) -> bool {
-    let Ok(_lock) = lock(home, "maintenance.lock") else {
-        return true;
+pub(super) fn keep_tabs(home: &Path) -> bool {
+    // An update that is just being armed lets go once it notices the stop.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let _lock = loop {
+        match lock(home, "maintenance.lock") {
+            Ok(lock) => break lock,
+            Err(_) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(100)),
+            Err(_) => return true,
+        }
     };
     let Ok(current) = status(home) else {
         return false;
     };
-    if current["draining"] == false && matches(&current, Tabs::Unused) {
-        let _ = request(home, "drain", Tabs::Unused);
+    if current["draining"] == false {
+        let _ = request(home, "drain", Tabs::Any);
     }
     true
+}
+
+/// When the next night begins for the owner. An older worker does not know.
+pub(crate) fn nightfall(home: &Path) -> Option<u64> {
+    status(home).ok()?["night"].as_u64()
 }
 
 fn matches(value: &Value, tabs: Tabs) -> bool {
@@ -83,6 +106,7 @@ fn matches(value: &Value, tabs: Tabs) -> bool {
         && match tabs {
             Tabs::None => value["liveTabs"] == 0,
             Tabs::Unused => value["liveTabs"] == 0 || value["unused"] == true,
+            Tabs::Any => true,
             Tabs::Set(set) => value["tabSet"] == set,
         }
 }

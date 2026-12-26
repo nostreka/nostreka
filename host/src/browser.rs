@@ -18,7 +18,7 @@ use crate::session::{ManagedConfig, resolve_path};
 use crate::{install, sys, update};
 
 pub(crate) use runtime::{arm, check_feed, compatible, pending};
-pub(crate) use worker::{Reservation, Tabs, take_restart};
+pub(crate) use worker::{Reservation, Tabs, nightfall, take_restart};
 
 const BASE: &str = "nostreka-browser";
 const LAUNCHER: &str = "nostreka-ai-browser";

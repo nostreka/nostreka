@@ -71,35 +71,26 @@ const messages = [
   { id: "normal", subject: "Meeting" },
 ];
 
-const codeExamples = [
-  ["G-482913 is your Google verification code", "G-482913"],
-  ["Hasło jednorazowe: 99182", "99182"],
-  ["hasło SMS: 482913", "482913"],
-  ["hasło do autoryzacji 482913", "482913"],
-  ["one-time password: 482913", "482913"],
-  ["99182", "99182", "Hasło jednorazowe"],
-  ["123456 to Twój kod Uber", "123456"],
-  ["482913 is your Uber code", "482913"],
-  ["Twój kod Uber: 1234", "1234"],
-  ["Kod dostępu 482913", "482913"],
-  ["Kod SMS: 482913", "482913"],
-  ["Twój kod BLIK 123456", "123456"],
-  ["Your verification code: 4 8 2 9 1 3", "4 8 2 9 1 3"],
-  ["Kod weryfikacyjny: ABC-DEF", "ABC-DEF"],
-  ["Your one-time code is WDJB-MJHT", "WDJB-MJHT"],
-  ["Kod logowania: 12 34 56", "12 34 56"],
-  ["Twój kod to 123 456", "123 456"],
-  ["Your verification code: ABCDEF", "ABCDEF"],
-  ["Potwierdzenie zamówienia 88231, kod pocztowy 62-045, kwota 1299 zł, dostawa 28.12.2026"],
+// Whole messages that stay readable, then messages with the part that is masked.
+const examples = [
+  ["G-482913 is your Google verification code"],
+  ["Hasło jednorazowe: 99182"],
+  ["Twoje jednorazowe hasło: 99182"],
+  ["Your one-time password is 482913"],
+  ["Your OTP password: 482913"],
+  ["Your verification code: 4 8 2 9 1 3"],
+  ["Kod weryfikacyjny: ABC-DEF"],
   ["Kod produktu 2026, kod rabatowy 2026"],
-  ["Order code 63951, booking code 985511, ZIP code 41300"],
-  ["Promo code 2026, product code 5678, bar code 12345678"],
-  ["Kod QR 1234, kod rezerwacji 4567, kod zamówienia 1234"],
+  ["Kod logowania: 482913, hasło: Tajne99", "Tajne99"],
+  ["Your temporary password is 482913", "482913"],
+  ["Your one-time password is Welcome2026! Change it after signing in.", "Welcome2026!"],
+  ["Twoje jednorazowe hasło to Start2026! Zmień je.", "Start2026!"],
+  ["Two-factor: OTP\nPassword: 12345678", "12345678"],
 ];
 
 // Catch access secrets leaking through summaries, alternate HTML parts, direct reads or observation.
 test("search, thread, plain text, attachments and new mail all apply the same filter", async t => {
-  const examples = codeExamples.map(([value, , subject = "Wiadomość"], i) => ({ id: "example" + i, subject,
+  const samples = examples.map(([value], i) => ({ id: "example" + i, subject: "Wiadomość",
     textBody: [{ partId: "1" }], bodyValues: { 1: { value } } }));
   const ids = messages.map(message => message.id);
   const { call } = await fixture(t, (method, args) => {
@@ -108,17 +99,17 @@ test("search, thread, plain text, attachments and new mail all apply the same fi
         assert.equal(args.filter.text, "invoice");
         return { ids, total: ids.length };
       case "Thread/get": return { list: [{ emailIds: ids }] };
-      case "Email/get": return { state: "initial", list: [...messages, ...examples].filter(item => args.ids.includes(item.id)) };
+      case "Email/get": return { state: "initial", list: [...messages, ...samples].filter(item => args.ids.includes(item.id)) };
       case "Email/changes":
         assert.equal(args.sinceState, "initial");
         return { created: ids, updated: ["other"], destroyed: [], newState: "more" };
       default: assert.fail(method);
     }
   });
-  for (const [i, [value, code]] of codeExamples.entries()) {
-    const { message } = await call("read_mail", { id: examples[i].id });
-    assert.equal(message.body, code ? value.replace(code, "[one-time code withheld]") : value);
-    assert.equal(message.preview, message.body);
+  for (const [i, [value, secret]] of examples.entries()) {
+    const { message } = await call("read_mail", { id: samples[i].id });
+    assert.equal(message.body, secret ? value.replace(secret, "[credential withheld]") : value);
+    assert.equal(message.preview, message.body.replace(/\s+/g, " "));
   }
   const results = await call("search_mail", { text: "invoice" });
   assert.equal(results.withheld, 3);
@@ -131,10 +122,9 @@ test("search, thread, plain text, attachments and new mail all apply the same fi
     assert.equal((await call("read_mail", { id: String(i) })).message.subject, subject);
   }
   const code = await call("read_mail", { id: "code" });
-  assert.match(code.message.body, /one-time code withheld.*Keep this/);
-  assert.match(code.message.body, /sign-in link withheld/);
+  assert.equal(code.message.body, "123456. Keep this. [sign-in link withheld]");
   assert.deepEqual(results.messages.find(item => item.id === "link").withheld, ["sign-in link"]);
-  assert.doesNotMatch(JSON.stringify([results, thread, code]), /123456|example.org/);
+  assert.doesNotMatch(JSON.stringify([results, thread, code]), /example.org/);
   const { message } = await call("read_mail", { id: "ordinary" });
   assert.match(message.body, /^Hello.*\[truncated\]$/);
   assert.ok(message.untrusted.includes("body"));
@@ -144,7 +134,7 @@ test("search, thread, plain text, attachments and new mail all apply the same fi
   const page = await call("read_changes", window);
   assert.equal(page.withheld, 3);
   assert.deepEqual(page.records.map(record => record.id), ids);
-  assert.doesNotMatch(JSON.stringify(page), /123456|example.org/);
+  assert.doesNotMatch(JSON.stringify(page), /example.org/);
   assert.ok(page.records.every(record => record.available && !record.data.body));
 });
 
@@ -210,13 +200,13 @@ test("only same-origin JMAP requests receive authorization", async t => {
   assert.doesNotMatch(JSON.stringify(result), /private response/);
 });
 
-// Catch the home leaking a code, clipping the approval, or submitting a changed draft on an old click.
+// Catch the home leaking a password, clipping the approval, or submitting a changed draft on an old click.
 test("only the person sees the full saved draft and can send that version", async t => {
   const db = new DatabaseSync(":memory:");
   t.after(() => db.close());
   process.env.TEST_TOKEN = process.env.TEST_IMAP_PASSWORD = "fixture";
   t.after(() => { delete process.env.TEST_TOKEN; delete process.env.TEST_IMAP_PASSWORD; });
-  const body = "OTP: 123456\n" + "Long message. ".repeat(1400);
+  const body = "Password: MySecret99\n" + "Long message. ".repeat(1400);
   const attachments = [{ name: "memo.txt", type: "text/plain", size: 21 }];
   const draft = { id: "draft", from: [{ email: "me@example.org" }], to: [{ email: "you@example.org" }],
     subject: "Test", textBody: [{ partId: "1" }], htmlBody: [{ partId: "2" }],
@@ -248,7 +238,7 @@ test("only the person sees the full saved draft and can send that version", asyn
       const { draftVersion } = result.structuredContent.message;
       const action = await home.act("personal", bank, "send_mail", { id, draftVersion });
       assert.equal(action.status, "pending");
-      assert.doesNotMatch(JSON.stringify([result, action]), /123456/);
+      assert.doesNotMatch(JSON.stringify([result, action]), /MySecret99/);
       const { args } = home.action(action.actionId);
       assert.equal(args.from[0].email, "me@example.org");
       assert.equal(args.to[0].email, "you@example.org");
@@ -266,7 +256,7 @@ test("only the person sees the full saved draft and can send that version", asyn
     assert.equal(sent.length, 0);
     const receipt = await home.resolve(fresh, true);
     assert.equal(receipt.status, "done");
-    assert.doesNotMatch(JSON.stringify(receipt), /123456/);
+    assert.doesNotMatch(JSON.stringify(receipt), /MySecret99/);
     assert.equal(sent.length, 1);
   }
   assert.deepEqual(submissions, ["draft"]);
@@ -522,7 +512,7 @@ test("IMAP search, read and new mail apply the same access-secret filter", async
   assert.equal((await call("change_token")).token, "7.1");
   const ids = secretMessages.map(message => mail.deliver("INBOX", message));
   const results = await call("search_mail", {});
-  assert.equal(results.withheld, 3);
+  assert.equal(results.withheld, 2);
   assert.deepEqual(results.messages.map(item => item.id), ids.toReversed());
   for (const [i, subject] of ordinary.entries()) {
     const id = ids[5 + i];
@@ -531,19 +521,19 @@ test("IMAP search, read and new mail apply the same access-secret filter", async
     assert.equal((await call("read_mail", { id })).message.body, subject);
   }
   const code = await call("read_mail", { id: ids[1] });
-  assert.match(code.message.body, /one-time code withheld.*Keep this/);
+  assert.equal(code.message.body, "123456. Keep this.");
   const link = await call("read_mail_thread", { id: ids[2] });
   assert.deepEqual(link.messages[0].withheld, ["sign-in link"]);
-  assert.doesNotMatch(JSON.stringify([results, link, code]), /123456|https:/);
+  assert.doesNotMatch(JSON.stringify([results, link, code]), /https:/);
   const { message } = await call("read_mail", { id: ids[0] });
   assert.match(message.body, /^Hello.*\[truncated\]$/);
   assert.ok(message.untrusted.includes("body"));
   assert.equal(message.draftVersion, undefined);
   assert.equal((await call("change_token")).token, "7.9");
   const page = await call("read_changes", window);
-  assert.equal(page.withheld, 3);
+  assert.equal(page.withheld, 2);
   assert.deepEqual(page.records.map(record => record.id), ids);
-  assert.doesNotMatch(JSON.stringify(page), /123456|https:/);
+  assert.doesNotMatch(JSON.stringify(page), /https:/);
   assert.ok(page.records.every(record => record.available && record.version === "7.8" && !record.data.body));
 });
 

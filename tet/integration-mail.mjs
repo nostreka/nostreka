@@ -96,8 +96,8 @@ function bodyOf(email) {
   return joined(email.textBody) || plain(joined(email.htmlBody) || "");
 }
 
-// Check every alternative, including hrefs. A code can be labelled in the subject and repeated
-// without its label in either body or the server preview.
+// Hide what opens an account by itself: passwords, access tokens and sign-in links. A one-time code stays readable,
+// because it is useless without the sign-in it belongs to. Check every alternative, including hrefs.
 function redactMail(email) {
   const parts = Object.values(email.bodyValues ?? {});
   const raw = [email.subject, email.preview, ...parts.map(part => part.value)].map(normalize).join("\n");
@@ -105,37 +105,13 @@ function redactMail(email) {
   const links = /magic link|sign[- ]?in link|login link|reset (?:your )?password|sign in (?:with|using|below)|click .{0,30}to (?:log|sign) in|zresetuj hasło|link do logowania/i.test(text);
   const withheld = new Set();
   const credentials = new Set();
-  const credential = /\b(?:api key|access token|(?:temporary )?password|hasło(?: tymczasowe)?)\s*(?:is\b|to\b|[:=])\s*(\S+)/gi;
-  for (const [, value] of text.matchAll(credential)) {
+  // A numeric "one-time password" is a code. One with letters may be a first password that works with just a username.
+  const code = /(?<=\b(?:one[-\s]time|single[-\s]use|otp|jednorazowe)(?:-|[^\S\n])+)(?:password|hasło)\s*(?:is\b|to\b|[:=])\s*\d[\d -]{2,8}\d[.,;:!?)]*(?!\S)/;
+  const credential = new RegExp("(?!" + code.source + ")" +
+    /\b(?:api\s+key|access\s+token|(?:temporary\s+)?password|hasło(?:\s+tymczasowe)?)\s*(?:is\b|to\b|[:=])\s*(\S+)/.source, "gi");
+  for (const [, value] of plain(raw).matchAll(credential)) {
     credentials.add(value);
   }
-  // Recognize a code near its label, then mask repeats in previews and MIME alternatives.
-  // An order confirmation may also contain prices, dates and postal codes.
-  const ordinary = /\b(?:kod|code)\s+(?:produktu|rabatowy|promocyjny|pocztowy|rezerwacji|zamówienia|kreskowy|qr)\b|\b(?:product|discount|promo|promotional|postal|zip|booking|reservation|order|qr|bar)\s*code\b/gi;
-  const label = /\b(?:code|kod|pin|otp|passcode|2fa|one[- ]time|backup codes?|hasło (?:jednorazowe|sms|do autoryzacji)|verification code)\b/i;
-  const auth = /otp|passcode|2fa|one[- ]time|backup codes?|verif|weryfik|jednoraz|log[ -]?in|logow|sign[- ]?in|security|bezpiecz|autoryz|authenticat|potwierdz/i;
-  const token = /\b(?:G-\d{6}|(?:\d[\s-]+){3,7}\d|(?:\d{2}[\s-]+){1,3}\d{2}|\d{3}[\s-]+\d{3}|[A-Z]{2,6}-[A-Z]{2,6}|[A-Z0-9]{4,12}|[a-z0-9]{4,12})\b/g;
-  const codeKey = value => value.replace(/^G-/, "").replace(/[\s-]/g, "");
-  const beforeCode = new RegExp(label.source + "[^,;.•\\n]{0,19}$", "i");
-  const afterCode = new RegExp("^[^,;.•\\n]{0,15}" + label.source, "i");
-  const codes = new Set();
-  const labelled = label.test(text.replace(ordinary, ""));
-  const authentication = auth.test(text);
-  for (const field of [email.subject, email.preview, ...parts.map(part => part.value)]) {
-    const source = plain(normalize(field)).replace(ordinary, "•");
-    for (const match of source.matchAll(token)) {
-      const [value] = match;
-      const before = source.slice(Math.max(0, match.index - 40), match.index);
-      const after = source.slice(match.index + value.length, match.index + value.length + 36);
-      const near = beforeCode.test(before) || afterCode.test(after) || /^G-\d{6}$/.test(value);
-      const alone = /(?:^|\n)\s*$/.test(before) && /^\s*(?:$|\n|[.!])/.test(after);
-      if (!near && !(alone && labelled)) continue;
-      if (!/\d/.test(value) && (!/^[A-Z-]+$/.test(value) || !authentication || /^(?:BLIK|CODE|YOUR|TWÓJ)$/.test(value))) continue;
-      codes.add(codeKey(value));
-    }
-  }
-  for (const secret of credentials) if (codes.has(codeKey(secret))) credentials.delete(secret);
-  if (codes.size) withheld.add("one-time code");
   if (credentials.size) withheld.add("credential");
   const urlPattern = /https?:\/\/[^\s<>"']+/gi;
   const signIn = /verif|confirm|magic|passwordless|reset|recover|activate|(?:sign-?in|log-?in|auth)[:/?#-]|[?&](?:token|code|key|sig|signature|access_token|reset_token|auth_token)=/i;
@@ -152,7 +128,7 @@ function redactMail(email) {
       result = result.replace(credential, (all, secret) => all.slice(0, -secret.length) + "[credential withheld]")
         .replace(/\S+/g, token => credentials.has(token) ? "[credential withheld]" : token);
     }
-    return result.replace(token, value => codes.has(codeKey(value)) ? "[one-time code withheld]" : value);
+    return result;
   }
   if (parts.some(part => part.isTruncated || part.isEncodingProblem)) {
     return { subject: "[incomplete message withheld]", body: "", preview: "", withheld: ["incomplete message"] };

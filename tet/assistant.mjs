@@ -778,7 +778,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
     return "Tet delegated this matter. This brief is revision 1 and the full scope.\n" +
       "It is a recurring task the person agreed to. This run was due " + local(Date.parse(due)) + " and starts " + local(now()) + ". " +
       "Nobody is watching. Do the whole task now and ask only for a decision, approval or page takeover you cannot go on without. " +
-      "If a site asks for a sign-in, a one-time code or a captcha, ask for a takeover once, wait for the page to come back, and then go on. " +
+      "If a site asks for a sign-in, a one-time code you can't read in the person's mail or a captcha, ask for a takeover once, wait for the page to come back, and then go on. " +
       "Never guess hidden content or fall back to a public page without saying so.\n\n" +
       "The task:\n" + brief + "\n\n" +
       "Your summary is the message the person reads. Write it in the language of the task, like a friend who knows the subject: the most useful " +

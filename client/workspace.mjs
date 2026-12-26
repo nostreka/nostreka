@@ -917,6 +917,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       helper: direct(v) && !homeOffline ? catalog?.assignments.find(a => a.spaceId === spaceId && same(a.ref, v.ref))?.helper : undefined,
       integrationActions: v.mode === "tet" && catalog?.contact && !homeOffline ?
         catalog.integrationActions?.filter(a => a.origin?.threadId === catalog.contact.threadId) : undefined,
+      entrusted: v.mode === "tet" && !homeOffline ? catalog?.entrusted : v.panel.entrusted,
       pageRevision: v.mode === "tet" ? catalog?.pageRevision : undefined,
       memoryRevision: memoryRevision(v), guidanceHome: guidanceHome(v),
       requests: v.contactOnly && !catalog?.tetQuestions ? [] :
@@ -3509,7 +3510,10 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
         result = await library(method, event?.spaceId ?? space, params, signal);
         break;
       }
-      case "changeReminder": case "steerWork": case "stopWork": case "watch": case "pause": case "resume": case "cancel":
+      case "changeReminder":
+        result = await library(method, params.spaceId ?? space, params, signal);
+        break;
+      case "steerWork": case "stopWork": case "watch": case "pause": case "resume": case "cancel":
       case "helper": case "createSpace": case "editSpace": case "spaceDeletePreview": case "deleteSpace":
         result = await action(method, params);
         break;

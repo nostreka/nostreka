@@ -405,7 +405,7 @@ function Conversation({ ref, state }) {
   const updates = libraryAvailable && !!(remaining.length || (!tet && jobs));
   const empty = !rows.length && !requests.length && !state.running && !updates && (!offline || state.loading) && !state.error;
   const flags = { offline, readOnly, libraryAvailable, spaceId, feeds, isDocument,
-    tet, threadId: state.threadId, canFork: state.canFork, canRetry: state.canFork && !state.running && !state.limit };
+    tet, entrusted: tet ? state.entrusted : undefined, threadId: state.threadId, canFork: state.canFork, canRetry: state.canFork && !state.running && !state.limit };
   const signature = JSON.stringify(flags);
   const artifacts = useMemo(() => messages.flatMap(m => m.historical ? [] : m.files || [])
     .concat(state.matters?.flatMap(m => [

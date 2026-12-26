@@ -17,7 +17,7 @@ import { granted } from "../shared/seszat.mjs";
 const time = value => Date.parse(value?.toJSON?.() ?? value) || 0;
 // Someone who wrote to Tet within the last hour is still up.
 const awake = 60 * 60_000;
-const silentEvents = ["integration/", "integration-setup/", "sent-ask:", "sent-answer:"];
+const silentEvents = ["integration/", "integration-setup/", "entrusted/", "sent-ask:", "sent-answer:"];
 const silentEvent = id => id.startsWith(eventPrefix) || silentEvents.some(prefix => id.startsWith(prefix));
 const interimPhase = phase => phase === "commentary" || phase === "partial_answer";
 

@@ -635,6 +635,26 @@ const watchProblems = {
 };
 const cancelWatch = t("Cancel watch", "Przestań obserwować");
 const cancelWatchTitle = t("Cancel watch?", "Przestać obserwować?");
+const endEntrusted = t("Stop watching", "Zakończ pilnowanie");
+
+function entrustedRow(row) {
+  const { id, title, scope } = row;
+  async function end() {
+    let updated;
+    try { updated = await request("changeReminder", { id, action: "cancel", revision: row.revision, spaceId: row.spaceId }); }
+    catch (error) {
+      if (error.status !== 409 && error.status !== 404) throw error;
+      throw new Error(t("This matter changed. Reopen Watches to see the latest version.",
+        "Ta sprawa się zmieniła. Otwórz ponownie Obserwowane, żeby zobaczyć aktualną wersję."));
+    }
+    if (updated?.status === "cancelled") item.remove();
+    else replaceRow(item, updated, entrustedRow);
+  }
+  const item = el("section", "item", el("h3", "", title),
+    scope && el("p", "", scope),
+    el("div", "row wrap", button(endEntrusted, end, "danger")));
+  return item;
+}
 
 function monitorRow(row) {
   const { id, title, source, everyMinutes, until, status, problem } = row;
@@ -680,11 +700,15 @@ export async function showReminders() {
     // A home that predates this request has only reminders to show.
     request("watches").catch(error => {
       if (error.status !== 400 && error.status !== 403) throw error;
-      return { monitors: [], releases: [] };
+      return { monitors: [], releases: [], entrusted: [] };
     })]);
+  const entrusted = (watches.entrusted ?? []).map(entrustedRow);
   const rows = [...reminderRows(reminders), ...watches.monitors.map(monitorRow),
     ...watches.releases.map(row => releaseRow(row, row.source))];
-  dialog(t("Watches", "Obserwowane"), ...(rows.length ? rows : [noWatches()]), tetSection(() => showMemory()));
+  dialog(t("Watches", "Obserwowane"),
+    ...(entrusted.length ? [el("h2", "", t("Entrusted matters", "Powierzone sprawy")), ...entrusted] : []),
+    ...(rows.length ? rows : !entrusted.length ? [noWatches()] : []),
+    tetSection(() => showMemory()));
 }
 
 function helperRow(state, helper) {
@@ -720,9 +744,12 @@ function helperRow(state, helper) {
 }
 
 function watches(state, tetPanel) {
+  const entrusted = (state.entrusted ?? []).map(entrustedRow);
   const rows = [...reminderRows(state.reminders ?? []), ...(state.monitors ?? []).map(monitorRow)];
-  const list = el("section", "", el("h2", "", t("Watches", "Obserwowane")), ...notifications(state),
-    ...(rows.length || state.watches.length ? rows : [noWatches()]));
+  const list = el("section", "",
+    ...(entrusted.length ? [el("h2", "", t("Entrusted matters", "Powierzone sprawy")), ...entrusted] : []),
+    el("h2", "", t("Watches", "Obserwowane")), ...notifications(state),
+    ...(rows.length || state.watches.length || entrusted.length ? rows : [noWatches()]));
   if (state.feeds.length && !state.watches.length) list.append(el("p", "muted", t("To watch a release, choose the bell below a message.", "Aby obserwować wydanie, wybierz dzwonek pod wiadomością.")));
   list.append(...state.watches.map(watch => releaseRow(watch, state.feeds.find(f => f.id === watch.feedId)?.name)));
   const custom = state.helpers?.filter(h => h.grants);

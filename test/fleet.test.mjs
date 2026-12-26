@@ -1366,6 +1366,7 @@ test("automatic unlock cannot reach the owner and a typed passphrase lasts half 
   assert.equal((await restored.routes(await restored.status()))[0].host, host.id);
   const rename = () => restored.setFleetDevice(host.id, { name: "Renamed", kind: "host" });
   await assert.rejects(rename(), { status: 403, code: "passphrase" });
+  assert.equal((await restored.refreshFleet()).roster, undefined);
 
   const key = await crypto.subtle.importKey("raw", Buffer.from(remembered.key, "base64url"), "AES-GCM", false, ["decrypt"]);
   const open = async (bytes, context) => JSON.parse(Buffer.from(await crypto.subtle.decrypt({ name: "AES-GCM",
@@ -1380,9 +1381,13 @@ test("automatic unlock cannot reach the owner and a typed passphrase lasts half 
   assert.equal(setup.box, box);
   await restored.confirmFleet(phrase);
   await rename();
+  const { roster } = await restored.refreshFleet();
+  assert.deepEqual(roster.map(d => d.id).sort(), setup.devices.map(d => d.id).sort());
+  assert.equal(roster.find(d => d.id === host.id).name, "Renamed");
   const time = Date.now();
   t.mock.method(Date, "now", () => time + 30 * 60_000);
   await assert.rejects(rename(), { code: "passphrase" });
+  assert.equal((await restored.refreshFleet()).roster, undefined);
   assert.equal(restored.fleetDevices[host.id].name, "Renamed");
 });
 

@@ -105,8 +105,11 @@ function redactMail(email) {
   const links = /magic link|sign[- ]?in link|login link|reset (?:your )?password|sign in (?:with|using|below)|click .{0,30}to (?:log|sign) in|zresetuj hasło|link do logowania/i.test(text);
   const withheld = new Set();
   const credentials = new Set();
-  const credential = /(?<!\b(?:one[- ]time|single[- ]use|otp|jednorazowe)\s+)\b(?:api key|access token|(?:temporary )?password|hasło(?: tymczasowe)?)\s*(?:is\b|to\b|[:=])\s*(\S+)/gi;
-  for (const [, value] of text.matchAll(credential)) {
+  // A numeric "one-time password" is a code. One with letters may be a first password that works with just a username.
+  const code = /(?<=\b(?:one[-\s]time|single[-\s]use|otp|jednorazowe)(?:-|[^\S\n])+)(?:password|hasło)\s*(?:is\b|to\b|[:=])\s*\d[\d -]{2,8}\d[.,;:!?)]*(?!\S)/;
+  const credential = new RegExp("(?!" + code.source + ")" +
+    /\b(?:api\s+key|access\s+token|(?:temporary\s+)?password|hasło(?:\s+tymczasowe)?)\s*(?:is\b|to\b|[:=])\s*(\S+)/.source, "gi");
+  for (const [, value] of plain(raw).matchAll(credential)) {
     credentials.add(value);
   }
   if (credentials.size) withheld.add("credential");

@@ -83,6 +83,9 @@ const examples = [
   ["Kod produktu 2026, kod rabatowy 2026"],
   ["Kod logowania: 482913, hasło: Tajne99", "Tajne99"],
   ["Your temporary password is 482913", "482913"],
+  ["Your one-time password is Welcome2026! Change it after signing in.", "Welcome2026!"],
+  ["Twoje jednorazowe hasło to Start2026! Zmień je.", "Start2026!"],
+  ["Two-factor: OTP\nPassword: 12345678", "12345678"],
 ];
 
 // Catch access secrets leaking through summaries, alternate HTML parts, direct reads or observation.
@@ -106,7 +109,7 @@ test("search, thread, plain text, attachments and new mail all apply the same fi
   for (const [i, [value, secret]] of examples.entries()) {
     const { message } = await call("read_mail", { id: samples[i].id });
     assert.equal(message.body, secret ? value.replace(secret, "[credential withheld]") : value);
-    assert.equal(message.preview, message.body);
+    assert.equal(message.preview, message.body.replace(/\s+/g, " "));
   }
   const results = await call("search_mail", { text: "invoice" });
   assert.equal(results.withheld, 3);

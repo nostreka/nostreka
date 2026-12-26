@@ -319,6 +319,8 @@ export function webFleet({ fleet, computers: managed, openComputerSettings, init
       if (fleet.canManage()) {
         try {
           fleetView = await fleet.refresh();
+          if (fleetView.roster) dirStatus = { ...dirStatus, devices: fleetView.roster };
+          else needsUnlock = true;
           rolloutStatus = await fleet.fleetStatus().catch(() => null);
         } catch (e) {
           if (signal.aborted) return;
@@ -706,6 +708,8 @@ export function webFleet({ fleet, computers: managed, openComputerSettings, init
 
     if (loading && !dirStatus) {
       content.append(el("p", "muted", t("Loading Fleet…", "Wczytuję Flotę…")));
+    } else if (!computers.length && !unlocked) {
+      // The banner above says how to see them.
     } else if (!computers.length) {
       content.append(el("p", "muted", t("No computers in Fleet.", "Brak komputerów we Flocie.")));
     } else {

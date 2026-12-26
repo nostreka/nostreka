@@ -1679,7 +1679,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       await client.removeFleetDevice(id);
       await syncSessionRoutes(stop);
     },
-    fleetStatus: () => client.fleetStatus(),
+    fleetStatus: async () => client.fleetStatus(),
     setStun: enabled => client.setStun(enabled),
     async saveRoles(changes, stop) {
       await client.saveFleetRoles(changes);

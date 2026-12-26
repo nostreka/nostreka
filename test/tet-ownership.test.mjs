@@ -756,3 +756,63 @@ test("work-host vectors survive drops, restarts and asleep parent hosts, and go 
   await restarted.embeddings.sync();
   assert.equal(count(), 0);
 });
+
+// Library backfill pages through large message and revision sets without loading every document at once.
+test("library backfill pages messages and revisions across chunk boundaries while preserving integrity checks", async t => {
+  using db = new DatabaseSync(":memory:");
+  const lib = createLibrary(db);
+  const space = lib.createSpace({ name: "Archive" });
+  const threadKey = JSON.stringify({ source: "library", environmentId: "home", threadId: "bulk" });
+  db.prepare("INSERT INTO lib_threads(key, spaceId, info) VALUES (?, ?, ?)").run(threadKey, space.id, "{}");
+  db.exec("BEGIN");
+  const insMsg = db.prepare("INSERT INTO lib_messages(seq, thread, id, position, body) VALUES (?, ?, ?, ?, ?)");
+  for (let i = 1; i <= 140; i++) {
+    insMsg.run(i, threadKey, `m${i}`, i, JSON.stringify({ role: "user", text: `message ${i}` }));
+  }
+  const insRev = db.prepare("INSERT INTO lib_revisions(seq, id, revisionId, spaceId, data, bytes) VALUES (?, ?, ?, ?, ?, ?)");
+  const longBlob = Buffer.from("a".repeat(20_000));
+  for (let i = 1; i <= 270; i++) {
+    insRev.run(i, `doc-${i}`, `rev-${i}`, space.id,
+      JSON.stringify({ name: `doc-${i}.txt`, searchable: "text" }),
+      i <= 5 ? longBlob : Buffer.from(`body ${i}`));
+  }
+  db.exec("COMMIT");
+
+  let calls = 0, maxInput = 0, edited = false;
+  t.mock.method(globalThis, "fetch", async (_, { body }) => {
+    calls++;
+    const { input } = JSON.parse(body);
+    for (const text of input) if (text.length > maxInput) maxInput = text.length;
+    // Simulate a message edit while its batch is in flight; allowed() must reject the stale vector.
+    if (!edited && input.includes("message 1")) {
+      edited = true;
+      insRev.run(271, "late", "rev-late", space.id, JSON.stringify({ name: "late.txt" }), null);
+      db.prepare("UPDATE lib_messages SET body=? WHERE seq=1")
+        .run(JSON.stringify({ role: "user", text: "message 1 edited" }));
+    }
+    const embedding = [1, ...Array(1023).fill(0)];
+    return { ok: true, json: async () => ({ data: input.map((_, index) => ({ index, embedding })) }) };
+  });
+
+  const embeddings = createEmbeddings(db, { lib, hosts: new Map(), home: {}, config: {} });
+  t.after(() => embeddings.close());
+  await embeddings.settings({ provider: "openai", apiKey: "test" });
+  await embeddings.sync();
+
+  const count = () => db.prepare("SELECT count(*) n FROM tet_vectors").get().n;
+  // 139 messages (m1 rejected due to concurrent edit) + 270 revisions = 409
+  assert.equal(count(), 409);
+  assert.equal(db.prepare("SELECT 1 FROM tet_vectors WHERE message=1").get(), undefined);
+  assert.ok(maxInput <= 8000, `expected clipped input <= 8000, got ${maxInput}`);
+
+  // A running pass must finish even when new revisions keep arriving.
+  assert.equal(db.prepare("SELECT 1 FROM tet_vectors WHERE revision=271").get(), undefined);
+  const callsAfterFirst = calls;
+  await embeddings.sync();
+  assert.equal(count(), 411);
+  assert.equal(calls, callsAfterFirst + 1);
+
+  // Subsequent pass is a no-op.
+  await embeddings.sync();
+  assert.equal(calls, callsAfterFirst + 1);
+});

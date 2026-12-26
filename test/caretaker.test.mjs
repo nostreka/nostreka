@@ -423,6 +423,20 @@ test("finished work goes in one go and busy threads keep theirs", () => {
   assert.deepEqual(plan({ taken: new Set(["a", "b", "j"]) })[0], ["resume", "f"]);
 });
 
+// Catches finished work that is never checked because a queued message left its thread before the turn began.
+test("only a stop holds finished work back, not a message dropped from the queue", { timeout: 30000 }, async t => {
+  const { refs, say, join, mode, pass, work } = await openSpace(t, ["Dropped", "Stopped", "Stopped early", "Archived"]);
+  for (const ref of refs) await say(ref, { state: "check" });
+  const at = new Date().toISOString();
+  await join(refs[0], "dropped", { status: "cancelled", latestRunStartedAt: null, latestRunStopRequested: false });
+  await join(refs[1], "stopped", { status: "cancelled", latestRunStartedAt: at, latestRunStopRequested: true });
+  await join(refs[2], "early", { status: "cancelled", latestRunStartedAt: null, latestRunStopRequested: true });
+  await join(refs[3], "archived", { status: "cancelled", latestRunStartedAt: null, latestRunStopRequested: false, archivedAt: at });
+  await mode("care");
+  await pass(minute);
+  assert.deepEqual(work(), [[refs[0]]]);
+});
+
 test("a dated wait survives a restart and only becomes eligible at its deadline", { timeout: 30000 }, async t => {
   const { refs, clock, say, set, join, mode, restart, pass, stage, work } =
     await openSpace(t, ["Soon", "Later", "Paused", "Busy", "Bad date", "Stopped"]);

@@ -51,7 +51,11 @@ export function computerSettings({
     checking: t("Checking…", "Sprawdzam…"),
   };
   const problems = {
-    credentials: t("Couldn’t read the saved sign-in on this computer. Unlock its keychain and check again, or sign in again.",
+    signIn: t("Sign in with this provider’s CLI or correct its key in Seszat on this computer, then check again.",
+      "Zaloguj się w CLI tego dostawcy albo popraw jego klucz w Seszat na tym komputerze i sprawdź ponownie."),
+    credentials: t("Couldn’t read the saved sign-in on this computer. Sign in again.",
+      "Nie udało się odczytać zapisanego logowania na tym komputerze. Zaloguj się ponownie."),
+    keychain: t("Couldn’t read the saved sign-in on this computer. Unlock its keychain and check again, or sign in again.",
       "Nie udało się odczytać zapisanego logowania na tym komputerze. Odblokuj pęk kluczy i sprawdź ponownie albo zaloguj się jeszcze raz."),
     tokenSharing: t("ChatGPT isn’t sharing access with Codex. Sign in again and allow it.",
       "ChatGPT nie udostępnia Codexowi dostępu. Zaloguj się ponownie i wyraź na to zgodę."),
@@ -63,7 +67,7 @@ export function computerSettings({
       "Brak połączenia z serwerem tego dostawcy. Sprawdź, czy działa i czy jego adres w Seszat jest poprawny."),
     blocked: t("macOS blocks this CLI. Reinstall it on this computer.",
       "macOS blokuje to CLI. Zainstaluj je od nowa na tym komputerze."),
-    timeout: t("The CLI didn’t respond in time.", "CLI nie odpowiedziało na czas."),
+    timeout: t("The provider didn’t respond in time.", "Dostawca nie odpowiedział na czas."),
     failed: t("The CLI is installed but doesn’t work. If checking again doesn’t help, reinstall it on this computer.",
       "CLI jest zainstalowane, ale nie działa. Jeśli ponowne sprawdzenie nie pomoże, zainstaluj je od nowa na tym komputerze."),
     unverified: t("Couldn’t confirm the sign-in.", "Nie udało się potwierdzić logowania."),
@@ -310,8 +314,9 @@ export function computerSettings({
         setup.rows = rows;
         const waiting = waitingForSignIn(rows);
         if (!waiting) signIns.delete(computer);
-        for (const { instanceId, install } of rows) {
-          if (installing(install)) setup.installs.set(instanceId, Infinity);
+        for (const { instanceId, install, installed } of rows) {
+          if (installed) setup.installs.delete(instanceId);
+          else if (installing(install)) setup.installs.set(instanceId, Infinity);
           else if (setup.installs.get(instanceId) === Infinity) setup.installs.set(instanceId, Date.now() + 60_000);
         }
         const maintaining = rows.some(row => updating(row) || installing(row.install) || checkingCli(row));
@@ -759,11 +764,14 @@ export function computerSettings({
       const again = row.auth.status === "authenticated";
       entry.login = () => signIn(item, row);
       if (!setup || installed || row.auth.action) {
-        (again ? menu : actions).append(button(again ? t("Sign in again", "Zaloguj ponownie") : t("Sign in", "Zaloguj"), entry.login));
+        // Signing in can't help a CLI or server that doesn't work.
+        const broken = ["failed", "timeout", "blocked", "server"].includes(row.problem);
+        (again || broken ? menu : actions).append(button(again ? t("Sign in again", "Zaloguj ponownie") : t("Sign in", "Zaloguj"), entry.login));
       }
     }
     // Not installed and signed out already say what is wrong, unless there is a more exact reason.
-    const reason = ["error", "warning"].includes(state) || ["path", "tokenSharing"].includes(row.problem) ? problems[row.problem] : null;
+    const reason = ["error", "warning"].includes(state) || ["path", "tokenSharing"].includes(row.problem) ? problems[row.problem]
+      : state === "login" && row.problem && !row.auth.canAuthenticate && !row.auth.action ? problems.signIn : null;
     if (!busy && reason) {
       const hint = element("small", reason);
       hint.className = "provider-hint";

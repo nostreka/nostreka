@@ -416,7 +416,7 @@ test("a broken provider shows why and offers another check", async () => {
     return [{ ...row }];
   });
   const shown = text => ui.list.querySelectorAll("small").some(node => node.textContent?.startsWith(text));
-  assert.ok(shown("The CLI is installed but doesn’t work.") && ui.button("Sign in"));
+  assert.ok(shown("The CLI is installed but doesn’t work."));
   Object.assign(row, { status: "ready", problem: undefined });
   await ui.button("Check again").click();
   assert.equal(reads.at(-1), true);

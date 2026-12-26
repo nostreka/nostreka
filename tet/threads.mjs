@@ -72,6 +72,11 @@ export function agentThreads({ readers, work, lib, conversation, matters }) {
     if (page.detached || !visible(s, host, ref)) unavailable();
     return { ...ref, ...messages(ref.threadId, page, cursor, offset) };
   }
+  function offerable(s, ref, matter, bySpace) {
+    if (!matter) return true;
+    const reader = bySpace.get(s), source = bySpace.get(matter.spaceId);
+    return matter.added && !!reader && !!source && lib.canRead(matter.spaceId, ref) && sees(reader, source);
+  }
   async function list(s, { environmentId, status, offset = 0 }, signal) {
     const targets = work.list().filter(row => !environmentId || row.environmentId === environmentId);
     if (environmentId && !targets.length) unavailable();
@@ -82,6 +87,7 @@ export function agentThreads({ readers, work, lib, conversation, matters }) {
       return [];
     })));
     const rows = [];
+    const bySpace = new Map(lib.spaces().map(space => [space.id, space]));
     for (const group of groups) {
       if (!group.length) continue;
       const known = matters.threadMatters(group[0].ref.environmentId);
@@ -89,8 +95,7 @@ export function agentThreads({ readers, work, lib, conversation, matters }) {
         const { host, ref } = entry;
         if (host.lineage.parents.get(ref.threadId) !== false || (status && entry.status !== status)) continue;
         const matter = known.get(ref.threadId);
-        if (matter && (!matter.added || !lib.canRead(matter.spaceId, ref) ||
-          !sees(lib.space(s), lib.space(matter.spaceId)))) continue;
+        if (!offerable(s, ref, matter, bySpace)) continue;
         rows.push({ ...entry, matterId: matter?.id });
       }
     }
@@ -105,11 +110,18 @@ export function agentThreads({ readers, work, lib, conversation, matters }) {
       } catch { gaps.push({ host: entry.name, reason: "Waiting request unavailable" }); }
     }));
     signal.throwIfAborted();
-    const spaces = new Map(lib.spaces().map(space => [space.id, space.name]));
-    const threads = page.filter(({ host, ref }) => visible(s, host, ref)).map(({ ref, row, name, status, requests, matterId }) => ({
-      environmentId: ref.environmentId, host: name, threadId: ref.threadId, title: row.title, space: spaces.get(lib.spaceOf(ref)),
-      status, requests, matterId, lastActivity: row.updatedAt, ...(row.archivedAt && { archived: true }),
-    }));
+    const spaces = new Map(lib.spaces().map(space => [space.id, space]));
+    const latest = new Map();
+    const matterOf = ref => {
+      let known = latest.get(ref.environmentId);
+      if (!known) latest.set(ref.environmentId, known = matters.threadMatters(ref.environmentId));
+      return known.get(ref.threadId);
+    };
+    const threads = page.filter(({ host, ref }) => visible(s, host, ref) && offerable(s, ref, matterOf(ref), spaces))
+      .map(({ ref, row, name, status, requests }) => ({
+        environmentId: ref.environmentId, host: name, threadId: ref.threadId, title: row.title, space: spaces.get(lib.spaceOf(ref))?.name,
+        status, requests, matterId: matterOf(ref)?.id, lastActivity: row.updatedAt, ...(row.archivedAt && { archived: true }),
+      }));
     return { threads, gaps, ...(rows.length > offset + page.length && { nextOffset: offset + page.length }) };
   }
   return { list, read, find };

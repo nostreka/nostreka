@@ -626,6 +626,42 @@ test("agent history and adoption share ownership and Space limits", async t => {
   await assert.rejects(threads.find("personal", { ...mine, environmentId: "old" }, signal), /Update the work host/);
 });
 
+// A list of threads must recheck the matter's Space visibility after awaiting waiting-thread snapshots.
+test("listing threads drops a matter whose Space became hidden while the list was being read", async () => {
+  using db = new DatabaseSync(":memory:");
+  const updatedAt = new Date().toISOString();
+  const thread = { id: "waiting-thread", title: "Waiting", status: "waiting", updatedAt };
+  let onSnapshot = null;
+  const host = {
+    environmentId: "work", ready: true, config: {},
+    client: { threads: {
+      list: async () => [thread],
+      async getSnapshot(id) {
+        if (onSnapshot) onSnapshot();
+        return { projection: { thread, messages: [], runs: [], visibleTurnItems: [], requests: [] } };
+      },
+    } },
+  };
+  const readers = new Map([["work", host]]);
+  const lib = createLibrary(db, ref => sourceThread(readers, ref));
+  const { id: matterSpace } = lib.createSpace({ name: "Client", visibleToOthers: true });
+  const known = new Map([["waiting-thread", { id: "matter-1", spaceId: matterSpace, added: true }]]);
+  const threads = agentThreads({
+    readers, lib,
+    work: { list: () => [{ environmentId: "work", name: "Worker", ready: true, adopt: true }] },
+    conversation: { isContact: () => false },
+    matters: { threadMatters: () => known },
+  });
+  const signal = AbortSignal.timeout(5000);
+  // While the matter's Space is visible, the thread is offered with its matterId.
+  const visible = await threads.list("personal", {}, signal);
+  assert.deepEqual(visible.threads.map(row => [row.threadId, row.matterId]), [["waiting-thread", "matter-1"]]);
+  // If the matter's Space becomes hidden while the waiting snapshot is in flight, it is not offered.
+  onSnapshot = () => lib.updateSpace(matterSpace, { visibleToOthers: false });
+  const hidden = await threads.list("personal", {}, signal);
+  assert.deepEqual(hidden.threads, []);
+});
+
 // A --tet-only home read history only from its configured SDK hosts, so Tet's memory missed every work-host thread.
 test("Tet searches and pages the person's own work-host threads through Connect, never another person's or a hidden Space's", async t => {
   using db = new DatabaseSync(":memory:");

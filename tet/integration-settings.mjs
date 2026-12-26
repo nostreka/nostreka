@@ -83,7 +83,8 @@ const permissionsOf = ({ spaces, classes, observer }) =>
 
 // Applies what the person changed since `base` to the current permissions. A value equal to its base is a copy, not
 // a choice. When the same permission changed elsewhere to something else, the current value stays and is reported.
-function mergePermissions({ spaces, classes, observer }, p) {
+// `enforced` turns a class the form started from into the one in `classes`, when the tool list came in between.
+function mergePermissions({ spaces, classes, observer }, p, enforced) {
   const { base } = p;
   if (!plain(base)) invalid();
   const next = {}, conflicts = [];
@@ -104,7 +105,7 @@ function mergePermissions({ spaces, classes, observer }, p) {
       const before = started.get(name), now = classes.get(name);
       if (value === before) continue;
       // "default" drops the person's own class, so the tool's declared one applies again.
-      if (now === undefined || now === before || now === value) value === "default" ? tools.delete(name) : tools.set(name, value);
+      if (now === undefined || now === enforced(name, before) || now === value) value === "default" ? tools.delete(name) : tools.set(name, value);
       else conflicts.push({ field: "tools", name });
     }
     next.tools = Object.fromEntries(tools);
@@ -197,10 +198,11 @@ export function integrationSettings({ store, managed, builtins, declare, revisio
   }
 
   // The classes as the home enforces them: a known write saved as a read asks instead.
-  function classesOf({ id, person, classes }) {
+  function enforced({ id, person }, name, value) {
     const writes = person && fixed.has(id) ? undefined : results.get(id)?.listing?.writes;
-    return new Map([...classes].map(([name, value]) => [name, value === "read" && writes?.includes(name) ? "confirm" : value]));
+    return value === "read" && writes?.includes(name) ? "confirm" : value;
   }
+  const classesOf = bank => new Map([...bank.classes].map(([name, value]) => [name, enforced(bank, name, value)]));
 
   // What the person still has to know once the home has deleted its credentials. `state` is what the provider did with
   // the sign-in, or "kept" for a token or password the person entered, which only they can end.
@@ -289,7 +291,7 @@ export function integrationSettings({ store, managed, builtins, declare, revisio
     if (p.name !== undefined) entry.name = p.name;
     let conflicts = [];
     if (p.base !== undefined) {
-      const merged = mergePermissions(shown, p);
+      const merged = mergePermissions(shown, p, (name, value) => enforced(bank, name, value));
       Object.assign(entry, merged.next);
       conflicts = merged.conflicts;
     } else {

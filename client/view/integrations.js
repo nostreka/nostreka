@@ -27,8 +27,8 @@ function revoked({ state, provider, url }) {
       `Dostawca (${provider}) nie potwierdził cofnięcia dostępu. Usuń aplikację użytą do logowania w ustawieniach swojego konta u niego.`),
     unsupported: t(`Tet no longer has access, but ${provider} can’t revoke it from here. Remove the app you signed in with in your account settings there.`,
       `Tet nie ma już dostępu, ale u dostawcy (${provider}) nie da się go stąd cofnąć. Usuń aplikację użytą do logowania w ustawieniach swojego konta u niego.`),
-    kept: t(`Tet deleted the saved token, password or link, but it still works at the provider (${provider}). If you don’t use it elsewhere, revoke it there.`,
-      `Tet usunął zapisany token, hasło lub link, ale u dostawcy (${provider}) nadal działa. Jeśli nie używasz go gdzie indziej, unieważnij go tam.`),
+    kept: t(`Tet deleted the saved token, password or link, but it may still work at the provider (${provider}). If you don’t use it elsewhere, revoke it there.`,
+      `Tet usunął zapisany token, hasło lub link, ale u dostawcy (${provider}) może nadal działać. Jeśli nie używasz go gdzie indziej, unieważnij go tam.`),
   }[state];
   return el("span", "", text, url && " ", url && Object.assign(el("a", "accent", t("Open settings", "Otwórz ustawienia")),
     { href: url, target: "_blank", rel: "noopener noreferrer" }));

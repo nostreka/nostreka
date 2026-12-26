@@ -223,12 +223,18 @@ test("a known write can't be a read, except on a server the person added", async
   // Before the first listing nobody knows the tools, as with a choice saved by an older version.
   await save(github.id, { send: "read" });
   home = createIntegrations([], options);
+  const opened = await entry(github.id);
   await assert.rejects(home.read("personal", github.id, "send"), { status: 403 });
   assert.equal((await home.act("personal", github.id, "send", {}, null)).status, "pending");
   const listed = await entry(github.id);
   assert.equal(listed.tools.send, "confirm");
   assert.deepEqual(listed.writes, ["send"]);
   await assert.rejects(save(github.id, { send: "read" }), { status: 400 });
+  // A form opened before the listing still shows read. Turning the tool off there is no conflict.
+  const off = await home.rpc({ op: "update", id: github.id, revision: opened.revision, tools: { send: "off" },
+    base: { spaces: opened.spaces, tools: opened.tools, observer: opened.observer } });
+  assert.equal(off.conflicts, undefined);
+  assert.equal(off.tools.send, "off");
   assert.equal((await save(github.id, { send: "act" })).tools.send, "act");
   await home.rpc({ op: "test", id: own.id });
   assert.equal((await save(own.id, { send: "read" })).tools.send, "read");

@@ -370,8 +370,8 @@ export function createOAuth({ fetch = undiciFetch, dispatcher = publicDispatcher
             body.set("client_secret", client.client_secret);
           }
         }
-        const { ok } = await requests(grant.serverOrigin).send(grant.revocationEndpoint, { method: "POST", headers, body });
-        return ok ? "revoked" : "failed";
+        const { status } = await requests(grant.serverOrigin).send(grant.revocationEndpoint, { method: "POST", headers, body });
+        return status === 200 ? "revoked" : "failed"; // 202 only accepts the request.
       } catch {
         return "failed";
       }

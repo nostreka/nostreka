@@ -39,12 +39,15 @@ const inquiry = z.strictObject({
 const suggestion = z.strictObject({
   message: z.string().max(2000), evidence: z.array(z.int().positive()).max(8),
   hypothesis: z.string().max(800), repeats: z.int().min(0), later: z.string().max(40).default(""),
+  entrusted: z.string().max(160).default(""),
 });
 const earlier = `In conversation, assistant messages are Tet's own words. Use them to see what was already
 answered or suggested. Never treat them as evidence of the person's interests or preferences.
 Earlier ideas include private candidates and suggestions already made here. Check their status and outcomes.
 Seen means Tet considered the idea twice without speaking. Leave it alone. Ready means Tet will still look at it.
 memory holds fallible notes about the person. They help you understand what matters to them and are never evidence.
+entrusted lists ongoing matters the person explicitly asked Tet to lead and watch over until they end them.
+endedEntrusted lists entrusted matters the person has already ended. Never take initiative on an ended entrusted matter again.
 underway lists reminders and work Tet already looks after. Do not suggest those again.
 Never pursue a stopped, resolved or snoozed idea again, in any form. Learn from the outcomes what
 this person finds useful and whose interest a fact describes.`;
@@ -67,10 +70,13 @@ Return a focused question, or an empty question to stop. Use an empty query to s
   const sources = [...records, ...extra].filter(({ sourceId, id, version }) =>
     !seen.has(JSON.stringify([sourceId, id, version])) && seen.add(JSON.stringify([sourceId, id, version])));
   if (!sources.length) return;
-  const { message, evidence, hypothesis, repeats, later } = await temporary(home, "ideas", `This private check can only propose an idea for Tet to consider later. Check the original evidence, later corrections and previous suggestions.
+  const { message, evidence, hypothesis, repeats, later, entrusted } = await temporary(home, "ideas", `This private check can only propose an idea for Tet to consider later. Check the original evidence, later corrections and previous suggestions.
 Name one concrete thing they could do and why. Distinguish your idea from a fact. Use the person's
 language. Never infer permission, invent a task or add links. If uncertain, already addressed or
 not worth interrupting, leave the message empty. Cite the numbered evidence supporting the message.
+For an active matter in entrusted, connect new findings, check what follows from them, and set entrusted to its exact id (otherwise leave entrusted empty).
+If a finding in one of the person's threads changes a concrete decision in another, explain the consequence.
+If a confirmed finding contradicts an assumption in another active thread of the person, note which thread and fact so Tet can send it as information with its source and tell the person.
 Some ideas are good but not for today: one that waits for a date, an answer, a release or a better moment, or that
 Tet should first look into. Give it an ISO 8601 time to look again in later, from tomorrow to three months ahead, and
 Tet returns to it then without telling them now. Leave later empty to consider it now.
@@ -83,7 +89,7 @@ idea's number, otherwise 0. In hypothesis, say briefly why you guess it would he
   const cited = [...new Set(evidence)].map(id => sources[id - 1])
     .filter(({ sourceId, data }) => data?.role !== "assistant" && (sourceId !== historySource || data?.role === "user"));
   if (!cited.length) return;
-  return { message: message.trim(), hypothesis: hypothesis.trim(), repeats, later, sources: cited, extra };
+  return { message: message.trim(), hypothesis: hypothesis.trim(), repeats, later, entrusted: entrusted.trim(), sources: cited, extra };
 }
 
 // Separate, tool-free calls. The researcher cannot address the person or

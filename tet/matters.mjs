@@ -253,6 +253,7 @@ export function createMatters(db, {
     const current = runs?.find(run => run.runId === runId);
     const report = visibleReport(current, data.consultation);
     return { id, kind, status, title, risk, revision: row.revision, at, repeat, duringQuietHours, until, everyMinutes, work, integration,
+      ...(kind === "entrusted" && { scope: data.scope, createdAt: data.createdAt, ...(data.endedAt && { endedAt: data.endedAt }) }),
       ...(data.task && { task: true, onlyNews: data.onlyNews }),
       ...(kind === "monitor" && sourceFor(row.spaceId, integration)?.revision !== revision &&
         { risk: "This integration changed or disconnected. Set up the check again." }),
@@ -260,7 +261,7 @@ export function createMatters(db, {
       ...(data.consultation && { consultation: true }),
       // The person receives the full summary. Tet's context carries its gist and read_matter has the rest.
       ...(report && { report: { summary: report.summary.slice(0, 280), revision: report.revision, ...(report.question && { question: true }) } }),
-      nextCheck: status === "active" ? iso(row.nextCheck) : null };
+      nextCheck: status === "active" && row.nextCheck != null ? iso(row.nextCheck) : null };
   }
   function list(s) {
     return sql.all`SELECT * FROM tet_matters WHERE spaceId=${s} AND status IN ('active','paused')
@@ -289,6 +290,27 @@ export function createMatters(db, {
     const problem = source?.revision !== data.revision ? "source" : status !== "active" ? null
       : !backgroundWork.enabled ? "background" : row.risk && row.risk !== workOff ? "check" : null;
     return { id, status, title, revision, until, everyMinutes, nextCheck, problem, source: source?.name ?? data.source };
+  }
+  function entrustedView(row) {
+    const data = JSON.parse(row.data);
+    return { id: row.id, kind: "entrusted", spaceId: row.spaceId, status: row.status, title: data.title, scope: data.scope,
+      revision: row.revision, createdAt: data.createdAt, ...(data.endedAt && { endedAt: data.endedAt }) };
+  }
+  function entrusted(s) {
+    return sql.all`SELECT * FROM tet_matters WHERE spaceId=${s} AND kind='entrusted' AND status='active'
+      ORDER BY rowid DESC`.map(entrustedView);
+  }
+  function allEntrusted(visible) {
+    return sql.all`SELECT * FROM tet_matters WHERE kind='entrusted' AND status='active'
+      ORDER BY rowid DESC`.filter(row => visible(row.spaceId)).map(entrustedView);
+  }
+  function endedEntrusted(s) {
+    return sql.all`SELECT * FROM tet_matters WHERE spaceId=${s} AND kind='entrusted' AND status='cancelled'
+      ORDER BY rowid DESC LIMIT 20`.map(entrustedView);
+  }
+  function entrustedActive(s, id) {
+    const row = get(id);
+    return row?.kind === "entrusted" && row.spaceId === s && row.status === "active" ? entrustedView(row) : undefined;
   }
   function put(id, kind, spaceId, origin, data, due, checkpoint = null) {
     sql.run`INSERT OR IGNORE INTO tet_matters(id,spaceId,kind,origin,data,status,nextCheck,checkpoint)
@@ -993,12 +1015,16 @@ export function createMatters(db, {
     const id = hash([origin, kind, data]);
     const previous = get(id);
     if (previous) {
+      if (kind === "entrusted") return entrustedView(previous);
       if (previous.status === "active") await confirmWake();
       return view(get(id));
     }
     let checkpoint = null;
     let due = now();
-    if (kind === "reminder") {
+    if (kind === "entrusted") {
+      data = { title: data.title, scope: data.scope, createdAt: iso(now()) };
+      due = null;
+    } else if (kind === "reminder") {
       data = scheduleReminder(data, now(), quietHours);
       due = Date.parse(data.at);
     } else if (kind === "monitor") {
@@ -1016,6 +1042,10 @@ export function createMatters(db, {
     if (!await allowed(spaceId, origin)) fail(403, "Source unavailable.");
     signal.throwIfAborted();
     const row = put(id, kind, spaceId, origin, data, due, checkpoint);
+    if (kind === "entrusted") {
+      changed();
+      return entrustedView(row);
+    }
     try {
       const wake = await confirmWake();
       return { ...view(get(id)), nextWake: wake };
@@ -1093,6 +1123,16 @@ export function createMatters(db, {
     if (!row || row.spaceId !== s || !checkable(row) || !["pause", "resume", "cancel", "edit", "run"].includes(action)) {
       fail(404, "Matter unavailable.");
     }
+    if (row.kind === "entrusted") {
+      if (action !== "cancel") fail(400, "An entrusted matter can only be ended.");
+      if (row.status === "cancelled") return entrustedView(row);
+      const nextData = { ...JSON.parse(row.data), endedAt: iso(now()) };
+      const update = sql.run`UPDATE tet_matters SET status='cancelled',revision=revision+1,data=${JSON.stringify(nextData)}
+        WHERE id=${id} AND revision=${row.revision} AND status='active'`;
+      if (!update.changes) fail(409, "The matter changed.");
+      changed();
+      return entrustedView(get(id));
+    }
     if (action === "run") {
       const data = JSON.parse(row.data);
       if (!data.task || !["active", "paused"].includes(row.status)) fail(400, "Choose a recurring task to run.");
@@ -1160,6 +1200,7 @@ export function createMatters(db, {
       if (kind === "idea") {
         const idea = ideas.read(s, subject);
         return idea?.status === "ready" && idea.pending === eventId && enabled(s) && check.scope === hash(spaces.get(s)) &&
+          (!check.entrusted || !!entrustedActive(s, check.entrusted)) &&
           readable(s, idea.evidence) && check.revision === readRevision(s) &&
           observed(check).every(({ integration, revision }) => sourceFor(s, integration)?.revision === revision);
       }
@@ -1726,33 +1767,43 @@ export function createMatters(db, {
         if (!readable(s, sources) || shown.some(idea => !readable(s, idea.evidence))) throw new Error("Access changed.");
         return extra;
       };
+      const activeEntrusted = entrusted(s);
       const update = await investigate(home, { ...settings(s), now: iso(now()), reason: kind,
         conversation: (kind === "conversation" ? excerpt : requests).map(({ version, ...item }) => item), availableRead: configured?.tool ?? null,
-        underway: list(s).slice(0, 25).map(({ title, kind, state, status, at }) => ({ title: title.slice(0, 200), kind, status: state ?? status, at })),
+        entrusted: activeEntrusted.map(({ id, title, scope }) => ({ id, title: title.slice(0, 160), scope: scope.slice(0, 300) })),
+        endedEntrusted: endedEntrusted(s).map(({ title, scope }) => ({ title: title.slice(0, 160), scope: scope.slice(0, 300) })),
+        underway: list(s).filter(row => row.kind !== "entrusted").slice(0, 25).map(({ title, kind, state, status, at }) => ({ title: title.slice(0, 200), kind, status: state ?? status, at })),
         ideas: shown.map(({ status, message, hypothesis, outcomes, until }, i) => ({ number: i + 1, status,
           message: message.slice(0, 600), hypothesis: hypothesis.slice(0, 400), until,
           outcomes: outcomes.slice(-3).map(({ action, note }) => ({ action, ...(note && { note: note.slice(0, 300) }) })) })) },
       records, read, signal);
       // An evidence set an idea was already told with is that idea, whatever the model says. The idea it
       // says this repeats, if any, must also be open to telling. The ledger decides on its rows as they are now.
-      const key = update && hash([s, sourceVersions(update.sources)]);
+      const entrustedMatch = update?.entrusted ? entrustedActive(s, update.entrusted) : undefined;
+      const validEntrusted = !update?.entrusted || !!entrustedMatch;
+      const key = update && validEntrusted && hash([s, sourceVersions(update.sources)]);
       const repeated = update?.repeats ? shown[update.repeats - 1]?.id ?? key + "/unknown" : undefined;
-      if (update && await unchanged() && readable(s, shown.flatMap(idea => idea.evidence)) &&
+      if (update && validEntrusted && await unchanged() && readable(s, shown.flatMap(idea => idea.evidence)) &&
           readable(s, update.sources.map(({ sourceId, id }) => ({ source: sourceId === origin.threadId ? "conversation" : sourceId, id })))) {
         const link = update.sources.find(record => record.sourceId === origin.threadId);
         const configuredRead = update.extra.find(record => record.sourceId === configured?.integration);
         atomic(() => {
+          if (update.entrusted && !entrustedActive(s, update.entrusted)) return;
           const ready = ideas.open(s, key, repeated, { ...update, conversation: origin.threadId, reason: kind });
           if (!ready) return;
           // An idea worth keeping but not worth telling yet waits in the ledger until its time.
           const later = Date.parse(update.later) > now() + 60 * minute ? Math.min(Date.parse(update.later), now() + 90 * day) : undefined;
+          const entrustedNote = entrustedMatch
+            ? `Entrusted matter ${JSON.stringify(entrustedMatch.title)} (id "${entrustedMatch.id}"). You may check what follows, start private consultation work (start_matter with consultation: true and entrusted "${entrustedMatch.id}") or prepare a draft if useful. `
+            : "";
           // Keep references and fingerprints only. The gate rechecks the observations whenever the idea is offered.
           events.queue(s, "idea", ready.id, ready.delivery, { origin, scope: data.scope, observed: seenAt, revision,
+            ...(entrustedMatch && { entrusted: entrustedMatch.id }),
             source: hash([s, update.sources.map(({ sourceId, id }) => [sourceId, id]).sort()]),
             read: configuredRead?.version, ...(later && { later: true }),
             ...observers(sources?.filter(source => update.sources.some(cited => cited.sourceId === source.integration))),
             link: link && "t3-thread://v2/" + origin.environmentId + "/" + origin.threadId + "#" + link.id,
-            text: later ? reminder(update.message) : proposal(update.message) }, later);
+            text: entrustedNote + (later ? reminder(update.message) : proposal(update.message)) }, later);
         });
       }
       return finish();
@@ -1942,7 +1993,7 @@ export function createMatters(db, {
     if (added(data) && data.work) return { space: row.spaceId, ref: data.work.ref };
   }
 
-  return { list, reminders, monitors, add, launch, adopt, agentMatter, threadMatters, adopts, holds, spaceOfThread, write, stop, read, fileRun, tell, manage, postpone, check, afterMessage, unavailable, initiative, setInitiative, setIdeas, ideasOn, ideas,
+  return { list, reminders, monitors, entrusted, allEntrusted, endedEntrusted, entrustedActive, add, launch, adopt, agentMatter, threadMatters, adopts, holds, spaceOfThread, write, stop, read, fileRun, tell, manage, postpone, check, afterMessage, unavailable, initiative, setInitiative, setIdeas, ideasOn, ideas,
     onCard, contactWork, labelHelpers,
     cardStates(since = 0) {
       const result = [];

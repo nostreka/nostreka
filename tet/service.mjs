@@ -981,6 +981,7 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
     }
     const reminders = () => assistant.background.reminders(s);
     const monitors = () => assistant.background.monitors(s);
+    const entrusted = () => assistant.background.entrusted(s);
     switch (method) {
       case "memoryPages": {
         if (!ownerRequest) fail(403, "Use your own Tet home.");
@@ -1326,6 +1327,7 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
           taskBoard: !!assistant.kata,
           caretaker: !!caretaker,
           decisionsPartial: decisions?.partial, integrationActions: assistant.integrationActions(ownerRequest ? named : visibleMatter),
+          entrusted: assistant.background.allEntrusted(ownerRequest ? named : visibleMatter),
           integrationSignIns: ownerRequest ? assistant.integrationSignIns(named) : undefined,
           contact, contactLastMessageAt, contactWaiting,
           notices: p.notices === true ? notifier.notices() : undefined,
@@ -1337,7 +1339,7 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
       case "reminders": return reminders();
       case "watches": {
         const releases = (await watches.list(s)).filter(row => row.status === "active" || row.status === "paused");
-        return { monitors: monitors(), releases: releases.map(row =>
+        return { monitors: monitors(), entrusted: entrusted(), releases: releases.map(row =>
           ({ ...row, source: watches.feeds.find(feed => feed.id === row.feedId)?.name })) };
       }
       case "quietHours": return p.start === undefined && p.end === undefined ? quietHours : setQuietHours(p);
@@ -1345,7 +1347,7 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
         const [panel, local, releaseHelpers, remote] = await Promise.all([
           watches.panel(s), home.tetOnly ? { jobs: [] } : conversation.jobs(s, signal), watches.helpers.status(s), work.jobs(s, signal),
         ]);
-        return { ...panel, reminders: reminders(), monitors: monitors(), jobs: local.jobs.concat(remote.jobs).filter(job => lib.canRead(s, job.ref)), jobsPartial: local.partial || remote.partial,
+        return { ...panel, reminders: reminders(), monitors: monitors(), entrusted: entrusted(), jobs: local.jobs.concat(remote.jobs).filter(job => lib.canRead(s, job.ref)), jobsPartial: local.partial || remote.partial,
           helpers: ownerRequest ? releaseHelpers.concat(helpers.list(s)) : releaseHelpers, workHosts: work.list() };
       }
       case "history": {
@@ -1441,7 +1443,7 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
       case "pause": case "resume": case "cancel": return watches[method](p.id, s);
       case "changeReminder": {
         const { args } = parseCall("change_matter", { id: p.id, action: p.action, reminder: p.reminder });
-        const find = () => [...reminders(), ...monitors()].find(row => row.id === args.id);
+        const find = () => [...reminders(), ...monitors(), ...entrusted()].find(row => row.id === args.id);
         available(find());
         const updated = await assistant.background.manage(s, args.id, args.action, args.reminder, p.revision);
         const current = find();

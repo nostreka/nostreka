@@ -18,6 +18,21 @@ const toolClasses = [
 // Sending mail asks unless a rule or a clear request covers it. The person can also make it ask every time.
 const sendClasses = toolClasses.flatMap(([id, label]) => id === "confirm" ?
   [["default", label], ["confirm", t("Always ask", "Zawsze pytaj")]] : [[id, label]]);
+// What the provider did with the access after Disconnect or Remove, and where to finish it there.
+function revoked({ state, provider, url }) {
+  if (state === "revoked") return el("span", "muted", t(`${provider} confirmed that Tet’s access is revoked.`,
+    `Dostęp Teta cofnięty także u dostawcy (${provider}).`));
+  const text = {
+    failed: t(`${provider} didn’t confirm that the access is revoked. Remove the app you signed in with in your account settings there.`,
+      `Dostawca (${provider}) nie potwierdził cofnięcia dostępu. Usuń aplikację użytą do logowania w ustawieniach swojego konta u niego.`),
+    unsupported: t(`Tet no longer has access, but ${provider} can’t revoke it from here. Remove the app you signed in with in your account settings there.`,
+      `Tet nie ma już dostępu, ale u dostawcy (${provider}) nie da się go stąd cofnąć. Usuń aplikację użytą do logowania w ustawieniach swojego konta u niego.`),
+    kept: t(`Tet deleted the saved token, password or link, but it may still work at the provider (${provider}). If you don’t use it elsewhere, revoke it there.`,
+      `Tet usunął zapisany token, hasło lub link, ale u dostawcy (${provider}) może nadal działać. Jeśli nie używasz go gdzie indziej, unieważnij go tam.`),
+  }[state];
+  return el("span", "", text, url && " ", url && Object.assign(el("a", "accent", t("Open settings", "Otwórz ustawienia")),
+    { href: url, target: "_blank", rel: "noopener noreferrer" }));
+}
 const add = t("Add integration", "Dodaj integrację");
 const connect = t("Connect", "Połącz");
 const save = t("Save", "Zapisz");
@@ -85,7 +100,7 @@ export function integrations(root, { call, redirectUri, authorize, signal, focus
     status.textContent = t("Working…", "W toku…");
     try {
       const notice = await action();
-      status.textContent = notice ?? "";
+      status.replaceChildren(notice ?? "");
       if (notice) {
         status.className = "warning";
         status.scrollIntoView({ block: "nearest" });
@@ -304,9 +319,10 @@ export function integrations(root, { call, redirectUri, authorize, signal, focus
             requestAnimationFrame(() => action.focus());
             return;
           }
-          await call({ op, id });
+          const { revocation } = await call({ op, id }) ?? {};
           await load(removing ? null : id);
           requestAnimationFrame(() => content.querySelector(removing ? "button" : "details[open] summary")?.focus());
+          return revocation && revoked(revocation);
         }, style);
         actions.append(action);
       }
@@ -337,7 +353,8 @@ export function integrations(root, { call, redirectUri, authorize, signal, focus
     const controls = stack(el("fieldset", "integration-spaces", el("legend", "", "Spaces"), choices),
       el("label", "integration-row", observe, t("Observe changes", "Obserwuj zmiany")));
     const classes = Object.entries(tools).map(([name, value]) => {
-      const choice = select(asks[name] ? sendClasses : toolClasses, value);
+      const choice = select((asks[name] ? sendClasses : toolClasses)
+        .filter(([id]) => id !== "read" || !entry.writes?.includes(name)), value);
       const description = entry.toolDescriptions?.[name];
       choice.disabled = managed;
       controls.append(el("label", "integration-tool",

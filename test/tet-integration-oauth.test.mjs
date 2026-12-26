@@ -219,9 +219,12 @@ test("signs in with Nostreka's client metadata document and revokes the grant", 
     redirectUri: REDIRECT_URIS.desktop, authMethod: "none" });
   assert.match(accessToken, /^access-/);
   assert.equal(ctx.store.clientRows.size, 0);
-  await ctx.oauth.revoke(grant);
+  assert.equal(await ctx.oauth.revoke(grant), "revoked");
   assert.deepEqual(ctx.as.revoked, [{ path: "/revoke", token: refreshToken, client: { id: CLIENT_ID, secret: null } }]);
-  await ctx.oauth.revoke({ ...grant, serverOrigin: "http://127.0.0.1:9", revocationEndpoint: "http://127.0.0.1:9/revoke" });
+  // An unreachable or refusing provider must never read as a confirmed revocation.
+  assert.equal(await ctx.oauth.revoke({ ...grant, serverOrigin: "http://127.0.0.1:9", revocationEndpoint: "http://127.0.0.1:9/revoke" }), "failed");
+  assert.equal(await ctx.oauth.revoke({ ...grant, revocationEndpoint: `${ctx.origin}/missing` }), "failed");
+  assert.equal(await ctx.oauth.revoke({ ...grant, revocationEndpoint: null }), "unsupported");
 });
 
 // Catches a DCR sign-in that registers on every attempt or misses resource metadata named only in the challenge.

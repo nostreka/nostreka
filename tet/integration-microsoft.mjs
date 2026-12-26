@@ -36,6 +36,8 @@ export const signIn = {
   scopes: [writeScope, "offline_access", "openid"],
   params: { prompt: "select_account" },
   profile: { tool: "file_details", args: {}, account: "owner" },
+  provider: "Microsoft",
+  manage: { grant: "https://account.live.com/consent/Manage" },
 };
 // Tools whose result is an address for a file's contents. Only a host's own command receives it.
 export const transfers = ["download_file", "upload_file"];

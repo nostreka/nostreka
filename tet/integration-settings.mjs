@@ -83,7 +83,8 @@ const permissionsOf = ({ spaces, classes, observer }) =>
 
 // Applies what the person changed since `base` to the current permissions. A value equal to its base is a copy, not
 // a choice. When the same permission changed elsewhere to something else, the current value stays and is reported.
-function mergePermissions({ spaces, classes, observer }, p) {
+// `enforced` turns a class the form started from into the one in `classes`, when the tool list came in between.
+function mergePermissions({ spaces, classes, observer }, p, enforced) {
   const { base } = p;
   if (!plain(base)) invalid();
   const next = {}, conflicts = [];
@@ -104,7 +105,7 @@ function mergePermissions({ spaces, classes, observer }, p) {
       const before = started.get(name), now = classes.get(name);
       if (value === before) continue;
       // "default" drops the person's own class, so the tool's declared one applies again.
-      if (now === undefined || now === before || now === value) value === "default" ? tools.delete(name) : tools.set(name, value);
+      if (now === undefined || now === enforced(name, before) || now === value) value === "default" ? tools.delete(name) : tools.set(name, value);
       else conflicts.push({ field: "tools", name });
     }
     next.tools = Object.fromEntries(tools);
@@ -196,8 +197,26 @@ export function integrationSettings({ store, managed, builtins, declare, revisio
     latest.person.secrets.grant = JSON.stringify(grant);
   }
 
+  // The classes as the home enforces them: a known write saved as a read asks instead.
+  function enforced({ id, person }, name, value) {
+    const writes = person && fixed.has(id) ? undefined : results.get(id)?.listing?.writes;
+    return value === "read" && writes?.includes(name) ? "confirm" : value;
+  }
+  const classesOf = bank => new Map([...bank.classes].map(([name, value]) => [name, enforced(bank, name, value)]));
+
+  // What the person still has to know once the home has deleted its credentials. `state` is what the provider did with
+  // the sign-in, or "kept" for a token or password the person entered, which only they can end.
+  function leftover({ kind, name, url, module, person, catalogId }, state) {
+    const { grant, ...entered } = person.secrets;
+    if (!state && !Object.keys(entered).length) return;
+    const item = catalogItem({ catalogId }) ?? module?.signIn;
+    const page = item?.manage?.[state ? "grant" : "token"];
+    return { state: state ?? "kept", provider: item?.provider ?? (kind ? name : URL.parse(url)?.host ?? name), ...(page && { url: page }) };
+  }
+
   function view(bank) {
     const { id, name, kind, url, spaces, observer, person, grant, catalogId, registryName, settings } = bank;
+    const classes = classesOf(bank);
     const collision = person && fixed.has(id);
     const result = collision ? undefined : results.get(id);
     const info = catalogItem(bank);
@@ -222,15 +241,17 @@ export function integrationSettings({ store, managed, builtins, declare, revisio
       secrets, auth, ...(grant?.account && { account: grant.account }), spaces,
       ...(result?.listing && { toolDescriptions: result.listing.toolDescriptions }),
       tools: { ...Object.fromEntries((bank.readTools ?? []).map(tool => [tool, "read"])), ...result?.listing?.tools,
-        ...Object.fromEntries(bank.classes) },
+        ...Object.fromEntries(classes) },
+      // These change something, so they can't be set to read.
+      ...(result?.listing?.writes.length && { writes: result.listing.writes }),
       rules: store.rules.list(id),
       // Sending asks first unless a rule or a clear request covers it. Set to confirm by name, it always asks.
-      ...(kind === "mail" && { asks: { send_mail: bank.classes.get("send_mail") === "confirm" ? "always" : "first" } }),
+      ...(kind === "mail" && { asks: { send_mail: classes.get("send_mail") === "confirm" ? "always" : "first" } }),
       observer, observable: result?.listing?.observable ?? (observer || kind === "mail" || kind === "calendar" || !!settings?.imgw),
       setup: !!person?.setup,
       status: collision ? { state: "failed", detail: "A managed integration has this ID." }
         : bank.failure ? { state: "failed", detail: bank.failure } : result?.status ?? { state },
-      connection: revisionOf(bank), revision: revisionOf(bank) + "." + permissionsOf(bank),
+      connection: revisionOf(bank), revision: revisionOf(bank) + "." + permissionsOf({ ...bank, classes }),
     };
   }
 
@@ -266,17 +287,22 @@ export function integrationSettings({ store, managed, builtins, declare, revisio
     const [connection, permissions] = String(p.revision).split(".");
     if (revisionOf(bank) !== connection) stale();
     const entry = { ...bank.person.entry };
+    const shown = { ...bank, classes: classesOf(bank) };
     if (p.name !== undefined) entry.name = p.name;
     let conflicts = [];
     if (p.base !== undefined) {
-      const merged = mergePermissions(bank, p);
+      const merged = mergePermissions(shown, p, (name, value) => enforced(bank, name, value));
       Object.assign(entry, merged.next);
       conflicts = merged.conflicts;
     } else {
       // Clients from before `base` send whole values, so an old copy looks like a choice. Accept only a current one.
       const sent = ["spaces", "tools", "observer"].filter(key => p[key] !== undefined);
-      if (sent.length && permissions !== permissionsOf(bank)) stale();
+      if (sent.length && permissions !== permissionsOf(shown)) stale();
       for (const key of sent) entry[key] = p[key];
+    }
+    const { writes = [] } = results.get(bank.id)?.listing ?? {};
+    if (p.tools && writes.some(name => entry.tools[name] === "read")) {
+      fail(400, "This tool makes changes, so it can't be set to read.");
     }
     if (p.settings !== undefined) {
       if (!bank.module?.fields) invalid();
@@ -340,11 +366,11 @@ export function integrationSettings({ store, managed, builtins, declare, revisio
     if (op === "update") return update(bank, p);
     if (removing) {
       // Revoke reads the client row before removal. Cut off local access without waiting for the network.
-      const revocation = bank.grant && oauth.revoke(bank.grant).catch(() => {});
+      const revoking = bank.grant && oauth.revoke(bank.grant);
       const next = op === "remove" ? publish(id, null)
         : save(bank, { entry: { ...bank.person.entry, disconnected: true }, setup: bank.person.setup, secrets: {} });
-      await revocation;
-      return next ? view(next) : { id, removed: true };
+      const revocation = leftover(bank, await revoking);
+      return { ...(next ? view(next) : { id, removed: true }), ...(revocation && { revocation }) };
     }
     const provider = bank.module?.signIn;
     if (bank.kind && !provider) invalid();

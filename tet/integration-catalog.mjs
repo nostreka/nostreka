@@ -8,19 +8,22 @@ function google(service, name, scopes, tool, args = {}) {
       revocationEndpoint: "https://oauth2.googleapis.com/revoke",
       scopes: ["openid", "email", ...scopes.map(scope => "https://www.googleapis.com/auth/" + scope)],
       params: { access_type: "offline", prompt: "consent" }, guide: "https://nostreka.com/guides/google" },
-    test: { tool, args },
+    test: { tool, args }, manage: { grant: "https://myaccount.google.com/connections" },
   };
 }
 
+// `manage` is the provider's page where the person ends a sign-in or a token themselves.
 export const catalog = [
   google("gmail", "Gmail", ["gmail.readonly", "gmail.compose", "gmail.modify"], "list_labels"),
   google("calendar", "Google Calendar", ["calendar.readonly", "calendar.events"], "list_calendars", { pageSize: 1 }),
   google("drive", "Google Drive", ["drive.readonly", "drive.file"], "list_recent_files", { pageSize: 1, excludeContentSnippets: true }),
   { id: "github", name: "GitHub", provider: "GitHub", url: "https://api.githubcopilot.com/mcp/",
     auth: { token: true, client: "own", issuer: "https://github.com/login/oauth" },
-    test: { tool: "get_me", args: {} }, account: "login" },
+    test: { tool: "get_me", args: {} }, account: "login",
+    manage: { grant: "https://github.com/settings/applications", token: "https://github.com/settings/tokens" } },
   { id: "todoist", name: "Todoist", provider: "Todoist", url: "https://ai.todoist.net/mcp",
-    auth: { client: "auto" }, test: { tool: "user-info", args: {} }, account: "email" },
+    auth: { client: "auto" }, test: { tool: "user-info", args: {} }, account: "email",
+    manage: { grant: "https://app.todoist.com/app/settings/integrations" } },
 ];
 
 export const builtinTests = {

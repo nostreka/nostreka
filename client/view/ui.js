@@ -171,6 +171,8 @@ const hostErrors = {
   "Message unavailable.": "Ta wiadomość jest niedostępna.",
   "This reply is unavailable.": "Ta odpowiedź jest niedostępna.",
   "This message can’t be sent again.": "Tej wiadomości nie można wysłać ponownie.",
+  "Wait for context compaction to finish before steering the thread.": "Poczekaj, aż skończy się skracanie kontekstu.",
+  "This message cannot be sent now.": "Nie można teraz wysłać tej wiadomości.",
   "This message is no longer queued.": "Tej wiadomości nie ma już w kolejce.",
   "This message is being sent.": "Ta wiadomość jest właśnie wysyłana.",
   "Choose an available model before sending.": "Przed wysłaniem wybierz dostępny model.",

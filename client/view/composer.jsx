@@ -118,11 +118,14 @@ export function Queue({ messages, state, composer }) {
     </> : messages.map(m => {
       const title = m.text || m.files[0]?.name || m.quote || m.reply?.text;
       const start = () => change({ messageId: m.id, targetRunId: m.queuedRunId, original: m.text, text: m.text, model: m.queuedModel });
-      return <div key={m.id} className="row">
+      return <div key={m.id} className="row wrap">
         <small className="truncate">{[m.held ? t("Not sent", "Nie wysłano") : t("Queued", "W kolejce"), m.queuedModel].filter(Boolean).join(" · ")}</small>
         <button className="grow truncate" title={title} onClick={start} disabled={disabled}>{title}</button>
+        {m.promoteToRunId && <button className="accent" disabled={disabled} onClick={e => run(e.currentTarget, () =>
+          request("promoteQueued", { targetRunId: m.queuedRunId, messageId: m.id, activeRunId: m.promoteToRunId }))}>
+          {t("Send now", "Wyślij teraz")}</button>}
         {m === held[0] && <button className="accent" disabled={disabled} onClick={e => run(e.currentTarget, () => request("resumeQueue"))}>
-          {held.length > 1 ? t("Send all", "Wyślij wszystkie") : t("Send", "Wyślij")}</button>}
+          {m.promoteToRunId ? t("Resume queue", "Wznów kolejkę") : held.length > 1 ? t("Send all", "Wyślij wszystkie") : t("Send", "Wyślij")}</button>}
         <button className="accent" data-edit-queued="" onClick={start} disabled={disabled}>{t("Edit", "Edytuj")}</button>
         <Tool icon={X} label={t("Withdraw", "Wycofaj")} disabled={disabled} action={() => composer.current?.restore(m, { withdrawOnly: true })} />
       </div>;

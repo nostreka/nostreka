@@ -531,6 +531,7 @@
 .outbox .row { font-size: 12px; gap: 5px; }
 .outbox button { text-align: start; padding: 3px 5px; min-height: 31px; font-size: 12px; }
 .outbox .grow { font-weight: 450; }
+.outbox .wrap .grow { min-width: 6em; }
 .outbox .row small:not(.grow) { max-width: 40%; font-size: 12px; }
 .outbox textarea { width: 100%; padding: 8px; border-radius: 12px; background: var(--raised); border: 1px solid var(--line); resize: none; }
 .outbox:has(~ .answering) { display: none; }

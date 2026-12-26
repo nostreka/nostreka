@@ -318,44 +318,11 @@ export function createEmbeddings(db, { lib, hosts, home, contact, directory, con
 
   async function library(engine, pass) {
     if (lib?.reconcileSpaceFiles?.()) resident?.evict();
-    const rows = sql.all`SELECT seq message,thread,id,body->>'text' text FROM lib_messages
-      WHERE seq NOT IN (SELECT message FROM tet_vectors WHERE message IS NOT NULL)
-        AND body->>'role' IN ('user','assistant') AND trim(body->>'text')!=''`;
-    const spaceFilesActive = hasSpaceFiles();
-    const migrated = spaceFilesActive
-      ? new Set(sql.all`SELECT itemId FROM lib_file_migrations WHERE status='done'`.map(r => r.itemId))
-      : null;
-    for (const row of sql.all`SELECT seq revision,id,revisionId,data,
-        CASE WHEN data->>'searchable'='text' AND bytes IS NOT NULL THEN CAST(bytes AS TEXT) END content
-        FROM lib_revisions WHERE seq IN (SELECT max(seq) FROM lib_revisions GROUP BY id)
-        AND seq NOT IN (SELECT revision FROM tet_vectors WHERE revision IS NOT NULL)`) {
-      if (migrated?.has(row.id)) continue;
-      const item = JSON.parse(row.data);
-      const thread = JSON.stringify({ source: "library", environmentId: "home", threadId: row.id });
-      const text = [item.name, item.text, item.statement?.text, row.content].filter(Boolean).join("\n");
-      if (!text.trim()) continue;
-      rows.push({ thread, id: row.revisionId, revision: row.revision, text });
-    }
-    if (spaceFilesActive) {
-      for (const row of sql.all`SELECT * FROM lib_space_files WHERE deleted=0 AND dataless=0`) {
-        const thread = JSON.stringify({ source: "library", environmentId: "home", threadId: row.itemId });
-        const existing = sql.get`SELECT messageId, digest FROM tet_vectors WHERE thread=${thread} AND messageId=${row.revisionId}`;
-        if (existing) continue;
-        sql.run`DELETE FROM tet_vectors WHERE thread=${thread} AND messageId!=${row.revisionId}`;
-        let body = "";
-        if (row.searchable === "text") {
-          const sp = lib.space(row.spaceId);
-          const content = lib.spaceFiles.readTextForEmbedding(sp, row);
-          if (content === null) continue;
-          body = content;
-        }
-        const text = [row.relPath, body].filter(Boolean).join("\n");
-        if (!text.trim()) continue;
-        rows.push({ thread, id: row.revisionId, spaceFile: true, itemId: row.itemId, digest: row.sha256 ?? row.revisionId, text });
-      }
-      resident?.evict();
-    }
-    await index(engine, rows, row => {
+    const local = engine.provider === "local";
+    const maxChars = local ? 2500 : 8000;
+    const chunkSize = 256;
+    const maxChunkChars = 2_000_000;
+    const allowed = row => {
       if (row.message != null) {
         return sql.get`SELECT 1 FROM lib_messages WHERE seq=${row.message} AND thread=${row.thread} AND id=${row.id}
           AND body->>'text'=${row.text}`;
@@ -364,7 +331,87 @@ export function createEmbeddings(db, { lib, hosts, home, contact, directory, con
         return sql.get`SELECT 1 FROM lib_space_files WHERE itemId=${row.itemId} AND revisionId=${row.id} AND deleted=0 AND dataless=0`;
       }
       return sql.get`SELECT 1 FROM lib_revisions WHERE seq=${row.revision} AND revisionId=${row.id}`;
-    }, pass);
+    };
+    let rows = [], chars = 0;
+    async function flush() {
+      if (!rows.length) return;
+      const batch = rows;
+      rows = [];
+      chars = 0;
+      await index(engine, batch, allowed, pass);
+      engine.signal.throwIfAborted();
+    }
+    async function push(row) {
+      rows.push(row);
+      chars += row.text.length;
+      if (rows.length >= chunkSize || chars >= maxChunkChars) await flush();
+    }
+    // Page library backfills instead of materializing every unindexed message and document in memory.
+    for (let after = -Number.MAX_SAFE_INTEGER;;) {
+      const page = sql.all`SELECT seq message,thread,id,body->>'text' text FROM lib_messages
+        WHERE seq>${after} AND seq NOT IN (SELECT message FROM tet_vectors WHERE message IS NOT NULL)
+          AND body->>'role' IN ('user','assistant') AND trim(body->>'text')!=''
+        ORDER BY seq LIMIT 64`;
+      if (!page.length) break;
+      after = page.at(-1).message;
+      for (const row of page) await push(row);
+      if (page.length < 64) break;
+    }
+    const spaceFilesActive = hasSpaceFiles();
+    const migrated = spaceFilesActive
+      ? new Set(sql.all`SELECT itemId FROM lib_file_migrations WHERE status='done'`.map(r => r.itemId))
+      : null;
+    for (let after = -Number.MAX_SAFE_INTEGER;;) {
+      const page = sql.all`SELECT seq revision,id,revisionId,data,
+          (data->>'searchable'='text' AND bytes IS NOT NULL) hasText
+        FROM lib_revisions
+        WHERE seq>${after} AND seq IN (SELECT max(seq) FROM lib_revisions GROUP BY id)
+          AND seq NOT IN (SELECT revision FROM tet_vectors WHERE revision IS NOT NULL)
+        ORDER BY seq LIMIT ${chunkSize}`;
+      if (!page.length) break;
+      after = page.at(-1).revision;
+      for (const row of page) {
+        if (migrated?.has(row.id)) continue;
+        const item = JSON.parse(row.data);
+        const content = row.hasText
+          ? sql.get`SELECT CAST(bytes AS TEXT) content FROM lib_revisions WHERE seq=${row.revision}`?.content
+          : null;
+        const thread = JSON.stringify({ source: "library", environmentId: "home", threadId: row.id });
+        const text = [item.name, item.text, item.statement?.text, content].filter(Boolean).join("\n");
+        if (!text.trim()) continue;
+        await push({ thread, id: row.revisionId, revision: row.revision, text: text.slice(0, maxChars) });
+      }
+      if (page.length < chunkSize) break;
+    }
+    if (spaceFilesActive) {
+      for (let after = -Number.MAX_SAFE_INTEGER;;) {
+        const page = sql.all`SELECT rowid,* FROM lib_space_files
+          WHERE rowid>${after} AND deleted=0 AND dataless=0
+          ORDER BY rowid LIMIT ${chunkSize}`;
+        if (!page.length) break;
+        after = page.at(-1).rowid;
+        let evicted = false;
+        for (const row of page) {
+          const thread = JSON.stringify({ source: "library", environmentId: "home", threadId: row.itemId });
+          const existing = sql.get`SELECT messageId, digest FROM tet_vectors WHERE thread=${thread} AND messageId=${row.revisionId}`;
+          if (existing) continue;
+          if (sql.run`DELETE FROM tet_vectors WHERE thread=${thread} AND messageId!=${row.revisionId}`.changes) evicted = true;
+          let body = "";
+          if (row.searchable === "text") {
+            const sp = lib.space(row.spaceId);
+            const content = lib.spaceFiles.readTextForEmbedding(sp, row);
+            if (content === null) continue;
+            body = content;
+          }
+          const text = [row.relPath, body].filter(Boolean).join("\n");
+          if (!text.trim()) continue;
+          await push({ thread, id: row.revisionId, spaceFile: true, itemId: row.itemId, digest: row.sha256 ?? row.revisionId, text: text.slice(0, maxChars) });
+        }
+        if (evicted) resident?.evict();
+        if (page.length < chunkSize) break;
+      }
+    }
+    await flush();
   }
 
   // Returns false when the host could not be listed or changed during the pass.
@@ -462,7 +509,9 @@ export function createEmbeddings(db, { lib, hosts, home, contact, directory, con
           if (tet && (!post || !sql.get`SELECT 1 FROM tet_posts WHERE threadId=${shell.id}
             AND messageId=${post} AND kind='tet'`)) continue;
           const digest = hash("sha256", JSON.stringify([post, text]));
-          if (!seen.has(id) && previous.get(id) !== digest) rows.push({ thread, id, post, text, digest });
+          if (!seen.has(id) && previous.get(id) !== digest) {
+            rows.push({ thread, id, post, text: text.slice(0, engine.provider === "local" ? 2500 : 8000), digest });
+          }
           seen.add(id);
         }
         indexed = await index(engine, rows, row => active({ ...ref, messageId: row.id }), pass) && indexed;

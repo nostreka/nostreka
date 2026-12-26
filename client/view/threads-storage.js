@@ -14,7 +14,6 @@ const kinds = [
 
 // The engine explains itself in English. A reason missing here stays in English.
 const reasons = [
-  [/^The scratch folder is expired and would be removed by --apply\.$/, "Upłynął czas przechowywania folderu roboczego"],
   [/^Thread is pinned$|^An owning Seszat thread is pinned\.$/, "Wątek jest przypięty"],
   [/^The workspace has not reached its inactivity threshold\.$/, "Od ostatniej aktywności minęło za mało czasu"],
   [/^The workspace still contains ignored files\.$/, "Katalog zawiera pliki ignorowane przez Git"],
@@ -97,9 +96,21 @@ export function previewGroups({ entries, categories }) {
 const list = ({ listed, more }) => el("ul", "storage-list", ...listed.map(entryRow),
   more > 0 && el("li", "", t("More worktrees not listed here: ", "Pozostałe worktree, których tu nie widać: ") + more));
 
+export function removalSummary(removals = []) {
+  const listed = removals.slice(0, 50);
+  let bytes = 0, bytesComplete = true;
+  for (let i = listed.length; i < removals.length; i++) {
+    const item = removals[i];
+    bytes += item.bytes ?? 0;
+    if (item.bytes === null || !item.bytesComplete) bytesComplete = false;
+  }
+  return { listed, more: removals.length - listed.length, bytes, bytesComplete };
+}
+
 function managedReport({ managedStorage, entries }) {
   if (!managedStorage) return el("p", "error", t("No storage estimate available.", "Brak danych o zajętym miejscu."));
   const { volumes, idleLogicalBytes, expiredBuildBytes, expiredDependencyBytes, protectedCount, largest, complete } = managedStorage;
+  const removals = removalSummary(managedStorage.removals);
   const titles = new Map(entries.filter(e => e.threadTitle).map(e => [e.threadId, e.threadTitle]));
   const row = (label, value) => el("li", "row", el("span", "", label), el("strong", "", value));
   const measured = bytes => !complete && !bytes ? "—" : space({ bytes, bytesComplete: complete });
@@ -115,12 +126,13 @@ function managedReport({ managedStorage, entries }) {
         t("Volume ", "Wolumin ") + volume + t(" · active setups: ", " · w trakcie przygotowania: ") + active, size(reservedBytes))),
       !volumes.length && row(t("Reserved now", "Obecnie zarezerwowane"), size(0))),
     managedStorage.removals && el("h3", "", t("Would remove", "Do usunięcia") + " · " + managedStorage.removals.length),
-    managedStorage.removals?.length > 0 && el("ul", "storage-list", ...managedStorage.removals.map(item =>
+    removals.listed.length > 0 && el("ul", "storage-list", ...removals.listed.map(item =>
       el("li", "", el("div", "row", el("strong", "", item.kind === "worktree" ? "Worktree" :
         item.kind === "scratch" ? t("Scratch folder", "Folder roboczy") : t("Builds and dependencies", "Wyniki kompilacji i zależności")),
           item.bytes === null ? t("Unknown", "Nie wiadomo") : space(item)),
         el("code", "", item.path), el("small", "", item.threads.map(thread => thread.title || thread.threadId).join(", ")),
-        el("small", "", why(item.reason)), item.inactiveSince && el("small", "", t("Idle since ", "Bez aktywności od ") + date(item.inactiveSince))))),
+        item.inactiveSince && el("small", "", t("Idle since ", "Bez aktywności od ") + date(item.inactiveSince)))),
+      removals.more > 0 && row(t("Remaining items: ", "Pozostałe pozycje: ") + removals.more, space(removals))),
     largest.length > 0 && el("h3", "", t("Largest measured worktrees", "Największe zmierzone worktree")),
     largest.length > 0 && el("ul", "storage-list", ...largest.map(({ threadId, logicalBytes, reclaimableBytes, reason }) =>
       el("li", "", el("div", "row", el("strong", "", titles.get(threadId) || threadId), size(logicalBytes)),

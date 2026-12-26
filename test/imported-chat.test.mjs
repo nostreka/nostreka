@@ -213,6 +213,26 @@ function tab({ portal, sealed, state }) {
 const chat = () => ({ mode: "thread", originRef: archive });
 const texts = ({ created, sent }) => [...created.map(c => c.initialMessage), ...sent.map(([, m]) => m)].map(m => m.text.split("\n")[0]);
 
+// A worker in a split portal sees Personal. Only the home can prove which Space received the first message.
+test("retrying a new draft in the visible composer keeps its Space and sends it once", { timeout: 20_000 }, async t => {
+  const { tet, lib, space } = importedHome(t, { isolated: true });
+  const work = workHost(t);
+  const portal = await openPortal(t, { tet, work });
+  const page = tab(portal);
+  await page.show({ environmentId: "laptop", spaceId: space });
+  page.type("Studio notes");
+  portal.state.lose = "all";
+  await assert.rejects(page.send(), /No confirmation/);
+  assert.equal(page.text(), "Studio notes");
+  portal.state.lose = false;
+  const sent = await page.send();
+  assert.deepEqual(texts(work), ["Studio notes"]);
+  assert.equal(lib.spaceOf({ source: "seszat", ...sent }, { requireAssignment: true }), space);
+  work.list();
+  await page.show(sent);
+  assert.equal(portal.portal.navigation().threads.find(row => row.threadId === sent.threadId).spaceId, space);
+});
+
 // Catches a second thread for one chat, a text lost by the tab that came second, and a first reply without its context,
 // its available photos or the count of the missing ones.
 test("two tabs replying at once share one thread and each text is sent once", { timeout: 20_000 }, async t => {

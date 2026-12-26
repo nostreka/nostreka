@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
 import { useCallback, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
-import { AppWindow, ChevronLeft, ChevronRight, FileText, MapPin, NotebookText, Trash2, X } from "lucide-react";
+import { AppWindow, ChevronLeft, ChevronRight, FileText, Layers, MapPin, NotebookText, Trash2, X } from "lucide-react";
 import { ComposerFrame } from "../t3/ComposerFrame.jsx";
 import { ComposerPrimaryActions } from "../t3/ComposerPrimaryActions.jsx";
 import { fileLabel } from "./content.js";
 import { flash, hostError, noConfirmation, report, request, run, sendLater, t } from "./ui.js";
+import { chooseSpace, currentSpace, onlySpaces } from "./spaces.js";
+import { spaceLabel } from "./integration.js";
 import { guidanceAction } from "./guidance.js";
 import { useDictation } from "./dictation.jsx";
 import { useFiles } from "./files.js";
@@ -188,7 +190,14 @@ export function Composer({ ref, state, pro, history, sent, preview, onPoint, jum
   const disabled = blocked || (state.lost && !canWait) || choosing || !!adding || state.loading || (!steer && ((busy && !canQueue) || unavailable));
   const hasContext = !!(draft.reply || draft.quote || files.length || (draft.source && include));
   const empty = !draft.text.trim() && !hasContext;
-  const problem = fileError(files, web) || (draft.text.length > 120000 && t("Shorten your message to 120,000 characters.", "Skróć wiadomość do 120 000 znaków."));
+  const destination = state.spaceMove ?? state;
+  const composing = tet || (!state.threadId && !state.recordKind);
+  const space = composing && currentSpace(state);
+  const missingSpace = composing && destination.spaceId && destination.spaceId !== "personal" && !space;
+  const showSpace = composing && (missingSpace || space && (space.archived || space.id !== "personal" ||
+    onlySpaces(destination.spaces).filter(s => !s.archived).length > 1));
+  const problem = (missingSpace && t("Space unavailable. Choose another Space.", "Space niedostępny. Wybierz inny Space.")) ||
+    fileError(files, web) || (draft.text.length > 120000 && t("Shorten your message to 120,000 characters.", "Skróć wiadomość do 120 000 znaków."));
   const focus = useCallback(() => prompt.current?.focus(), []);
   const pending = useRef(null);
   // Only errors marked `offline` are out of date once the connection returns. An unknown outcome still needs checking.
@@ -522,6 +531,11 @@ export function Composer({ ref, state, pro, history, sent, preview, onPoint, jum
     }}
     onChooseModel={showModels ? () => models.current?.open(state.autoRouting ? "modes" : "model") : undefined}
     controls={<>
+      {showSpace && <button type="button" className="draft-space" disabled={sending || choosing || !!adding || state.readOnly || state.unconfirmed}
+        title={space ? spaceLabel(space, t) + t(" · Choose Space", " · Wybierz Space") : t("Choose Space", "Wybierz Space")}
+        onClick={() => { flushDraft(); chooseSpace(state); }}>
+        <Layers size={14} /><span className="truncate">{space ? spaceLabel(space, t) : t("Choose Space", "Wybierz Space")}</span>
+      </button>}
       <ContextUsage context={state.context} pro={pro} />
       {(showModels || state.modelLocked) && <Models ref={models} state={state} disabled={blocked || offline} choosing={setChoosing} focus={focus} />}
     </>}

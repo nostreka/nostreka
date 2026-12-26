@@ -177,9 +177,9 @@ export function menu(state, focus, more = []) {
         add(!state.threadId ? t("Choose or create a Space", "Wybierz lub utwórz Space") : t("Move to…", "Przenieś do…"), "spaces", () => chooseSpace(state));
       }
     }
-  } else if (state.spaceMove && !tet && state.threadId && !state.offline && !state.readOnly && !state.parentThreadId &&
-      onlySpaces(state.spaceMove.spaces).length > 1) {
-    add(t("Move to…", "Przenieś do…"), "spaces", () => chooseSpace(state));
+  } else if (state.spaceMove && !tet && !state.offline && !state.readOnly && !state.parentThreadId &&
+      (!state.threadId || onlySpaces(state.spaceMove.spaces).length > 1)) {
+    add(!state.threadId ? t("Choose or create a Space", "Wybierz lub utwórz Space") : t("Move to…", "Przenieś do…"), "spaces", () => chooseSpace(state));
   }
   if (!tet && !state.parentThreadId && !state.readOnly && !state.recordKind && !state.offline && !active) {
     if (state.modelRequired) add(connectProvider, "panel", () => providers(state, focus));

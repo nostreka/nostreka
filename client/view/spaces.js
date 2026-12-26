@@ -442,7 +442,7 @@ export function chooseSpace(state, item, onMoved) {
       box.close();
     })));
   }
-  if (state.libraryAvailable) choices.append(button(t("Create a Space", "Utwórz Space"), () => edit(state, null, destination), "choice", "add"));
+  if (state.libraryAvailable || state.spaceMove) choices.append(button(t("Create a Space", "Utwórz Space"), () => edit({ ...state, spaces: source.spaces }, null, destination), "choice", "add"));
   if (archived.childElementCount) choices.append(archivedFold(archived));
   const box = dialog(t("Choose Space", "Wybierz Space"), choices);
 }

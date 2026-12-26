@@ -121,6 +121,15 @@
   background: var(--tint);
   color: var(--blue);
 }
+.draft-space {
+  min-width: 0;
+  max-width: 140px;
+  min-height: 28px;
+  padding: 0 6px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.draft-space svg { flex: none; }
 .compose-leading > .tool svg, .compose-actions > .tool .lucide { width: 16px; height: 16px; stroke-width: 2; }
 .compose-actions > .tool {
   transition: background-color .15s, box-shadow .15s, transform .15s;

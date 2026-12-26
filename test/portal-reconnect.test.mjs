@@ -512,6 +512,20 @@ test("a thread started off screen is reserved in its own Space", { timeout: 10_0
   assert.deepEqual(sent.filter(([method]) => method === "send").map(([, , excluded]) => excluded), [false, false]);
 });
 
+// A retry after losing the first response must use the same reservation, even in the visible composer.
+test("a split portal reuses the first reservation in the selected Space", { timeout: 10_000 }, async t => {
+  const { page, portal, known } = await placedPage(t);
+  await known(true);
+  const route = { environmentId: "env", spaceId: "closed" };
+  portal.target(route);
+  const { value: { id } } = await portal.post("open", route);
+  page.view = { route, id };
+  const prepare = repeat => portal.post("call", { id, method: "prepareSend", params: { repeat } });
+  await prepare();
+  await prepare({ create: true, ref: { environmentId: "env", threadId: "reserved" } });
+  assert.deepEqual(page.reserved, ["closed"]);
+});
+
 // Catches private text that starts a thread in Personal once the grant to Tet ends.
 // The composer and the page of a Space share this path.
 test("a new thread for another Space needs that Space until its message leaves", { timeout: 10_000 }, async t => {

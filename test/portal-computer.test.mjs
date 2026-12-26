@@ -55,3 +55,121 @@ test("the web list lets go of a filter on a project that moved into a Space", ()
   render({ ...data, spaces: [{ id: "personal" }, { id: "work" }, { id: "app", parentId: "work" }] });
   assert.deepEqual([...selectedSpaces], ["work"]);
 });
+
+// Exercise both stores with the real open and draft handlers. Only the server and rendered controls are stand-ins.
+function composer(split) {
+  const source = readFileSync(new URL("../web/page/web.js", import.meta.url), "utf8");
+  const code = source.match(/^(async )?function (open|switchDraft|draftKey|draft|storeDraft|clearDraft|edit|sendKey|threadSpaceMove|submit|settle|saveSend|modes)\([\s\S]*?^}|^const (filled|importedChat) = .*$/gm).join("\n");
+  const storage = new Map(), opens = [], defaults = [];
+  const nav = { home: true, homeId: "home", spaces: [{ id: "personal" }, { id: "work" }], environments: [] };
+  const page = { generation: 0, opened: true, opening: {}, view: null, drafts: new Map(), slot: "tab", login: "test",
+    choices: { getItem: () => null }, chatModesKey: String, autoTiersKey: String, nav, current: null,
+    sessionStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value), removeItem: key => storage.delete(key) },
+    portal: split ? { target(route) { route.environmentId ??= "home"; route.grant = "grant-" + route.environmentId; }, findVoices() {} } : null,
+    saveDefaultHost: id => defaults.push(id), location: { hash: "" }, get: () => ({}), browse() {}, recover() {}, observe() {},
+    publish() {}, update({ state }) { page.current = state; }, t: text => text, AbortController, crypto,
+    continuing: () => false, uncertain: () => new Error("Unconfirmed"), sealReply() {}, button: (label, action) => ({ label, action, focus() {} }),
+    el: (_, __, ...items) => items, dialog(_, __, buttons) { page.buttons = buttons; return { close() {} }; },
+    async post(action, route) {
+      if (action === "close") return;
+      opens.push(route);
+      return { value: { id: opens.length, checkpoint: true, state: { mode: route.mode || "thread", environmentId: route.environmentId,
+        spaceId: split && !route.mode ? "personal" : route.spaceId } } };
+    },
+  };
+  return Object.assign(page, runInNewContext(code + "\n({ open, edit, draft, draftKey, switchDraft, threadSpaceMove, submit })", page), { opens, defaults });
+}
+
+for (const split of [false, true]) {
+  const client = split ? "split portal" : "direct web";
+  test(client + " keeps both drafts on collision and moves attachments only to an empty destination", async () => {
+    const p = composer(split);
+    const a = { environmentId: "a", spaceId: "personal" }, b = { ...a, spaceId: "work" };
+    await p.open(b);
+    const saved = p.view.draft;
+    p.edit({ text: "saved" });
+    await p.open(a);
+    await p.switchDraft(b);
+    assert.equal(p.draft().text, "saved");
+    await p.open(a);
+    const first = p.view.draft;
+    const message = { text: "first", quote: "words", files: [{ id: "file", name: "test", file: new Blob(["abc"]) }] };
+    p.edit(message);
+    await p.switchDraft(b);
+    await p.buttons[0].action();
+    assert.equal(p.view.draft, first);
+    await p.switchDraft(b);
+    await p.buttons[1].action();
+    assert.equal(p.draft().text, "saved");
+    assert.equal(p.draft(first), message);
+    p.edit({ text: "" });
+    await p.open(a);
+    await p.switchDraft(b);
+    assert.equal(p.draft(), message);
+    assert.equal(p.draft(first).text, "");
+    await p.switchDraft({ environmentId: "two", spaceId: p.view.route.spaceId });
+    assert.equal(p.draft(saved).text, "");
+    assert.equal(p.draft(), message);
+    assert.equal(p.opens.at(-1).spaceId, "work");
+    if (split) assert.equal(p.threadSpaceMove(p.nav, p.current).spaceId, "work");
+    assert.deepEqual(p.defaults, ["two"]);
+  });
+
+  test(client + " reopens Tet with the draft’s Space until the field is cleared", async () => {
+    const p = composer(split);
+    await p.open({ mode: "tet", spaceId: "work" });
+    p.edit({ text: "unfinished" });
+    await p.open({ environmentId: "a" });
+    if (!split) p.drafts.clear(); // sessionStorage after reload
+    await p.open({ mode: "tet", spaceId: "personal" });
+    assert.equal(p.opens.at(-1).spaceId, "work");
+    assert.equal(p.draft().text, "unfinished");
+    p.edit({ text: "" });
+    await p.open({ mode: "tet", spaceId: "personal" });
+    assert.equal(p.opens.at(-1).spaceId, "personal");
+  });
+
+  test(client + " keeps an unconfirmed first send attached to its reservation", async () => {
+    const p = composer(split);
+    await p.open({ environmentId: "a", spaceId: "work" });
+    p.edit({ text: "hello" });
+    const checkpoint = { create: true, ref: { environmentId: "a", threadId: "reserved" }, commandId: "one", messageId: "two" };
+    const call = async (method, params) => {
+      if (method === "prepareSend") return { ...checkpoint, operationId: params.operationId };
+      throw new Error("offline");
+    };
+    await assert.rejects(p.submit(p.view, "send", {}, call), /Unconfirmed/);
+    await assert.rejects(p.switchDraft({ environmentId: "a", spaceId: "personal" }), /Unconfirmed/);
+    await p.open(p.view.route);
+    await p.submit(p.view, "send", {}, async (method, params) => {
+      if (method === "sendOutcome") return null;
+      if (method === "prepareSend") {
+        assert.equal(params.repeat.commandId, "one");
+        assert.equal(params.repeat.ref.threadId, "reserved");
+        return call(method, params);
+      }
+      return checkpoint.ref;
+    });
+    assert.equal(p.view.pending, null);
+  });
+}
+
+// The desktop popup and tab share one encrypted message, including the Space in which it was started.
+test("a desktop Tet draft reopens in its original Space from another entry point", () => {
+  const source = readFileSync(new URL("../overlay/src/zen/urlbar/Nostreka.sys.mjs", import.meta.url), "utf8");
+  const code = source.match(/^function (key|persist|loadTetDraft|draft|spaceOf|saveDraft|tetView)\([\s\S]*?^}|^const sharedDraft = .*$/gm).join("\n");
+  const prefs = new Map();
+  const { tetView, saveDraft, draft } = runInNewContext(code + "\n({ tetView, saveDraft, draft })", {
+    Services: { prefs: { getStringPref: (name, fallback) => prefs.get(name) ?? fallback,
+      setStringPref: (name, value) => prefs.set(name, value), clearUserPref: name => prefs.delete(name) } },
+    sessions: new Map(), catalog: null, protectLocal: JSON.stringify, readLocal: JSON.parse, discardFiles() {},
+  });
+  const home = { environmentId: "home" };
+  const view = tetView(home, "work");
+  saveDraft({ view }, { text: "unfinished" });
+  const popup = tetView(home, "personal");
+  assert.equal(popup.spaceId, "work");
+  assert.equal(draft(popup).text, "unfinished");
+  saveDraft({ view: popup }, { text: "" });
+  assert.equal(tetView(home, "personal").spaceId, "personal");
+});

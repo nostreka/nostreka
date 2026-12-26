@@ -766,11 +766,9 @@ test("library backfill pages messages and revisions across chunk boundaries whil
   db.prepare("INSERT INTO lib_threads(key, spaceId, info) VALUES (?, ?, ?)").run(threadKey, space.id, "{}");
   db.exec("BEGIN");
   const insMsg = db.prepare("INSERT INTO lib_messages(seq, thread, id, position, body) VALUES (?, ?, ?, ?, ?)");
-  // 140 messages (> 2 message pages of 64)
   for (let i = 1; i <= 140; i++) {
     insMsg.run(i, threadKey, `m${i}`, i, JSON.stringify({ role: "user", text: `message ${i}` }));
   }
-  // 270 text revisions (> 1 revision page of 256), including oversized text blobs
   const insRev = db.prepare("INSERT INTO lib_revisions(seq, id, revisionId, spaceId, data, bytes) VALUES (?, ?, ?, ?, ?, ?)");
   const longBlob = Buffer.from("a".repeat(20_000));
   for (let i = 1; i <= 270; i++) {
@@ -788,6 +786,7 @@ test("library backfill pages messages and revisions across chunk boundaries whil
     // Simulate a message edit while its batch is in flight; allowed() must reject the stale vector.
     if (!edited && input.includes("message 1")) {
       edited = true;
+      insRev.run(271, "late", "rev-late", space.id, JSON.stringify({ name: "late.txt" }), null);
       db.prepare("UPDATE lib_messages SET body=? WHERE seq=1")
         .run(JSON.stringify({ role: "user", text: "message 1 edited" }));
     }
@@ -806,10 +805,11 @@ test("library backfill pages messages and revisions across chunk boundaries whil
   assert.equal(db.prepare("SELECT 1 FROM tet_vectors WHERE message=1").get(), undefined);
   assert.ok(maxInput <= 8000, `expected clipped input <= 8000, got ${maxInput}`);
 
-  // Next pass picks up the edited message 1 and does not re-embed the other 409 rows.
+  // A running pass must finish even when new revisions keep arriving.
+  assert.equal(db.prepare("SELECT 1 FROM tet_vectors WHERE revision=271").get(), undefined);
   const callsAfterFirst = calls;
   await embeddings.sync();
-  assert.equal(count(), 410);
+  assert.equal(count(), 411);
   assert.equal(calls, callsAfterFirst + 1);
 
   // Subsequent pass is a no-op.

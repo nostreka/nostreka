@@ -272,6 +272,12 @@ export function createEmbeddings(db, { lib, hosts, home, contact, directory, con
     pass.skipped.set(kind, (pass.skipped.get(kind) ?? 0) + 1);
   }
 
+  // A sliced string can keep a whole document alive until its batch finishes.
+  function queuedText(engine, text) {
+    const limit = engine.provider === "local" ? 2500 : 8000;
+    return text.length <= limit ? text : Buffer.from(text.slice(0, limit), "utf16le").toString("utf16le");
+  }
+
   // Returns false when a batch was skipped.
   async function index(engine, rows, allowed, pass) {
     // Group similar lengths to limit padding. Long inputs need quadratic attention buffers.
@@ -318,8 +324,6 @@ export function createEmbeddings(db, { lib, hosts, home, contact, directory, con
 
   async function library(engine, pass) {
     if (lib?.reconcileSpaceFiles?.()) resident?.evict();
-    const local = engine.provider === "local";
-    const maxChars = local ? 2500 : 8000;
     const chunkSize = 256;
     const maxChunkChars = 2_000_000;
     const allowed = row => {
@@ -346,11 +350,15 @@ export function createEmbeddings(db, { lib, hosts, home, contact, directory, con
       chars += row.text.length;
       if (rows.length >= chunkSize || chars >= maxChunkChars) await flush();
     }
-    // Page library backfills instead of materializing every unindexed message and document in memory.
+    // Stop at the original high-water marks even if new items arrive while embedding.
+    const lastMessage = sql.get`SELECT max(seq) n FROM lib_messages`.n;
+    const lastRevision = sql.get`SELECT max(seq) n FROM lib_revisions`.n;
     for (let after = -Number.MAX_SAFE_INTEGER;;) {
+      // CASE keeps SQLite from parsing the JSON of every already indexed message on each pass.
       const page = sql.all`SELECT seq message,thread,id,body->>'text' text FROM lib_messages
-        WHERE seq>${after} AND seq NOT IN (SELECT message FROM tet_vectors WHERE message IS NOT NULL)
-          AND body->>'role' IN ('user','assistant') AND trim(body->>'text')!=''
+        WHERE seq>${after} AND seq<=${lastMessage}
+          AND CASE WHEN EXISTS (SELECT 1 FROM tet_vectors WHERE message=lib_messages.seq) THEN 0
+            ELSE body->>'role' IN ('user','assistant') AND trim(body->>'text')!='' END
         ORDER BY seq LIMIT 64`;
       if (!page.length) break;
       after = page.at(-1).message;
@@ -365,8 +373,9 @@ export function createEmbeddings(db, { lib, hosts, home, contact, directory, con
       const page = sql.all`SELECT seq revision,id,revisionId,data,
           (data->>'searchable'='text' AND bytes IS NOT NULL) hasText
         FROM lib_revisions
-        WHERE seq>${after} AND seq IN (SELECT max(seq) FROM lib_revisions GROUP BY id)
-          AND seq NOT IN (SELECT revision FROM tet_vectors WHERE revision IS NOT NULL)
+        WHERE seq>${after} AND seq<=${lastRevision}
+          AND NOT EXISTS (SELECT 1 FROM tet_vectors WHERE revision=lib_revisions.seq)
+          AND NOT EXISTS (SELECT 1 FROM lib_revisions newer WHERE newer.id IS lib_revisions.id AND newer.seq>lib_revisions.seq)
         ORDER BY seq LIMIT ${chunkSize}`;
       if (!page.length) break;
       after = page.at(-1).revision;
@@ -379,23 +388,26 @@ export function createEmbeddings(db, { lib, hosts, home, contact, directory, con
         const thread = JSON.stringify({ source: "library", environmentId: "home", threadId: row.id });
         const text = [item.name, item.text, item.statement?.text, content].filter(Boolean).join("\n");
         if (!text.trim()) continue;
-        await push({ thread, id: row.revisionId, revision: row.revision, text: text.slice(0, maxChars) });
+        await push({ thread, id: row.revisionId, revision: row.revision, text: queuedText(engine, text) });
       }
       if (page.length < chunkSize) break;
     }
     if (spaceFilesActive) {
+      const lastFile = sql.get`SELECT max(rowid) n FROM lib_space_files`.n;
       for (let after = -Number.MAX_SAFE_INTEGER;;) {
-        const page = sql.all`SELECT rowid,* FROM lib_space_files
-          WHERE rowid>${after} AND deleted=0 AND dataless=0
+        const page = sql.all`SELECT rowid,itemId,revisionId FROM lib_space_files
+          WHERE rowid>${after} AND rowid<=${lastFile} AND deleted=0 AND dataless=0
           ORDER BY rowid LIMIT ${chunkSize}`;
         if (!page.length) break;
         after = page.at(-1).rowid;
-        let evicted = false;
-        for (const row of page) {
-          const thread = JSON.stringify({ source: "library", environmentId: "home", threadId: row.itemId });
-          const existing = sql.get`SELECT messageId, digest FROM tet_vectors WHERE thread=${thread} AND messageId=${row.revisionId}`;
-          if (existing) continue;
-          if (sql.run`DELETE FROM tet_vectors WHERE thread=${thread} AND messageId!=${row.revisionId}`.changes) evicted = true;
+        for (const { rowid, itemId, revisionId } of page) {
+          const thread = JSON.stringify({ source: "library", environmentId: "home", threadId: itemId });
+          if (sql.get`SELECT 1 FROM tet_vectors WHERE thread=${thread} AND messageId=${revisionId}`) continue;
+          // The file may have changed or disappeared while the previous batch was in flight.
+          const row = sql.get`SELECT * FROM lib_space_files WHERE rowid=${rowid} AND itemId=${itemId}
+            AND revisionId=${revisionId} AND deleted=0 AND dataless=0`;
+          if (!row) continue;
+          sql.run`DELETE FROM tet_vectors WHERE thread=${thread} AND messageId!=${row.revisionId}`;
           let body = "";
           if (row.searchable === "text") {
             const sp = lib.space(row.spaceId);
@@ -405,9 +417,9 @@ export function createEmbeddings(db, { lib, hosts, home, contact, directory, con
           }
           const text = [row.relPath, body].filter(Boolean).join("\n");
           if (!text.trim()) continue;
-          await push({ thread, id: row.revisionId, spaceFile: true, itemId: row.itemId, digest: row.sha256 ?? row.revisionId, text: text.slice(0, maxChars) });
+          await push({ thread, id: row.revisionId, spaceFile: true, itemId: row.itemId, digest: row.sha256 ?? row.revisionId, text: queuedText(engine, text) });
         }
-        if (evicted) resident?.evict();
+        resident.evict();
         if (page.length < chunkSize) break;
       }
     }
@@ -510,7 +522,7 @@ export function createEmbeddings(db, { lib, hosts, home, contact, directory, con
             AND messageId=${post} AND kind='tet'`)) continue;
           const digest = hash("sha256", JSON.stringify([post, text]));
           if (!seen.has(id) && previous.get(id) !== digest) {
-            rows.push({ thread, id, post, text: text.slice(0, engine.provider === "local" ? 2500 : 8000), digest });
+            rows.push({ thread, id, post, text: queuedText(engine, text), digest });
           }
           seen.add(id);
         }

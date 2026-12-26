@@ -28,7 +28,7 @@ const unfinished = new Set(["working", "review", "answered", "check", "assigned"
 // What to start, the most important first. `left(task, ms)` tells that nobody has worked on it for so long,
 // `reviewed(task)` that somebody lately made sure it still makes sense.
 export function planWork(tasks, { mode, taken = new Set(), left, active, reviewed = () => false, now }) {
-  const jobs = [], gathered = new Map();
+  const jobs = [], gathered = new Map(), checks = [];
   const add = (reason, task) => jobs.push({ reason, project: task.project, tasks: [task] });
   const gather = (reason, task) => {
     const key = reason + "/" + task.project;
@@ -52,9 +52,16 @@ export function planWork(tasks, { mode, taken = new Set(), left, active, reviewe
     } else if (["working", "review", "assigned"].includes(task.stage)) {
       const patience = task.priority === 0 ? hour : 6 * hour;
       if (age > patience && left(task, patience)) add("resume", task);
-    } else if (task.stage === "check" ? age > hour && left(task, hour) :
-      ["waiting", "live"].includes(task.stage) && age > day && left(task, day)) gather("check", task);
+    } else if (["check", "waiting", "live"].includes(task.stage)) {
+      // An explicit handoff or a scheduled check need not wait for a day of silence.
+      const delay = task.stage === "check" || task.wakeAt ? 0 : day;
+      const due = Date.parse(task.wakeAt ?? moved(task)) + delay;
+      if (due <= now && left(task, delay)) checks.push({ task, due });
+    }
   }
+  // A stream of fresh releases must not keep pushing older checks out of the first batch.
+  checks.sort((a, b) => (a.task.priority ?? 5) - (b.task.priority ?? 5) || a.due - b.due);
+  for (const { task } of checks) gather("check", task);
   // Changes merged one after another go out together.
   const due = job => job.reason !== "release" || job.tasks.some(task => now - Date.parse(moved(task)) > 2 * hour);
   const rank = ({ reason, tasks: [task] }) => [reasons.indexOf(reason), task.priority ?? 5];
@@ -70,7 +77,8 @@ const purposes = {
     "Continue from what exists. If the person asked there to pause it, set `nostreka.paused` to true and leave it.",
   check: "These look finished or have waited long for something. Find out how each one stands now. Try things in the real product where you can, " +
     "one visit for all of them. Close what works with evidence. Finish something small that is missing. If more is missing, release your claim " +
-    "and remove the `state` from `nostreka.now`, with `text` saying what is left. If the wait is still justified, renew `nostreka.now` with the present state.",
+    "and remove the `state` from `nostreka.now`, with `text` saying what is left. If something is still pending, renew `waiting` and " +
+    "replace the old `wakeAt` with the next UTC check time or omit it when an external service will report back.",
   review: "Nobody works on these. Only find out whether each one still makes sense, and leave the list easier to read. Build nothing and claim " +
     "nothing. Look at the current code, the released product and newer tasks. Age alone proves nothing. Close one that is done, a duplicate or " +
     "outdated, with evidence. When you are not sure, leave it open. Rewrite only a title that would not tell the person what it is about three " +
@@ -369,10 +377,10 @@ export function createCaretaker(db, { kata, spaces, projectsIn, readers, taskHos
       const current = settings(space.id);
       if (signal.aborted || off(space.id)) break;
       const visit = visits.includes(reason);
-      // One thread at a time releases a project or looks through old tasks. Checks run side by side. Only a few tasks
-      // wait up to an hour after the last start, so that they gather and don't get a thread each.
+      // Small batches gather for up to an hour alongside another check, unless a timed wait has come due.
+      const gather = reason === "check" && tasks.length < BATCH && !tasks.some(task => task.wakeAt);
       if (visit && running.some(job => job.reason === reason && (reason === "review" || job.tasks[0].project === project) &&
-        (reason !== "check" || (tasks.length < BATCH && now() - job.startedAt < hour)))) continue;
+        (reason !== "check" || (gather && now() - job.startedAt < hour)))) continue;
       const owner = projects.find(row => row.id === project), [first] = tasks;
       const answer = first.at ?? first.updatedAt;
       let lead = reason === "answered" && leading(first, states);

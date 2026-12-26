@@ -23,7 +23,7 @@ function windowWithTab(remote, broker = async () => true) {
     };
   }
   const threadId = "thread", runId = "run", environmentId = remote ? "remote" : "local";
-  const thread = { activeRunId: runId, title: "Work" };
+  const thread = { id: threadId, activeRunId: runId, title: "Work" };
   const owner = { environmentId, name: environmentId, ready: true, threads: new Map([[threadId, thread]]) };
   const host = remote ? { ready: false, environmentId: "local", threads: new Map() } : owner;
   const win = node();
@@ -56,31 +56,44 @@ function windowWithTab(remote, broker = async () => true) {
     addTabsProgressListener(value) { this.progress = value; } };
   win.gZenWorkspaces = { allStoredTabs: [parent, tab] };
   const frame = { environmentId, ...(remote && { browserId: "browser" }) };
+  const prefs = new Map(), subscriptions = [];
+  const fleet = { owner: "owner", recipient: "desktop" };
+  const sync = { fleet, desktopHost: id => id === "attested" ? "computer" : undefined };
   const sandbox = {
+    sync, browserClaimedAt: tab => tab.claimedAt ?? 0,
     host, hostFor: id => id === environmentId ? owner : undefined, allHosts: () => [owner],
     activeBrowserRun: () => true, sharedReference: row => row === parent ? { threadId, environmentId } : null,
     PrivateBrowsingUtils: { isWindowPrivate: () => false }, BrowserWindowTracker: { orderedWindows: [win] },
     ContextualIdentityService: { create: () => ({ userContextId: 1 }), getPublicIdentityFromId: () => true },
-    pl: false, Services: { prefs: { getStringPref: () => "", setStringPref() {} },
+    pl: false, Services: { prefs: {
+      getBoolPref: (key, fallback) => prefs.get(key) ?? fallback,
+      setBoolPref: (key, value) => prefs.set(key, value), getStringPref: () => "", setStringPref() {} },
       io: { newURI: spec => ({ ...uri, spec }) },
       scriptSecurityManager: { createNullPrincipal: () => ({}) },
       uuid: { generateUUID: () => "{" + crypto.randomUUID() + "}" } },
     Ci: { nsIWebProgressListener: { LOCATION_CHANGE_SAME_DOCUMENT: 1 },
       nsIWebNavigation: { LOAD_FLAGS_DISALLOW_INHERIT_PRINCIPAL: 1 } },
     ChromeUtils: { registerWindowActor() {} }, JSWindowActorParent: class {}, Date, setTimeout, clearTimeout,
-    isDevServerURI: () => false, releaseDevServer() {}, broker, PromptParent: class {},
+    isDevServerURI: () => false, releaseDevServer() {}, PromptParent: class {},
     holdPickers() {}, pagePicker() {}, cancelPicker() {}, forgetFiles() {}, watchDownloads: async () => {}, finishedDownloads: () => [],
-    async startBrowserAccess(target, threadId, runId, access, prepare, personalTab) {
-      assert.equal(target, owner);
-      frame.browserId = crypto.randomUUID();
-      assert.equal(await prepare(frame.browserId), true);
-      return api.browserStarted({ ...frame, scope: { threadId, runId, access }, personalTab });
+    async broker(method, args) {
+      if (method === "prepareBrowserTabs") {
+        const grant = { ...args, browserId: crypto.randomUUID() };
+        subscriptions.push(grant);
+        return grant;
+      }
+      if (method !== "startBrowserTabs") return broker(method, args);
+      const { threadId, runId, access, personalTab, browserId } = subscriptions.find(s => s.browserId === args.browserId);
+      const binding = { environmentId, browserId, scope: { threadId, runId, access }, personalTab };
+      if (!api.startingBrowsers.get(browserId)?.(binding) || !api.browserStarted(binding)) throw Error("Cancelled");
+      frame.browserId = browserId;
     },
   };
   const source = name => readFileSync(new URL("../overlay/src/zen/urlbar/Nostreka" + name + ".sys.mjs", import.meta.url), "utf8")
     .replace(/^import .*$/gm, "").replace(/^export /gm, "");
-  const api = runInNewContext(source("Diagnostics") + source("Prompts") + source("Browser") +
-    "\n({ initBrowser, browserRequest, browserStarted, browserStopped, browserAccess, browserActions, endBrowserAccess, updateBrowserAccess, browserConnected, browserParent, NostrekaPageParent })", sandbox);
+  const start = source("").match(/async function startBrowserAccess[\s\S]*?const startingBrowsers = new Map\(\);/)[0];
+  const api = runInNewContext(start + source("Diagnostics") + source("Prompts") + source("Browser") +
+    "\n({ initBrowser, startingBrowsers, offerAgentTabs, setAgentTabsAllowed, agentTabsAllowed, browserRequest, browserStarted, browserStopped, browserAccess, browserActions, endBrowserAccess, updateBrowserAccess, browserConnected, browserParent, NostrekaPageParent })", sandbox);
   const receive = runInNewContext(source("Host").match(/^function receive\([\s\S]*?^}/m)[0] + "\nreceive",
     { ...sandbox, callbacks: api, notify() {} });
   api.initBrowser(win);
@@ -115,7 +128,7 @@ function windowWithTab(remote, broker = async () => true) {
     api.updateBrowserAccess(threadId, owner);
     await setImmediate();
   }
-  return { api, turn, drop, choose, request, look, click, receive, parent, frame, tab, actor, thread, win, browser, owner };
+  return { api, sync, fleet, subscriptions, turn, drop, choose, request, look, click, receive, parent, frame, tab, actor, thread, win, browser, owner };
 }
 
 for (const remote of [false, true]) {
@@ -452,4 +465,115 @@ test("a shared tab reads and controls visible frames under one revocable permiss
   await choose("Private");
   for (const actor of [top, app.actor, nested.actor]) assert.equal(actor.grant, undefined);
   await assert.rejects(request("command", { op: "inspect" }), { detail: "humanControl" });
+});
+
+test("standing access needs this Fleet, a capable host, an attested desktop and a live run", async () => {
+  const { api, sync, fleet, owner, subscriptions, request, parent, thread, turn } = windowWithTab(true);
+  owner.routeId = "attested";
+  assert.equal(api.agentTabsAllowed(fleet), false);
+  api.setAgentTabsAllowed(fleet, true);
+  assert.equal(api.agentTabsAllowed({ ...fleet, recipient: "another" }), false);
+  assert.equal(subscriptions.length, 0);
+  owner.standingBrowserTabs = true;
+  owner.routeId = "phone";
+  api.offerAgentTabs(owner);
+  assert.equal(subscriptions.length, 0);
+  owner.routeId = "attested";
+  for (const flag of ["nested", "recipient", "readOnly", "fenced"]) {
+    thread[flag] = true;
+    api.offerAgentTabs(owner);
+    delete thread[flag];
+  }
+  assert.equal(subscriptions.length, 0);
+  api.offerAgentTabs(owner);
+  api.offerAgentTabs(owner);
+  await setImmediate();
+  assert.equal(subscriptions.length, 1);
+  assert.equal(subscriptions[0].standing.claimedAt, 0);
+  parent.claimedAt = 123;
+  api.offerAgentTabs(owner, [thread], parent);
+  await setImmediate();
+  assert.equal(subscriptions[1].standing.claimedAt, 123);
+  await request("open");
+  await turn(null);
+  await turn("next");
+  assert.equal(subscriptions[2].runId, "next");
+  assert.equal((await request("status")).tabs.length, 1);
+  sync.fleet = null;
+  await assert.rejects(request("status"));
+});
+
+test("excluding a host drops only isolated tabs and keeps personal viewing on a fresh channel", async () => {
+  const { api, owner, request, look, click, subscriptions, win, parent, tab, drop, fleet, frame } = windowWithTab(true);
+  Object.assign(owner, { routeId: "attested", standingBrowserTabs: true });
+  api.setAgentTabsAllowed(fleet, true);
+  await setImmediate();
+  await request("open");
+  const child = win.gZenWorkspaces.allStoredTabs.at(-1);
+  drop();
+  await setImmediate();
+  assert.equal((await request("status")).tabs.length, 2);
+  api.setAgentTabsAllowed(fleet, false, "other");
+  assert.equal(api.browserParent(child), parent);
+  const old = frame.browserId;
+  api.setAgentTabsAllowed(fleet, false, "computer");
+  assert.equal(api.browserParent(child), undefined);
+  assert.ok(child.isConnected && !child.closing);
+  assert.equal(api.browserParent(tab), parent);
+  await setImmediate();
+  assert.notEqual(frame.browserId, old);
+  assert.equal(subscriptions.at(-1).standing, undefined);
+  assert.equal(subscriptions.at(-1).access, "watch");
+  assert.equal((await look()).browserAccess, "watch");
+  await assert.rejects(click());
+  await assert.rejects(request("open"));
+  api.setAgentTabsAllowed(fleet, false);
+  api.setAgentTabsAllowed(fleet, true);
+  assert.equal(api.agentTabsAllowed(fleet, "computer"), false);
+  assert.equal((await look()).browserAccess, "watch");
+});
+
+test("revoking a standing connection while it starts cannot restore access", async () => {
+  const { api, owner, request, fleet, frame } = windowWithTab(true);
+  Object.assign(owner, { routeId: "attested", standingBrowserTabs: true });
+  api.setAgentTabsAllowed(fleet, true);
+  api.setAgentTabsAllowed(fleet, false);
+  await setImmediate();
+  assert.equal(api.browserAccess(frame.environmentId, "thread"), null);
+  await assert.rejects(request("open"));
+});
+
+test("global revocation keeps a separately controlled personal tab and rejects the previous channel", async () => {
+  const { api, drop, owner, fleet, frame, look, click, choose, request, tab, parent } = windowWithTab(true);
+  Object.assign(owner, { routeId: "attested", standingBrowserTabs: true });
+  drop();
+  await setImmediate();
+  await choose("Give control");
+  api.setAgentTabsAllowed(fleet, true);
+  await setImmediate();
+  await request("open");
+  const old = { ...frame };
+  api.setAgentTabsAllowed(fleet, false);
+  await setImmediate();
+  assert.equal(api.browserParent(tab), parent);
+  assert.equal((await look()).browserAccess, "control");
+  await click();
+  await assert.rejects(api.browserRequest({ threadId: "thread", agentSessionId: "caller",
+    operation: "status", input: {} }, old));
+  await assert.rejects(request("open"));
+});
+
+test("ending standing access lasts through updates of this run", async () => {
+  const { api, owner, request, fleet, frame, turn } = windowWithTab(true);
+  Object.assign(owner, { routeId: "attested", standingBrowserTabs: true });
+  api.setAgentTabsAllowed(fleet, true);
+  await setImmediate();
+  api.browserAccess(frame.environmentId, "thread").end();
+  api.offerAgentTabs(owner);
+  await setImmediate();
+  await assert.rejects(request("open"));
+  await turn("next");
+  api.offerAgentTabs(owner);
+  await setImmediate();
+  await request("open");
 });

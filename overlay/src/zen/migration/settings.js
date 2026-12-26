@@ -6,6 +6,7 @@ import { showNotifications } from "./notifications.js";
 const { phrase } = ChromeUtils.importESModule("resource:///modules/NostrekaConnect.sys.mjs");
 const { guidanceAccess, manageGuidance } = ChromeUtils.importESModule("resource:///modules/NostrekaGuidance.sys.mjs");
 const Nostreka = ChromeUtils.importESModule("resource:///modules/Nostreka.sys.mjs");
+const { agentTabsAllowed, setAgentTabsAllowed } = ChromeUtils.importESModule("resource:///modules/NostrekaBrowser.sys.mjs");
 const win = () => window.browsingContext.topChromeWindow;
 const contextForTab = () => Nostreka.settingsContext(window.browsingContext.embedderElement);
 
@@ -568,6 +569,8 @@ export function start(mark) {
         get("fleetHosts").append(element("p", storageAccess));
       }
     }
+    get("agentTabsChoice").hidden = !fleet || pending;
+    get("agentTabs").checked = !!fleet && !pending && agentTabsAllowed(fleet);
     if (fleet) get("autoUnlock").checked = sync.autoUnlock;
     get("unlock").disabled = !id || (!!pollError && !sync.canUnlockLocal) || (setup && !pins.length);
   }
@@ -1128,6 +1131,31 @@ export function start(mark) {
     return t("Link status unavailable.", "Stan połączeń niedostępny.");
   }
 
+  function changeAgentTabs(fleet, toggle, hostId) {
+    if (!fleet || sync.fleet !== fleet || !signedIn()) {
+      toggle.checked = !toggle.checked;
+      return;
+    }
+    try {
+      setAgentTabsAllowed(fleet, hostId ? !toggle.checked : toggle.checked, hostId);
+    } catch {
+      toggle.checked = !toggle.checked;
+      error = t("Couldn’t save agent tab permissions.", "Nie udało się zapisać uprawnień do kart agentów.");
+      update();
+    }
+  }
+  get("agentTabs").addEventListener("change", event => changeAgentTabs(pairFleet, event.target));
+
+  function agentTabExclusions(body, fleet, hosts, group) {
+    const agents = hosts.filter(h => h.services.includes("host") && !group.some(d => d.id === h.id && d.blocked));
+    for (const host of agents) {
+      const label = t("Exclude this computer from opening agent tabs automatically here", "Wyklucz ten komputer z automatycznego otwierania tutaj kart agentów");
+      const toggle = roleSwitch(body, !agentTabsAllowed(fleet, host.id), agents.length > 1 ? label + " · " + host.name : label);
+      toggle.dataset.focus = "agent-tabs:" + host.id;
+      toggle.addEventListener("change", () => changeAgentTabs(fleet, toggle, host.id));
+    }
+  }
+
   const viewTabs = t("View and control remote tabs", "Podgląd i sterowanie zdalnymi kartami");
   function browserSwitch(body, fleet, id, checked, label) {
     const toggle = roleSwitch(body, checked, label);
@@ -1158,6 +1186,7 @@ export function start(mark) {
         }
       }
     }
+    agentTabExclusions(body, fleet, hosts, group);
     const workers = hosts.filter(h => h.services.includes("tools") && h.roles && !fleet.roles?.proposal);
     for (const worker of workers) {
       if (group.some(d => d.id === worker.id && d.blocked)) continue;
@@ -2062,6 +2091,7 @@ export function start(mark) {
     const channels = Hosts.allHosts().filter(h => h.routeId).map(({ routeId, ready, denied }) => ({ routeId, ready, denied }));
     const key = JSON.stringify([devices, fleet, offline(), sync.routeError, sync.tetRouteId, channels, Hosts.catalog?.available,
       fleet && [sync.services, sync.canApprove, sync.protectedSidebar, sync.sharing,
+        fleet.hosts.filter(h => h.services.includes("host")).map(h => agentTabsAllowed(fleet, h.id)),
         devices.map(d => Object.keys(collections).map(name => sync.access(name, d.id)))]]);
     if (renderedFleet === fleet && key === devicesKey) return;
     renderedFleet = fleet;

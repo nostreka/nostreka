@@ -321,7 +321,13 @@ The browser reconnects the same tabs to the conversation after an interruption. 
 
 ### Let the agent open its own tabs locally
 
-On a paired Fleet host, choose **Agent tabs → Allow agent tabs…** during an active turn and confirm the conversation. Ask the agent to use the agent profile in Nostreka. Its tabs share a session separate from your own. Going private pauses access to all tabs in that session. **Open in my profile** opens the current URL in your profile without copying the agent’s session.
+In Fleet, under **This computer**, turn on **Open agent tabs in this Nostreka** to let agents from your paired hosts open isolated tabs here without asking each turn. To exclude a host, open its details in Fleet. Turning off access disconnects the affected agents immediately and leaves their tabs open. Separate permissions for your personal tabs stay in effect.
+
+Public HTTPS sites open in remote Firefox by default when it is connected. Development servers and requests for local tabs use the desktop assigned to the conversation. Without a connected desktop, development servers open in Chromium on the agent’s computer.
+
+With more than one desktop, open the conversation or send a message on the computer where you want new tabs. To choose it explicitly, right-click the conversation and choose **Agent tabs → Open new tabs here**. Existing pages stay in their original browser.
+
+For a single conversation, choose **Agent tabs → Allow agent tabs…** during an active turn and confirm the conversation. This also works with hosts that predate the Fleet switch. Agent tabs share a session separate from your own. Going private pauses access to all tabs in that session. **Open in my profile** opens the current URL in your profile without copying the agent’s session.
 
 Choose **Follow agent** to keep the current page beside the conversation in Split View. **Stop following** separates the tabs. Right-click the conversation and choose **Hide agent tabs** to fold the pages away.
 

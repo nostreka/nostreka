@@ -52,6 +52,8 @@ import {
   browserRequest,
   browserStopped,
   browserConnected,
+  offerAgentTabs,
+  agentTabsHost,
   updateBrowserAccess,
   endBrowserAccess,
   browserAccess,
@@ -165,6 +167,7 @@ function saveView(tab, view) {
     JSON.stringify({
       environmentId,
       threadId,
+      browserClaimedAt: view.browserClaimedAt,
       parentThreadId: view.parentThreadId,
       threadTab: view.threadTab?.kind === "file"
         ? { kind: "file", sealedPosition: view.threadTab.sealedPosition } : view.threadTab,
@@ -1197,6 +1200,7 @@ async function native(frame) {
       view.inspecting = false;
       view.threadId = frame.ref.threadId;
       view.environmentId = frame.ref.environmentId;
+      if (!frame.recovered && entry.tab) claimBrowser(entry.tab);
     }
     view.sealedPending = undefined;
     delete view.sending;
@@ -2396,6 +2400,7 @@ function connected(owner) {
     if (browser && !panelViews.has(browser)) mountTet(win, browser);
   }
   for (const thread of owner.threads.values()) if (hasWork(thread)) showWork(owner, thread);
+  if (owner.standingBrowserTabs) offerAgentTabs(owner);
 }
 
 // `keepDraft` takes the draft off the screen and leaves it sealed in the profile.
@@ -2532,6 +2537,7 @@ function changed(owner, threads) {
     else if (hasWork(thread)) showWork(owner, thread);
     else if (thread.latestRunId) refresh = true;
   }
+  if (owner.standingBrowserTabs) offerAgentTabs(owner, threads.values());
   if (refresh) refreshFiles(owner);
   for (const win of windows) {
     for (const tab of tabs(win)) {
@@ -2610,6 +2616,7 @@ function showWork(owner, thread) {
     // Zen assigns a Space on TabBrowserInserted. A lazy job can sync before its first visit.
     tab.setAttribute("zen-workspace-id", win.gZenWorkspaces.activeWorkspace);
     remember(tab, { environmentId: owner.environmentId, threadId: thread.id });
+    if (owner.standingBrowserTabs) offerAgentTabs(owner, [thread]);
   }
 }
 
@@ -3712,8 +3719,26 @@ async function openThread(win, owner, threadId, focusId) {
   if (!owner || !windows.has(win) || !thread || thread.nested) return;
   if (isContactThread(owner, threadId)) return openTet(win, "personal", focusId ? { threadId, messageId: focusId } : undefined);
   const existing = openTabFor(win, owner, threadId);
+  const tab = existing ?? openView(win, threadView(owner, thread, focusId));
+  claimBrowser(tab);
   if (existing) return focusTab(win, existing, focusId);
-  openView(win, threadView(owner, thread, focusId));
+}
+
+// Background restoration and window focus do not choose a desktop.
+function claimBrowser(tab, explicit = false) {
+  const view = viewFor(tab);
+  const owner = ownerOf(view);
+  if (!owner?.standingBrowserTabs || !view.threadId || view.threadTab) return;
+  const thread = owner.threads.get(view.threadId);
+  // Only an explicit move needs to replace an already claimed live channel.
+  const replace = explicit || !view.browserClaimedAt;
+  view.browserClaimedAt = Date.now();
+  saveView(tab, view);
+  if (thread) offerAgentTabs(owner, [thread], replace ? tab : undefined);
+}
+
+export function browserClaimedAt(tab) {
+  return viewFor(tab)?.browserClaimedAt ?? 0;
 }
 
 function threadView(owner, thread, focusId) {
@@ -4614,7 +4639,7 @@ export function activeBrowserRun(owner, threadId, runId) {
   return !!runId && !browserReason(owner, threadId) && owner.threads.get(threadId).activeRunId === runId;
 }
 
-export async function startBrowserAccess(owner, threadId, runId, access, onPrepared, personalTab = false) {
+export async function startBrowserAccess(owner, threadId, runId, access, onPrepared, personalTab = false, standing) {
   const { environmentId, account } = owner;
   const routeId = owner.browserRouteId ?? owner.routeId;
   const fleet = sync.fleet;
@@ -4623,7 +4648,7 @@ export async function startBrowserAccess(owner, threadId, runId, access, onPrepa
     (owner.browserRouteId ?? owner.routeId) === routeId && owner.account === account &&
     activeBrowserRun(owner, threadId, runId);
   if (!current()) throw new Error("Inactive browser request");
-  const grant = await broker("prepareBrowserTabs", { environmentId, routeId, threadId, runId, access, personalTab });
+  const grant = await broker("prepareBrowserTabs", { environmentId, routeId, threadId, runId, access, personalTab, standing });
   const { browserId } = grant;
   const target = { environmentId, threadId, browserId };
   let started = false;
@@ -5020,10 +5045,15 @@ function installBrowserAccess(win, pickThread) {
     const reason = view.threadTab && owner?.ready ? "child" : browserReason(owner, threadId);
     const access = owner && threadId && browserAccess(owner.environmentId, threadId);
     const actions = Object.values(browserActions(tab));
+    if (threadId && owner?.standingBrowserTabs && agentTabsHost(owner) && !view.threadTab) {
+      actions.push([pl ? "Otwieraj nowe karty tutaj" : "Open new tabs here", () => claimBrowser(tab, true)]);
+    }
     let destination;
     if (access) {
       destination = pl ? "Ta Nostreka" : "This Nostreka";
-      if (access.paused) destination += pl ? " · Dostęp wstrzymany" : " · Access paused";
+      if (access.connecting) destination += pl ? " · Łączenie…" : " · Connecting…";
+      else if (access.failed) destination += pl ? " · Brak połączenia" : " · Disconnected";
+      else if (access.paused) destination += pl ? " · Dostęp wstrzymany" : " · Access paused";
       else if (access.held) destination += pl ? " · Sterujesz kartą" : " · You control the tab";
       else if (access.access === "watch") destination += pl ? " · Tylko podgląd" : " · View only";
       else if (access.personal && access.isolated) destination += pl

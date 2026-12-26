@@ -568,6 +568,13 @@ test("personal Fleet tabs work in either startup order and stop on local revocat
     await refresh();
     const tabs = shell.tabs;
     assert.equal(tabs.prepare(input).routeId, profile.id);
+    // An older server would silently treat the automatic choice as an explicit grant.
+    const standing = { claimedAt: 123 };
+    assert.throws(() => tabs.prepare({ ...input, standing }));
+    shell.config.environment.capabilities.standingBrowserTabs = true;
+    assert.throws(() => tabs.prepare({ ...input, standing, personalTab: true }));
+    assert.throws(() => tabs.prepare({ ...input, standing: { claimedAt: -1 } }));
+    assert.equal(tabs.prepare({ ...input, standing }).routeId, profile.id);
     db.exec("UPDATE routes SET retired=1");
     await refresh();
     assert.equal(events.at(-1).stale, true);
@@ -1817,6 +1824,13 @@ test("only manager-attested installed desktop host routes open the agent browser
     if (r.device === mobile.id || r.device === web.id) r.desktop = true;
   }
 
+  for (const device of [desktop, mobile, web]) {
+    const opened = await device.routes(await device.status());
+    const route = opened.find(r => r.side === "device" && r.service === "host" && r.device === device.id);
+    assert.ok(route);
+    assert.equal(route.desktop === true, device === desktop);
+  }
+
   const operatorRoutes = await host.routes(await host.status(), owner.id);
   const desktopHost = operatorRoutes.find(r => r.device === desktop.id && r.service === "host");
   const desktopTet = operatorRoutes.find(r => r.device === desktop.id && r.service === "tet");
@@ -1864,4 +1878,31 @@ test("only manager-attested installed desktop host routes open the agent browser
   assert.notEqual(afterUpgrade[0].id, beforeUpgrade.id);
   assert.equal(afterUpgrade[0].desktop, true);
   assert.ok(probe(afterUpgrade[0])?.id);
+});
+
+test("a standing choice travels only on the scoped subscription and never retries a dropped stream", async () => {
+  const { serveTabs } = await import("../build/seszat/client/browser.mjs");
+  const scope = { threadId: "work", runId: "run", access: "control" };
+  const host = { environmentId: "computer", ready: true };
+  for (const standing of [undefined, { claimedAt: 123 }]) {
+    const calls = [], frames = [];
+    const client = {
+      async *stream(method, input) {
+        calls.push(input);
+        yield { type: "connected", connectionId: "socket" };
+      },
+    };
+    const grant = { standing, client, current: () => true, expires: Date.now() + 60000,
+      browserId: "browser", personalTab: false, onReady() {}, ready: Promise.withResolvers() };
+    await serveTabs(host, { proof: "fixture", scope }, async (name, args) => {
+      frames.push({ name, args });
+      return true;
+    }, () => {}, new AbortController().signal, grant);
+    assert.equal(calls.length, 1);
+    assert.equal("standing" in calls[0], !!standing);
+    assert.deepEqual(calls[0].standing, standing);
+    assert.deepEqual(calls[0].scope, scope);
+    assert.deepEqual(frames, [{ name: "browserStarted", args: { environmentId: host.environmentId,
+      scope, browserId: grant.browserId, personalTab: false } }]);
+  }
 });

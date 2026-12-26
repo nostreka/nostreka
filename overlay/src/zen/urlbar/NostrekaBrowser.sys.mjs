@@ -5,7 +5,8 @@ import { BrowserWindowTracker } from "resource:///modules/BrowserWindowTracker.s
 import { PrivateBrowsingUtils } from "resource://gre/modules/PrivateBrowsingUtils.sys.mjs";
 import { ContextualIdentityService } from "moz-src:///toolkit/components/contextualidentity/ContextualIdentityService.sys.mjs";
 import { setTimeout, clearTimeout } from "resource://gre/modules/Timer.sys.mjs";
-import { activeBrowserRun, sharedReference, startBrowserAccess } from "./Nostreka.sys.mjs";
+import { activeBrowserRun, browserClaimedAt, sharedReference, startBrowserAccess } from "./Nostreka.sys.mjs";
+import { sync } from "./NostrekaSync.sys.mjs";
 import { polish as pl } from "./NostrekaLanguage.sys.mjs";
 import { host, allHosts, hostFor, broker } from "./NostrekaHost.sys.mjs";
 import { devServerURI, isDevServerURI, releaseDevServer } from "./NostrekaDevServer.sys.mjs";
@@ -71,6 +72,67 @@ const threadOf = (tab, owner = host) => {
 const groupFor = (owner, threadId) =>
   Array.from(groups).find(group => group.owner === owner && group.threadId === threadId);
 const members = group => Array.from(pages.values()).filter(item => item.group === group);
+// Preferences stay in this profile and never follow a different Fleet membership.
+function agentTabsPref(fleet, hostId) {
+  return `nostreka.agentTabs.${fleet.owner}.${fleet.recipient}.${hostId ?? "enabled"}`;
+}
+
+export function agentTabsAllowed(fleet, hostId) {
+  return !!fleet?.owner && !!fleet.recipient &&
+    Services.prefs.getBoolPref(agentTabsPref(fleet, hostId), !!hostId);
+}
+
+export function setAgentTabsAllowed(fleet, allowed, hostId) {
+  if (!fleet || fleet !== sync.fleet) return;
+  Services.prefs.setBoolPref(agentTabsPref(fleet, hostId), allowed);
+  if (allowed) {
+    for (const owner of allHosts()) offerAgentTabs(owner);
+    return;
+  }
+  for (const group of groups) {
+    if (!group.standing || (hostId && group.standing !== hostId)) continue;
+    // Invalidate queued commands before detaching isolated tabs. Personal tabs
+    // keep their own grants on a fresh channel with the appropriate scope.
+    suspend(group);
+    for (const item of members(group)) if (!item.personal) release(item);
+    delete group.standing;
+    if (!members(group).length) endGroup(group);
+    else {
+      group.personalTab = true;
+      syncGroup(group);
+    }
+  }
+}
+
+export function agentTabsHost(owner) {
+  if (!owner.standingBrowserTabs || !owner.ready || owner.denied || !agentTabsAllowed(sync.fleet)) return;
+  const id = sync.desktopHost(owner.browserRouteId ?? owner.routeId);
+  if (id && agentTabsAllowed(sync.fleet, id)) return id;
+}
+
+export function offerAgentTabs(owner, threads = owner.threads.values(), claimed) {
+  const id = agentTabsHost(owner);
+  if (!id) return;
+  for (const thread of threads) {
+    const { id: threadId, activeRunId } = thread;
+    if (!activeRunId || thread.nested || thread.readOnly || thread.recipient || thread.fenced ||
+        !activeBrowserRun(owner, threadId, activeRunId)) continue;
+    const existing = groupFor(owner, threadId);
+    if (existing?.standing) {
+      if (claimed !== existing.parent) continue;
+    } else if (existing && !existing.personalTab) continue;
+    const parent = existing?.parent ?? claimed ?? findParent(threadId, owner);
+    if (!parent || threadOf(parent, owner) !== threadId || stoppedRuns.get(parent) === activeRunId) continue;
+    const group = existing ?? createGroup(parent, owner, threadId);
+    if (existing) suspend(group);
+    group.standing = id;
+    group.personalTab = false;
+    syncGroup(group);
+  }
+}
+
+const stoppedRuns = new WeakMap();
+
 // The group and its live tabs belong to the thread. Only its connection
 // and the page handles below belong to a particular executor.
 function sameThread(group) {
@@ -83,7 +145,7 @@ function sameThread(group) {
 function current(group) {
   const { owner, threadId, runId } = group;
   const thread = owner.threads.get(threadId);
-  return !!runId && sameThread(group) && owner.ready && !group.connecting &&
+  return !!runId && (!group.standing || agentTabsHost(owner) === group.standing) && sameThread(group) && owner.ready && !group.connecting &&
     (owner.browserRouteId ?? owner.routeId) === group.routeId &&
     (group.browserId ? activeBrowserRun(owner, threadId, runId) : owner === host && !owner.browserRouteId) &&
     thread?.activeRunId === runId && !thread.settledAt && !thread.archivedAt;
@@ -530,6 +592,10 @@ async function syncGroup(group, changed) {
   const thread = owner.threads.get(threadId);
   if (!sameThread(group) || owner.denied || (owner.ready && !thread) ||
       thread?.settledAt || thread?.archivedAt) return endGroup(group);
+  if (group.standing && group.standing !== agentTabsHost(owner)) {
+    if (group.runId) suspend(group);
+    return;
+  }
   const runId = owner.ready && thread?.activeRunId;
   const direct = owner === host && !owner.browserRouteId;
   const access = group.personalTab && !members(group).some(p => p.control) ? "watch" : "control";
@@ -564,7 +630,7 @@ async function syncGroup(group, changed) {
         attempt.browserId = browserId;
         openings.set(browserId, group);
         return true;
-      }, !!group.personalTab);
+      }, !!group.personalTab, group.standing ? { claimedAt: browserClaimedAt(group.parent) } : undefined);
     }
   } catch {
     // Keep the tab visible and let the next valid connection resume it.
@@ -1151,6 +1217,10 @@ export function browserStarted({ environmentId, browserId, scope, personalTab })
         group.routeId !== (owner.browserRouteId ?? owner.routeId)) return false;
     openings.delete(browserId);
     activate(group, browserId);
+    // Standing registration alone is silent. Announce tabs retained across runs.
+    if (group.standing && members(group).length) {
+      broker("resumeBrowserTabs", { environmentId, threadId, runId, browserId }).catch(() => {});
+    }
     return true;
   }
   const parent = findParent(threadId, owner);
@@ -1166,7 +1236,12 @@ export function browserAccess(environmentId, threadId) {
   const children = members(group);
   return { access: group.personalTab && !children.some(p => p.control) ? "watch" : "control",
     personal: children.some(item => item.personal), isolated: !group.personalTab,
-    end: () => endGroup(group),
+    connecting: !!group.connecting,
+    failed: !!group.failed,
+    end: () => {
+      stoppedRuns.set(group.parent, group.owner.threads.get(threadId)?.activeRunId);
+      endGroup(group);
+    },
     held: children.length === 1 && children[0].held,
     paused: children.length > 0 && children.every(item => item.held) };
 }
@@ -1337,6 +1412,7 @@ export function browserStopped(frame) {
 
 export function browserConnected(owner) {
   for (const group of groups) if (group.owner === owner) syncGroup(group);
+  if (owner.standingBrowserTabs) offerAgentTabs(owner);
 }
 
 export function updateBrowserAccess(threadId, owner) {

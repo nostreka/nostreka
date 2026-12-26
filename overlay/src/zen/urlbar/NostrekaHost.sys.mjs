@@ -199,8 +199,10 @@ const fleetUnlock = PathUtils.join(PathUtils.profileDir, "nostreka-fleet-unlock.
 async function restoreSaved() {
   const signedOut = callbacks.signedOut();
   if (signedOut && !managed) callbacks.endAccess([]);
-  await broker("restoreSaved", { connect: await IOUtils.exists(fleetUnlock), signedOut }).catch(() => {});
+  await broker("restoreSaved", { connect: await IOUtils.exists(fleetUnlock), signedOut, kept: callbacks.keptOperators() }).catch(() => {});
 }
+
+export const draftOperators = () => callbacks?.draftOperators() ?? [];
 
 async function saveRemotes(list) {
   if (managed) throw new Error();
@@ -472,7 +474,7 @@ export async function connectRoutes(args) {
   // Locking Fleet empties the list too. Only a directory or a sign-out says that access is gone.
   const signedOut = callbacks.signedOut();
   if (signedOut || args.directory) callbacks.endAccess(args.routes);
-  const payload = { ...args, languages, signedOut };
+  const payload = { ...args, languages, signedOut, kept: callbacks.keptOperators() };
   return broker("routes", args.local && localAvailable ? { ...payload, root, personalHome: host.enabled ? home : undefined } : payload);
 }
 
@@ -944,7 +946,8 @@ async function start(ready) {
       throw new Error("Unexpected conversation client");
     }
     viewOrigin = hello.origin;
-    loaded = managed ? restoreSaved().then(() => broker("configure", { path: config })) : loadRemotes();
+    // The servers this profile left decide which waiting messages stay.
+    loaded = managed ? callbacks.initialRoutes().then(restoreSaved).then(() => broker("configure", { path: config })) : loadRemotes();
     loaded.then(() => {
       if (client !== processHandle) return;
       // Bind saved drafts to the encrypted registry even when the SDK is offline.

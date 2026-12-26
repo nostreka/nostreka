@@ -2275,8 +2275,9 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     }
   }
   // `routes` are all the grants this computer has left. A message outlives a locked Fleet, but not its grant.
-  function endAccess(routes) {
-    dropMessages(({ mode, operator }) => operator && !routes.some(route => route.side === "device" && route.host === operator &&
+  // `kept` are computers of a Connect server that the browser left and can return to.
+  function endAccess(routes, kept = []) {
+    dropMessages(({ mode, operator }) => operator && !kept.includes(operator) && !routes.some(route => route.side === "device" && route.host === operator &&
       route.service === (mode === "tet" ? "tet" : "host")));
   }
   const forgetMessages = environmentId => dropMessages(entry => entry.environmentId === environmentId);

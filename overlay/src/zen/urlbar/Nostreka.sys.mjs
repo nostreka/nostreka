@@ -2483,12 +2483,14 @@ function registered(service, { environmentId, account, operator, direct }) {
   Services.prefs.setStringPref(accessPref, JSON.stringify(access));
 }
 
+const draftOperators = () => Object.values(draftAccess()).map(entry => entry.operator).filter(Boolean);
+
 // `routes` are all the grants this computer has left. The conversation client does the same with waiting messages.
 function endAccess(routes) {
   const access = draftAccess();
   for (const [name, entry] of Object.entries(access)) {
     const [service] = name.split(" ");
-    if (!entry.operator || routes.some(route => route.side === "device" && route.host === entry.operator && route.service === service)) continue;
+    if (!entry.operator || sync.keptOperators.includes(entry.operator) || routes.some(route => route.side === "device" && route.host === entry.operator && route.service === service)) continue;
     dropDrafts(entry);
     delete access[name];
     Services.prefs.setStringPref(accessPref, JSON.stringify(access));
@@ -5152,6 +5154,8 @@ export function initWindow(win) {
       disconnected,
       registered,
       endAccess,
+      draftOperators,
+      keptOperators: () => sync.keptOperators,
       refreshAvailability,
       listening,
       event,

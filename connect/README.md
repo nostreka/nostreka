@@ -100,6 +100,14 @@ After you grant conversation access, unlock Fleet once with Connect available on
 
 If Connect is down, the browser can reopen local conversations with the saved unlock key or your Fleet passphrase. **Lock Fleet** ends this access too. Starting a new agent still requires a working model provider. Managing Fleet and reaching remote hosts require Connect.
 
+## Change the Connect server
+
+In **Fleet**, open the menu with the server's address and choose **Change Connect server**. This works while the server is down and on the only computer that manages it. The browser stops contacting that server and shows the sign-in for another one. Your tabs, bookmarks, history and drafts stay.
+
+The new server gets a new device identity. Keys and grants never move between servers, so approve computers and choose what to sync again. A computer running Nostreka AI stays linked to its old server until you [pair it again](OWNER.md#grant-access-to-an-existing-browser).
+
+The old access stays encrypted in this profile. **Return to …** or signing in to the same address brings it back without a new approval, also after you cancel the new sign-in. To give up the access, return and choose **Disconnect this computer**.
+
 ## Remove access
 
 Use **Remove computer**, **Log out** for sessions, or **Remove device** under **Technical details** in Fleet (and role switches for host roles). You can also remove computers, log out sessions and block lost devices while reviewing roles. If a device is missing, choose **Block lost computer** in Fleet or sign in at `/login` and request a block by its full ID. Blocking does not need the passphrase. The directory can deny access immediately. Treat the block as pending on each host until it has received and enforced it. A disconnected operator checks grants again before resuming remote service. Direct local access checks the last grant and withdrawals recorded on this computer, so a change made elsewhere takes effect once it arrives here.

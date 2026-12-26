@@ -23,13 +23,22 @@ const storageFields = ServerSettingsPatch.fields.storageCleanup.schema.fields;
 const cleanup = { storageCleanup: Schema.optionalKey(Schema.Struct(pick(storageFields, retention))) };
 const managedDefaults = { childTempMinutes: 30, tempHours: 2, buildHours: 24, dependencyHours: 24,
   finishedHours: 24, inactiveHours: 168 };
-const extended = storageFields.managedRetention && { storageCleanup: Schema.optionalKey(Schema.Struct({
-  ...pick(storageFields, [...retention, "managedBudgetGiB", "setupReserveGiB"]),
-  managedRetention: Schema.optionalKey(Schema.Struct(pick(storageFields.managedRetention.schema.fields, Object.keys(managedDefaults)))),
-})) };
 const settingsSchema = Schema.Struct({ ...pick(ServerSettingsPatch.fields, settingsKeys), ...cleanup });
-const managedSettings = extended && Schema.Struct({ ...pick(ServerSettingsPatch.fields, settingsKeys), ...extended });
-const managedPreview = extended && Schema.Struct({ ...extended, includeManagedStorage: Schema.optionalKey(Schema.Boolean) });
+function managedSchemas(defaults) {
+  const fields = storageFields.managedRetention?.schema.fields;
+  if (!fields || !Object.keys(defaults).every(key => fields[key])) return;
+  const extended = { storageCleanup: Schema.optionalKey(Schema.Struct({
+    ...pick(storageFields, [...retention, "managedBudgetGiB", "setupReserveGiB"]),
+    managedRetention: Schema.optionalKey(Schema.Struct(pick(fields, Object.keys(defaults)))),
+  })) };
+  return {
+    defaults,
+    settings: Schema.Struct({ ...pick(ServerSettingsPatch.fields, settingsKeys), ...extended }),
+    preview: Schema.Struct({ ...extended, includeManagedStorage: Schema.optionalKey(Schema.Boolean) }),
+  };
+}
+const standard = managedSchemas(managedDefaults);
+const disposable = managedSchemas({ ...managedDefaults, discardLocalChanges: false, scratchHours: null });
 const name = Schema.Trimmed.check(Schema.isMinLength(1), Schema.isMaxLength(128));
 const instance = ProviderSetupInput.fields;
 // McpStartupMessageInput in the engine's contracts, which a host pinned to an older engine doesn't have.
@@ -76,7 +85,7 @@ function settingsView(settings, managed) {
     ...(managed && { managedStorage: {
       managedBudgetGiB: settings.storageCleanup.managedBudgetGiB ?? null,
       setupReserveGiB: settings.storageCleanup.setupReserveGiB ?? 5,
-      managedRetention: Object.fromEntries(Object.entries(managedDefaults).map(([key, fallback]) =>
+      managedRetention: Object.fromEntries(Object.entries(managed.defaults).map(([key, fallback]) =>
         [key, settings.storageCleanup.managedRetention?.[key] ?? fallback])),
     } }),
     worktreeRules: worktreeRules(settings),
@@ -150,12 +159,13 @@ export function hostManagement(client, rpc, signal, providerRow, { voice, answer
     { usageLimitSources: true, omitKeybindings: true }, "usageLimitSourcesUpdated")).sources;
 
   // Offering a method only where the engine supports it lets a page say why it's missing.
-  let managed = false;
+  let managed;
   const available = async () => {
     const { environment } = await config();
     const { storageCleanupPreview, dictationChoice } = environment?.capabilities ?? {};
-    managed = !!(extended && storageCleanupPreview && environment.capabilities.managedStorage);
-    return Object.keys(methods).filter(m => m === "server.previewStorageCleanup" ? storageCleanupPreview :
+    managed = storageCleanupPreview && environment.capabilities.managedStorage &&
+      (environment.capabilities.disposableRetention && disposable ? disposable : standard);
+    return Object.keys(methods).filter(m => m === "server.previewStorageCleanup" || m === "cancelStoragePreview" ? storageCleanupPreview :
       m.startsWith("dictation.") ? voice && dictationChoice : true);
   };
   const previews = {};
@@ -280,6 +290,10 @@ export function hostManagement(client, rpc, signal, providerRow, { voice, answer
       const preview = previews[kind] = new AbortController();
       return client.rpc("server.previewStorageCleanup", input, AbortSignal.any([signal, preview.signal]));
     }],
+    cancelStoragePreview: [Schema.Struct({ includeManagedStorage: Schema.Boolean }), ({ includeManagedStorage }) => {
+      previews[includeManagedStorage ? "managed" : "regular"]?.abort();
+      return true;
+    }],
     "server.runStorageCleanup": [Schema.Struct(cleanup), runCleanup],
     "dictation.state": [Schema.Struct(preference), dictation],
     // The local model is saved with the choice, so dictation starts working when its download ends, even with this page closed.
@@ -322,8 +336,8 @@ export function hostManagement(client, rpc, signal, providerRow, { voice, answer
     async request(method, input) {
       check(typeof method === "string" && Object.hasOwn(methods, method));
       const [base, handle] = methods[method];
-      const schema = managed && method === "setHostSettings" ? managedSettings :
-        managed && method === "server.previewStorageCleanup" ? managedPreview : base;
+      const schema = managed && method === "setHostSettings" ? managed.settings :
+        managed && method === "server.previewStorageCleanup" ? managed.preview : base;
       // Decode a copy before defaults are applied, so missing keys and explicit clears differ.
       if (method === "setHostSettings") input = await settingsPatch(structuredClone(input), rpc);
       signal.throwIfAborted();

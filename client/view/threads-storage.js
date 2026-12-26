@@ -96,9 +96,21 @@ export function previewGroups({ entries, categories }) {
 const list = ({ listed, more }) => el("ul", "storage-list", ...listed.map(entryRow),
   more > 0 && el("li", "", t("More worktrees not listed here: ", "Pozostałe worktree, których tu nie widać: ") + more));
 
+export function removalSummary(removals = []) {
+  const listed = removals.slice(0, 50);
+  let bytes = 0, bytesComplete = true;
+  for (let i = listed.length; i < removals.length; i++) {
+    const item = removals[i];
+    bytes += item.bytes ?? 0;
+    if (item.bytes === null || !item.bytesComplete) bytesComplete = false;
+  }
+  return { listed, more: removals.length - listed.length, bytes, bytesComplete };
+}
+
 function managedReport({ managedStorage, entries }) {
   if (!managedStorage) return el("p", "error", t("No storage estimate available.", "Brak danych o zajętym miejscu."));
   const { volumes, idleLogicalBytes, expiredBuildBytes, expiredDependencyBytes, protectedCount, largest, complete } = managedStorage;
+  const removals = removalSummary(managedStorage.removals);
   const titles = new Map(entries.filter(e => e.threadTitle).map(e => [e.threadId, e.threadTitle]));
   const row = (label, value) => el("li", "row", el("span", "", label), el("strong", "", value));
   const measured = bytes => !complete && !bytes ? "—" : space({ bytes, bytesComplete: complete });
@@ -113,6 +125,14 @@ function managedReport({ managedStorage, entries }) {
       ...volumes.map(({ volume, active, reservedBytes }) => row(
         t("Volume ", "Wolumin ") + volume + t(" · active setups: ", " · w trakcie przygotowania: ") + active, size(reservedBytes))),
       !volumes.length && row(t("Reserved now", "Obecnie zarezerwowane"), size(0))),
+    managedStorage.removals && el("h3", "", t("Would remove", "Do usunięcia") + " · " + managedStorage.removals.length),
+    removals.listed.length > 0 && el("ul", "storage-list", ...removals.listed.map(item =>
+      el("li", "", el("div", "row", el("strong", "", item.kind === "worktree" ? "Worktree" :
+        item.kind === "scratch" ? t("Scratch folder", "Folder roboczy") : t("Builds and dependencies", "Wyniki kompilacji i zależności")),
+          item.bytes === null ? t("Unknown", "Nie wiadomo") : space(item)),
+        el("code", "", item.path), el("small", "", item.threads.map(thread => thread.title || thread.threadId).join(", ")),
+        item.inactiveSince && el("small", "", t("Idle since ", "Bez aktywności od ") + date(item.inactiveSince)))),
+      removals.more > 0 && row(t("Remaining items: ", "Pozostałe pozycje: ") + removals.more, space(removals))),
     largest.length > 0 && el("h3", "", t("Largest measured worktrees", "Największe zmierzone worktree")),
     largest.length > 0 && el("ul", "storage-list", ...largest.map(({ threadId, logicalBytes, reclaimableBytes, reason }) =>
       el("li", "", el("div", "row", el("strong", "", titles.get(threadId) || threadId), size(logicalBytes)),
@@ -123,7 +143,7 @@ function managedReport({ managedStorage, entries }) {
       "Rozmiary wynikają z długości plików. Kopie i dowiązania mogą współdzielić miejsce na dysku.")));
 }
 
-function agentStorage({ call, check, signal, setBusy, onSave }) {
+function agentStorage({ call, check, cancelCheck, signal, setBusy, onSave }) {
   const section = el("section", "agent-storage"), report = el("div"), status = el("p"), hint = el("small");
   section.hidden = true;
   status.setAttribute("role", "status");
@@ -137,18 +157,31 @@ function agentStorage({ call, check, signal, setBusy, onSave }) {
     ["dependencyHours", t("Installed dependencies", "Zainstalowane zależności"), "h"],
     ["finishedHours", t("Finished worktrees", "Worktree zakończonych wątków"), "h"],
     ["inactiveHours", t("Other idle worktrees", "Pozostałe nieaktywne worktree"), "h"],
+    ["scratchHours", t("Idle scratch folders", "Nieaktywne foldery robocze"), "h"],
   ].map(([key, title, unit]) => {
     const input = el("input");
     input.type = "number";
     input.min = unit === "GiB" ? 0 : 1;
     input.max = unit === "GiB" ? 1048576 : unit === "min" ? 525600 : 8760;
-    input.required = key !== "managedBudgetGiB";
+    input.required = key !== "managedBudgetGiB" && key !== "scratchHours";
     if (!input.required) input.placeholder = t("No limit", "Bez limitu");
     input.ariaLabel = title + " (" + unit + ")";
     input.addEventListener("input", () => { report.replaceChildren(); status.textContent = ""; update(); });
     return { key, input, nested: unit !== "GiB", node: el("li", "storage-days",
-      el("strong", "", title), el("span", "", input, unit)) };
+      el("div", "", el("strong", "", title), key === "scratchHours" && el("small", "", t(
+        "The whole folder is permanently deleted, but messages, attachments and files of pinned or running threads stay.",
+        "Cały folder znika bezpowrotnie, ale wiadomości, załączniki i pliki przypiętych lub działających wątków zostają."))),
+      el("span", "", input, unit)) };
   });
+  const discard = el("input");
+  discard.type = "checkbox";
+  discard.setAttribute("role", "switch");
+  discard.addEventListener("change", () => { report.replaceChildren(); status.textContent = ""; update(); });
+  const toggle = el("label", "choice role-switch", el("span", "", t("Discard local changes at expiry", "Usuwaj lokalne zmiany po terminie"),
+    el("small", "", t("Local edits, untracked and ignored files and commits on no branch are lost for good, but branches and files of pinned or running threads stay.",
+      "Lokalne zmiany, nieśledzone i ignorowane pliki oraz commity poza gałęziami przepadają, ale gałęzie i pliki przypiętych lub działających wątków zostają."))), discard);
+  const cancel = button(t("Cancel", "Anuluj"), () => cancelCheck(true));
+  cancel.hidden = true;
   const preview = button(t("Preview agent storage", "Sprawdź zajęte miejsce"), () => submit(false));
   const save = button(t("Save limits", "Zapisz limity"), () => submit(true));
   section.append(el("h2", "", t("Agent workspaces", "Katalogi robocze agentów")),
@@ -157,12 +190,15 @@ function agentStorage({ call, check, signal, setBusy, onSave }) {
     el("ul", "", ...fields.slice(0, 2).map(f => f.node)),
     el("details", "", el("summary", "", t("How long to keep files", "Jak długo przechowywać pliki")),
       el("p", "", t("These rules also apply without a budget.", "Te reguły obowiązują też bez limitu.")),
-      el("ul", "", ...fields.slice(2).map(f => f.node))),
-    el("div", "actions", preview, save), hint, status, report);
+      el("ul", "", ...fields.slice(2, -1).map(f => f.node)), toggle, el("ul", "", fields.at(-1).node)),
+    el("div", "actions", preview, cancel, save), hint, status, report);
 
   function patch() {
     const changes = {};
-    for (const { key, input, nested } of fields) {
+    if (!toggle.hidden && discard.checked !== saved.managedRetention.discardLocalChanges)
+      changes.managedRetention = { discardLocalChanges: discard.checked };
+    for (const { key, input, nested, node } of fields) {
+      if (node.hidden) continue;
       const value = input.value === "" ? null : Number(input.value);
       if (value !== (nested ? saved.managedRetention[key] : saved[key])) {
         if (nested) (changes.managedRetention ??= {})[key] = value;
@@ -173,6 +209,7 @@ function agentStorage({ call, check, signal, setBusy, onSave }) {
   }
   function update() {
     if (!saved) return;
+    discard.disabled = busy;
     for (const { input } of fields) input.disabled = busy;
     const invalid = fields.find(({ input }) => !input.validity.valid);
     save.hidden = !invalid && !Object.keys(patch()).length;
@@ -184,6 +221,7 @@ function agentStorage({ call, check, signal, setBusy, onSave }) {
   }
   async function submit(write) {
     const storageCleanup = patch();
+    cancel.hidden = write;
     setBusy(true);
     status.className = "";
     status.textContent = write ? t("Saving…", "Zapisuję…") : t("Checking space…", "Sprawdzam miejsce…");
@@ -197,22 +235,26 @@ function agentStorage({ call, check, signal, setBusy, onSave }) {
       } else {
         const result = await check(storageCleanup, true);
         if (signal.aborted) return;
+        status.textContent = "";
+        if (!result) return;
         report.replaceChildren(managedReport(result));
         report.scrollIntoView({ block: "nearest" });
-        status.textContent = "";
       }
     } catch {
       if (signal.aborted) return;
       status.className = "error";
       status.textContent = write ? failed() : t("Couldn’t check space. Try again.", "Nie udało się sprawdzić miejsca. Spróbuj ponownie.");
-    } finally { setBusy(false); }
+    } finally { cancel.hidden = true; setBusy(false); }
   }
   return { section, busy(value) { busy = value; update(); }, load(settings) {
     section.hidden = !settings;
     const edits = saved && patch();
     saved = settings;
     if (!saved) return;
-    for (const { key, input, nested } of fields) {
+    toggle.hidden = !Object.hasOwn(saved.managedRetention, "discardLocalChanges");
+    if (edits?.managedRetention?.discardLocalChanges === undefined) discard.checked = saved.managedRetention.discardLocalChanges;
+    for (const { key, input, nested, node } of fields) {
+      node.hidden = nested && !Object.hasOwn(saved.managedRetention, key);
       if (!Object.hasOwn((nested ? edits?.managedRetention : edits) ?? {}, key))
         input.value = (nested ? saved.managedRetention[key] : saved[key]) ?? "";
     }
@@ -288,7 +330,9 @@ export function threadsStorage(root, { call, methods, signal }) {
   const saveDays = button(t("Save", "Zapisz"), storeDays);
   const cleanUp = button(t("Clean up now", "Wyczyść teraz"), showPreview);
   const preview = el("div"), last = el("div"), database = el("section");
-  const agents = agentStorage({ call, check, signal, onSave: edited, setBusy(value) {
+  const cancel = button(t("Cancel", "Anuluj"), () => cancelCheck(false));
+  cancel.hidden = true;
+  const agents = agentStorage({ call, check, cancelCheck, signal, onSave: edited, setBusy(value) {
     working = value;
     preview.inert = value;
     update();
@@ -302,7 +346,7 @@ export function threadsStorage(root, { call, methods, signal }) {
     el("section", "", el("h2", "", t("Cleanup", "Czyszczenie")),
       el("p", "", t("Remove after this many days. Leave empty to keep everything.",
         "Usuwaj po tylu dniach. Zostaw puste, żeby niczego nie usuwać.")), safety, custom,
-      el("ul", "", ...rows.map(row => row.node)), el("div", "actions", saveDays, canPreview && cleanUp), saveHint,
+      el("ul", "", ...rows.map(row => row.node)), el("div", "actions", saveDays, canPreview && cleanUp, cancel), saveHint,
       !canPreview && el("p", "", t("Update Nostreka AI on this computer to see the space used and clean up now.",
         "Zaktualizuj Nostreka AI na tym komputerze, żeby zobaczyć zajęte miejsce i wyczyścić je teraz.")),
       cleanupStatus, preview, last),
@@ -363,16 +407,23 @@ export function threadsStorage(root, { call, methods, signal }) {
   }
 
   // The space comes from the same check as the list, so an unfinished check for these days serves both.
+  function cancelCheck(includeManagedStorage) {
+    checking?.cancel(null);
+    if (methods.includes("cancelStoragePreview")) call("cancelStoragePreview", { includeManagedStorage }).catch(() => {});
+  }
+
   function check(storageCleanup, managed = false) {
     const input = { storageCleanup, ...(managed && { includeManagedStorage: true }) };
     const key = JSON.stringify(input);
     if (checking?.key === key) return checking.result;
-    const current = checking = { key, result: call("server.previewStorageCleanup", input) };
+    const { promise, resolve } = Promise.withResolvers();
+    const current = checking = { key, cancel: resolve, result: Promise.race([call("server.previewStorageCleanup", input), promise]) };
     for (const { usage } of rows) usage.textContent ||= t("Checking space…", "Sprawdzam miejsce…");
-    current.result.then(({ categories }) => {
+    current.result.then(result => {
       if (checking !== current || signal.aborted) return;
       for (const { kind, usage } of rows) {
-        const category = categories.find(c => c.kind === kind);
+        if (!result) { usage.textContent = ""; continue; }
+        const category = result.categories.find(c => c.kind === kind);
         usage.textContent = category ? t("Takes ", "Zajmuje ") + space(category) : "";
       }
     }, () => {
@@ -389,14 +440,15 @@ export function threadsStorage(root, { call, methods, signal }) {
     await busy(t("Checking what would go. This can take a few minutes. Nothing is removed yet.",
       "Sprawdzam, co zniknie. Może to potrwać kilka minut. Na razie nic nie jest usuwane."), async () => {
       try {
+        cancel.hidden = false;
         const result = await check(storageCleanup);
         if (signal.aborted) return;
         say(cleanupStatus, "");
-        renderPreview(result, storageCleanup);
+        if (result) renderPreview(result, storageCleanup);
       } catch {
         if (!signal.aborted) say(cleanupStatus, t("Couldn’t check. Nothing was removed. Try again.",
           "Nie udało się sprawdzić. Nic nie usunięto. Spróbuj ponownie."), true);
-      }
+      } finally { cancel.hidden = true; }
     });
   }
 
@@ -483,8 +535,8 @@ export function threadsStorage(root, { call, methods, signal }) {
     safety.textContent = removesUntracked ?
       t("The settings file on this computer allows removing worktrees with new files Git doesn’t track.",
         "Plik ustawień na tym komputerze pozwala usuwać worktree z nowymi plikami, których Git nie śledzi.") :
-      t("A worktree with work that exists nowhere else, such as uncommitted changes, is never removed. Files ignored by Git go with the worktree.",
-        "Worktree z pracą, której nie ma nigdzie indziej, na przykład ze zmianami bez commita, nigdy nie jest usuwany. Pliki ignorowane przez Gita znikają razem z worktree.");
+      t("This cleanup keeps worktrees with uncommitted changes. Agent workspace limits apply separately. Files ignored by Git go with the worktree.",
+        "To czyszczenie zachowuje worktree ze zmianami bez commita. Limity katalogów agentów działają osobno. Pliki ignorowane przez Gita znikają razem z worktree.");
     custom.textContent = other ? t("The settings file on this computer has more worktree rules. They can remove or keep worktrees regardless of the days here.",
       "Plik ustawień na tym komputerze ma dodatkowe reguły dla worktree. Mogą je usuwać lub zachowywać niezależnie od podanych tu dni.") : "";
     update();

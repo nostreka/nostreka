@@ -86,6 +86,7 @@ class BuildCache(unittest.TestCase):
                      "onnxruntime-node/script", "onnxruntime-node/lib"]:
             (modules / path).mkdir(parents=True)
         for name in [".package-lock.json", "effect/AGENTS.md", "effect/CLAUDE.md", "werift/text",
+                     "@1password/sdk/dist/sdk.js", "@1password/sdk-core/nodejs/core_bg.wasm",
                      "koffi/LICENSE.txt", "ffi-rs/LICENSE", "onnxruntime-node/bin/napi-v6/darwin/arm64/libonnxruntime.1.31.1.dylib"]:
             write(modules / name)
         for target in ["linux-x64", "darwin-arm64"]:

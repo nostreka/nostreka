@@ -356,7 +356,9 @@ function notice(tab, owner, offline) {
   const element = (tag) => document.createElementNS("http://www.w3.org/1999/xhtml", tag);
   const view = viewFor(tab);
   const file = !!view.attachmentId;
-  const hasDraft = view.sealedDraft && !owner?.denied && (owner || (!view.account && !hostFor(view.environmentId)));
+  // A locked Fleet hides the draft of its computer, which has no account when it is the person's own.
+  const hasDraft = view.sealedDraft && !owner?.denied && (owner ||
+    (!view.account && !hostFor(view.environmentId) && !draftAccess()["host " + view.environmentId]));
   const reconnect = owner && !owner.denied && !owner.ready;
   let heading = view.threadTab ? t("View unavailable", "Widok niedostępny") : file
     ? t("File unavailable", "Plik niedostępny") : t("Thread unavailable", "Wątek niedostępny");
@@ -2475,8 +2477,14 @@ function dropDrafts({ environmentId, account }) {
 const accessPref = "nostreka.draftAccess";
 const draftAccess = () => JSON.parse(Services.prefs.getStringPref(accessPref, "{}"));
 
-function registered(service, { environmentId, account, operator }) {
+function registered(service, { environmentId, account, operator, direct }) {
   const access = draftAccess(), name = service + " " + environmentId, previous = access[name];
+  // Without Connect in between, no grant decides about these drafts.
+  if (direct) {
+    if (!previous) return;
+    delete access[name];
+    return Services.prefs.setStringPref(accessPref, JSON.stringify(access));
+  }
   if (previous && previous.account !== account) dropDrafts({ environmentId, account: previous.account });
   else if (previous && previous.operator === operator) return;
   access[name] = { environmentId, account, operator };
@@ -2998,9 +3006,9 @@ function addThreadTab(parent, ref, pinnedFile) {
 function refreshThreadTab(win, child) {
   const current = viewFor(child);
   if (threadTabDescriptor(current)) return restore(child);
-  if (current.id) clearView(current, child);
+  if (current.id) clearView(current, child, true);
   else mark(child);
-  if (!child.selected && !child.splitView && current.threadTab.kind !== "file") {
+  if (!child.selected && !child.splitView && !current.sealedDraft && !current.sealedPending && current.threadTab.kind !== "file") {
     win.gBrowser.removeTab(child, { animate: false, skipSessionStore: true });
   }
 }

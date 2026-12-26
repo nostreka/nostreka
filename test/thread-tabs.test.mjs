@@ -1334,7 +1334,8 @@ test("disconnect and revocation have distinct sidebar lifetimes", t => {
 // Locking Fleet once deleted every unsent text. It has to wait for the unlock, and still go with the grant or the person.
 test("a draft waits out a locked Fleet and goes only with the access to its computer", async () => {
   const thread = [{ side: "device", service: "host", host: "operator", id: "route" }], home = [{ ...thread[0], service: "tet", host: "tet-operator" }];
-  for (const [end, kept] of [
+  // The person's own computer has no account.
+  for (const account of ["user", undefined]) for (const [end, kept] of [
     [s => s.connectRoutes({ directory: {}, routes: [...thread, ...home] }), [true, true]],
     [s => s.connectRoutes({ directory: {}, routes: home }), [false, true]],
     [s => s.connectRoutes({ directory: {}, routes: thread }), [true, false]],
@@ -1344,8 +1345,9 @@ test("a draft waits out a locked Fleet and goes only with the access to its comp
     [s => s.api.homeRemoved(null, "home-host"), [true, false]],
   ]) {
     const s = sidebar(), { api, context, prefs, catalog, add } = s, tetDraft = "nostreka.tetDraft.home.home-host.personal";
-    const draft = add({ threadId: "parent", account: "user", sealedDraft: "saved" });
-    s.receive({ event: "registered", environmentId: "host", routeId: "route", account: "user", operator: "operator" });
+    s.owner.account = account;
+    const draft = add({ threadId: "parent", account, sealedDraft: "saved" });
+    s.receive({ event: "registered", environmentId: "host", routeId: "route", account, operator: "operator" });
     api.registered("tet", { environmentId: "home-host", account: "home", operator: "tet-operator" });
     prefs.set(tetDraft, "{}");
     context.catalog = null;
@@ -1358,6 +1360,18 @@ test("a draft waits out a locked Fleet and goes only with the access to its comp
     await end(s);
     assert.deepEqual([!!JSON.parse(draft.saved).sealedDraft, prefs.has(tetDraft)], kept);
   }
+});
+
+// After an unlock the computer can answer before Tet, and its subagent tabs have nothing to show yet.
+test("a subagent tab with a draft stays when its computer comes back before Tet", async () => {
+  const { api, context, catalog, child, key, ref, layout } = sidebar(Promise.resolve());
+  catalog.assignments = [{ ref, spaceId: "garden" }];
+  Object.assign(api.viewFor(child), { sealedDraft: "saved", spaceId: "garden", id: "open" });
+  context.catalog = null;
+  layout();
+  await setImmediate();
+  assert.equal(child.closing, undefined);
+  assert.equal(JSON.parse(child.saved).sealedDraft, "saved");
 });
 
 // Closing a folded parent must leave the saved child reachable without attaching it to a different account or host.

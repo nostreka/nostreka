@@ -636,7 +636,7 @@ function receive(frame) {
           ...documents(), ready: false, projects: new Map(), threads: new Map() };
         remotes.set(environmentId, owner);
       }
-      if (managed || routeId) callbacks.registered("host", frame);
+      if (owner) callbacks.registered("host", { ...frame, direct: !managed && !routeId });
       if (owner) {
         owner.loopback = !!frame.loopback;
         owner.name = frame.name;

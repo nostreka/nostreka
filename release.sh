@@ -74,6 +74,7 @@ restore() {
     gh release download "$tag" --repo "$repo" --dir "$archives/$target" --pattern "*-${pair#*:}-*.mar*"
     gh api "repos/$repo/contents/$target/update.xml?ref=browser-updates" \
       -H "Accept: application/vnd.github.raw+json" > "$archives/$target/update.xml"
+    grep -q "/releases/download/$tag/" "$archives/$target/update.xml" || die "The update feed does not offer $tag yet."
   done
   build_id=$(sed -nE 's/.* buildID="([0-9]{14})".*/\1/p' "$archives/$target/update.xml")
 }
@@ -176,7 +177,7 @@ say "live: browsers can install $version"
 installer() { # host, file, update target
   local mar
   ! (cd "$archives" && sha256sum --quiet -c "$2.sha256") 2>/dev/null || return 0
-  mar=$(basename "$archives/updates/browser/$3/nostreka/"*.mar)
+  mar=$(sed -nE 's|.* URL="[^"]*/([^/"]+\.mar)".*|\1|p' "$archives/updates/browser/$3/nostreka/update.xml")
   on "$1" installer "$2" "$mar" > "$logs/$2.log" 2>&1
   collect "$1" "$2" ""
   collect "$1" "$2.sha256" ""

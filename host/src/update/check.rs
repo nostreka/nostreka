@@ -22,6 +22,9 @@ const TICK: Duration = Duration::from_secs(15);
 const FEED_EVERY: Duration = Duration::from_secs(60 * 60);
 const SLOT_RETRY: Duration = Duration::from_secs(5 * 60);
 const UPTIME: Duration = Duration::from_secs(30 * 60);
+/// How long after its hour a Browser update may still end tabs in use. Later it
+/// waits for the next night, so an old deadline never strikes during the day.
+const NIGHT: f64 = 3.0 * 60.0 * 60.0;
 
 /// Start the cycle for the supervisor running `root`. Only the installed release
 /// with nothing armed downloads and arms. An attempt only reports until it is
@@ -345,11 +348,26 @@ async fn arm_browser<'p>(
         ai = None;
     }
     // An explicit restart ends the tabs the owner saw. An update waits until
-    // nobody uses them, and they come back.
-    let tabs = restart.map_or(browser::Tabs::Unused, browser::Tabs::Set);
-    let hold = match browser::Reservation::acquire(Path::new(&config.home), tabs) {
+    // nobody uses them, at most until the next night, and they come back.
+    let late = record.latest.map(|at| sys::now_epoch_secs() - at as f64);
+    let overdue = late.is_some_and(|late| (0.0..NIGHT).contains(&late));
+    let tabs = match restart {
+        Some(set) => browser::Tabs::Set(set),
+        None if overdue => browser::Tabs::Any,
+        None => browser::Tabs::Unused,
+    };
+    let home = Path::new(&config.home);
+    let hold = match browser::Reservation::acquire(home, tabs) {
         Ok(hold) => hold,
         Err(e) => {
+            if late.is_none_or(|late| late >= NIGHT)
+                && let Some(night) = browser::nightfall(home)
+            {
+                let _lock = lock(base)?;
+                let mut current = read(base)?;
+                current.latest = Some(night);
+                write(base, &current)?;
+            }
             note(
                 base,
                 if e.to_string() == "live-tabs" {
@@ -375,6 +393,7 @@ async fn arm_browser<'p>(
         }
         current.now &= ai.is_some();
         current.waiting = None;
+        current.latest = None;
         write(base, &current)?;
         if let Some(build) = component {
             browser::arm(base, root, build)?;
@@ -513,6 +532,7 @@ async fn arm<'p>(
     record.slot = slot;
     record.now = false;
     record.waiting = None;
+    record.latest = None;
     write(base, &record)?;
     eprintln!(
         "Armed build {build}{}. Restarting into it.",
@@ -604,20 +624,23 @@ async fn browser_reserves_before_connect() {
     let socket = UnixListener::bind(&path).unwrap();
     fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
     let listener = std::thread::spawn(move || {
-        for (i, expected) in ["status", "status", "drain", "release"].iter().enumerate() {
+        let actions = [
+            "status", "status", "status", "drain", "release", // an open, then no slot
+            "status", "status", "status", "drain", "release", // tabs in use, then the night
+        ];
+        for (i, expected) in actions.iter().enumerate() {
             assert!(
                 sys::poll_fds(&[std::os::fd::AsRawFd::as_raw_fd(&socket)], Some(4000)).unwrap()[0]
             );
             let (mut client, _) = socket.accept().unwrap();
             let mut line = String::new();
             BufReader::new(&client).read_line(&mut line).unwrap();
-            assert_eq!(
-                serde_json::from_str::<Value>(&line).unwrap()["action"],
-                *expected
-            );
-            let meta =
-                json!({"liveTabs":0,"pendingOpens":u8::from(i==0),"tabSet":"set","draining":i==2})
-                    .to_string();
+            let asked: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(asked["action"], *expected);
+            assert_eq!(asked["force"] == true, i == 8);
+            let meta = json!({"liveTabs":u8::from(i>4),"pendingOpens":u8::from(i==0),"tabSet":"set",
+                "draining":i==3||i==8,"unused":false,"night":if i > 4 { json!(4_000_000_000u64) } else { json!(null) }})
+            .to_string();
             let len = meta.len() as u32;
             client.write_all(&(len + 4).to_be_bytes()).unwrap();
             client.write_all(&len.to_be_bytes()).unwrap();
@@ -641,6 +664,20 @@ async fn browser_reserves_before_connect() {
         .await
         .unwrap();
     assert!(matches!(refused, Armed::Later));
+    assert!(read(&base).unwrap().latest.is_none());
+    // Tabs in use hold it until the night and no longer.
+    let used = arm_browser(&base, &root, &config, || &pairing, None, None)
+        .await
+        .unwrap();
+    assert!(matches!(used, Armed::Soon));
+    let mut held = read(&base).unwrap();
+    assert_eq!(held.latest, Some(4_000_000_000));
+    held.latest = Some(sys::now_epoch_secs() as u64 - 1);
+    write(&base, &held).unwrap();
+    let night = arm_browser(&base, &root, &config, || &pairing, None, None)
+        .await
+        .unwrap();
+    assert!(matches!(night, Armed::Later));
     listener.join().unwrap();
     assert!(read(&base).unwrap().slot.is_none());
 }

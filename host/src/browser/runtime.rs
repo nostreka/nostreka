@@ -425,6 +425,7 @@ pub(super) fn status(root: &Path, home: &Path, image: bool) -> AppResult<Value> 
                 .map(|d| d.as_secs())
         );
         status["waiting"] = status["ai"]["waiting"].clone();
+        status["latest"] = status["ai"]["latest"].clone();
         status["runtime"]["staged"] = json!(pending(root.parent().unwrap(), root)?);
     }
     Ok(status)

@@ -52,15 +52,15 @@ impl Drop for Children<'_> {
     fn drop(&mut self) {
         // The worker gives Firefox a minute to save its data. Stay below the
         // 90 seconds that systemd allows for the whole stop, including
-        // keep_unused, broker teardown and the fallback terminate_child below.
+        // keep_tabs, broker teardown and the fallback terminate_child below.
         let deadline = Instant::now() + Duration::from_secs(75);
         let running = self
             .worker
             .as_mut()
             .is_some_and(|worker| matches!(worker.try_wait(), Ok(None)));
-        // Drain before terminating the broker so active runs and uploads are
-        // still visible to the worker when it checks whether tabs are unused.
-        let responsive = running && worker::keep_unused(self.home);
+        // Drain before terminating the broker, so that it can still pass on
+        // what the worker refuses from now on.
+        let responsive = running && worker::keep_tabs(self.home);
         sys::terminate_child(&mut self.broker);
         let _ = fs::remove_file(self.home.join("browser-ready.json"));
         if responsive
@@ -141,7 +141,7 @@ fn supervise(root: &Path, home: &Path, config: Option<ManagedConfig>) -> AppResu
             }
             if trial || home.join("maintenance.json").exists() {
                 // Tabs kept over an update load only after this hold.
-                hold = Some(worker::Reservation::acquire(home, worker::Tabs::Unused)?);
+                hold = Some(worker::Reservation::acquire(home, worker::Tabs::Any)?);
             }
             first = false;
         }
@@ -356,10 +356,10 @@ if(op==='worker') {
     assert!(!home.join("browser-ready.json").exists());
 }
 
-/// Catches an ordered stop losing unused tabs, keeping tabs in use or after an
-/// explicit drain, or hanging when the worker stops answering.
+/// Catches an ordered stop losing tabs, keeping them after an explicit drain, or
+/// hanging when the worker stops answering.
 #[test]
-fn keeps_unused_tabs_on_stop() {
+fn keeps_tabs_on_stop() {
     use std::os::unix::fs::PermissionsExt;
     use std::thread::sleep;
     if let Some(dir) = std::env::var_os("BROWSER_TEST_STOP") {
@@ -413,13 +413,13 @@ if(op==='worker') {
   let draining=false, keeping=false;
   const server=net.createServer(socket=>socket.once('data',data=>{
     if(fs.existsSync(state+'/hang')) return;
-    const {action,tabSet,unused}=JSON.parse(data), quiet=fs.existsSync(state+'/unused');
+    const {action,tabSet,unused,force}=JSON.parse(data), quiet=fs.existsSync(state+'/unused');
     const liveTabs=fs.existsSync(state+'/live') ? 1 : 0;
     const broker=fs.existsSync(home+'/browser-ready.json') ? 'broker-alive' : 'broker-gone';
     fs.appendFileSync(state+'/actions',`${action}:${unused===true?'unused':tabSet??''}:${broker}\n`);
     if(action==='drain') {
       if(unused===true) {
-        if(quiet && !fs.existsSync(state+'/refuse')) draining=keeping=true;
+        if(force===true && !fs.existsSync(state+'/old') || quiet) draining=keeping=true;
       } else {
         draining=tabSet===undefined ? !liveTabs : tabSet==='current';
       }
@@ -452,7 +452,7 @@ if(op==='worker') {
             Command::new(std::env::current_exe().unwrap())
                 .args([
                     "--exact",
-                    "browser::supervisor::keeps_unused_tabs_on_stop",
+                    "browser::supervisor::keeps_tabs_on_stop",
                     "--nocapture",
                 ])
                 .env_clear()
@@ -476,7 +476,7 @@ if(op==='worker') {
             "kept",
             "live",
             "unused",
-            "refuse",
+            "old",
             "hang",
             "gecko.sock",
         ] {
@@ -501,16 +501,15 @@ if(op==='worker') {
     assert!(state.join("kept").exists());
     assert!(!home.join("worker-running").exists());
 
-    // 2. Tab in use is not drained or kept.
+    // 2. A tab in use is kept as well.
     reset();
     fs::write(state.join("live"), "").unwrap();
     let child = spawn();
     let _ = fs::remove_file(state.join("actions"));
     drop(child);
     let actions = fs::read_to_string(state.join("actions")).unwrap();
-    assert!(!actions.contains("drain:"), "{actions}");
     assert!(actions.contains("shutdown::broker-gone\n"), "{actions}");
-    assert!(!state.join("kept").exists());
+    assert!(state.join("kept").exists());
 
     // 3. An explicit drain (keeping=false) is not overwritten with unused=true.
     reset();
@@ -524,11 +523,10 @@ if(op==='worker') {
     assert!(!actions.contains("drain:unused"), "{actions}");
     assert!(!state.join("kept").exists());
 
-    // 4. Worker refusing drain (e.g. unsaved form text) still shuts down cleanly without keeping.
+    // 4. An older worker that keeps only unused tabs still shuts down cleanly.
     reset();
     fs::write(state.join("live"), "").unwrap();
-    fs::write(state.join("unused"), "").unwrap();
-    fs::write(state.join("refuse"), "").unwrap();
+    fs::write(state.join("old"), "").unwrap();
     let child = spawn();
     let _ = fs::remove_file(state.join("actions"));
     drop(child);

@@ -69,7 +69,16 @@ function encoder(directory, provider, key) {
       request?.removeEventListener("abort", abort);
     }
   }
-  return { provider, model: models[provider], embed, signal, close() { controller.abort(); return worker?.terminate(); } };
+  async function close() {
+    controller.abort();
+    if (!worker) return;
+    // Terminating a worker inside a native ONNX call aborts the whole process, so it exits between calls.
+    const exited = Promise.withResolvers();
+    worker.once("exit", exited.resolve);
+    worker.postMessage("close");
+    await exited.promise;
+  }
+  return { provider, model: models[provider], embed, signal, close };
 }
 
 // SQLite owns the vectors. A flat matrix keeps the synchronous scan off the database.

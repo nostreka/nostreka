@@ -28,6 +28,7 @@ export const ALLOWED_REQUEST_HEADERS = [
   "if-match",
   "idempotency-key",
   "x-idempotency-key",
+  "x-kata-confirm",
   "x-seszat-thread-id",
 ];
 export const ALLOWED_RESPONSE_HEADERS = [

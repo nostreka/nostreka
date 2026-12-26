@@ -320,7 +320,12 @@ export function providerMode(provider, requested) {
   return RuntimeMode.literals.findLast(mode => !isRuntimeModeAbove(mode, requested) && supported.includes(mode));
 }
 
-export function models(config, projectId = null, pools, runtimeMode = config?.settings.defaultRuntimeMode) {
+// A folder's own default wins over the computer's. Seszat already keeps both within an administrator's limit.
+export function defaultMode({ settings }, projectId) {
+  return settings.projectSettingsOverrides?.[projectId]?.defaultRuntimeMode ?? settings.defaultRuntimeMode;
+}
+
+export function models(config, projectId = null, pools, runtimeMode = config && defaultMode(config, projectId)) {
   if (!config) return [];
   const rows = [];
   for (const provider of config.providers) {

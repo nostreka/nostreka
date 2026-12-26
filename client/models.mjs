@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { createHash } from "node:crypto";
 import { clampManagedRuntimeMode, managedRuntimeModeDenial, RuntimeMode } from "@seszat/contracts";
-import { accepts, controls, matches, models, providerMode, routingPreviewKey, validOptions } from "../shared/seszat.mjs";
+import { accepts, controls, defaultMode, matches, models, providerMode, routingPreviewKey, validOptions } from "../shared/seszat.mjs";
 
 const key = value => createHash("sha256").update(JSON.stringify(value)).digest("base64url");
 const modelId = ({ provider, entry }) => key([provider.instanceId, entry.slug]);
@@ -74,7 +74,7 @@ const chosenMode = ({ config }, v) => v.runtimeMode && clampManagedRuntimeMode(c
 export function draftPermissions(host, v, selection, canChoose) {
   const { config } = host;
   const provider = config.providers.find(p => p.instanceId === selection?.instanceId);
-  const requested = chosenMode(host, v) ?? config.settings.defaultRuntimeMode;
+  const requested = chosenMode(host, v) ?? defaultMode(config, v.projectId);
   return { mode: (provider && providerMode(provider, requested)) ?? requested, modes: canChoose ? offeredModes(config, provider) : [] };
 }
 

@@ -584,6 +584,11 @@ test("managed storage stays separate from manual cleanup and requires host suppo
   assert.equal(view.managedStorage.managedRetention.buildHours, 3);
   assert.equal(view.managedStorage.managedRetention.tempHours, 2);
   assert.ok(!("unknown" in view.managedStorage.managedRetention));
+  assert.ok(!("discardLocalChanges" in view.managedStorage.managedRetention));
+  assert.ok(!("scratchHours" in view.managedStorage.managedRetention));
+  const unsupported = { storageCleanup: { managedRetention: { scratchHours: 48, discardLocalChanges: true } } };
+  await assert.rejects(request("setHostSettings", unsupported));
+  await assert.rejects(request("server.previewStorageCleanup", { ...unsupported, includeManagedStorage: true }));
   assert.ok(!("managedRetention" in view.storageCleanup));
   await assert.rejects(request("server.runStorageCleanup", { storageCleanup }));
   for (const managedRetention of [{ unknown: true }, { tempHours: 0 }, { buildHours: 1.5 }]) {
@@ -595,6 +600,36 @@ test("managed storage stays separate from manual cleanup and requires host suppo
   assert.deepEqual(calls, [
     { method: "server.previewStorageCleanup", input: preview },
     { method: "server.updateSettings", input: { patch: { storageCleanup } } },
+  ]);
+});
+
+test("managed previews and saves distinguish a scratch clear from an unchanged limit", async t => {
+  const calls = [];
+  const { request } = providerManager({ async rpc(method, input) {
+    if (method === "server.getConfig") return { environment: { capabilities: {
+      storageCleanupPreview: true, managedStorage: true, disposableRetention: true } } };
+    if (method === "server.getSettings") return { usageLimitSources: {}, mcpServers: {}, storageCleanup: {} };
+    calls.push({ method, input });
+    return {};
+  } });
+  await request("capabilities");
+  const { managedStorage: { managedRetention } } = await request("getHostSettings");
+  if (!("scratchHours" in managedRetention)) {
+    await assert.rejects(request("setHostSettings", { storageCleanup: { managedRetention: { scratchHours: 48 } } }));
+    return t.diagnostic("Pinned contracts predate disposable retention. Checked rejection.");
+  }
+  assert.equal(managedRetention.discardLocalChanges, false);
+  assert.equal(managedRetention.scratchHours, null);
+  const preview = { includeManagedStorage: true, storageCleanup: { managedRetention: { scratchHours: 48, discardLocalChanges: true } } };
+  await request("server.previewStorageCleanup", preview);
+  const clear = { storageCleanup: { managedRetention: { scratchHours: null } } };
+  const keep = { storageCleanup: { managedRetention: { discardLocalChanges: false } } };
+  await request("setHostSettings", clear);
+  await request("setHostSettings", keep);
+  assert.deepEqual(calls, [
+    { method: "server.previewStorageCleanup", input: preview },
+    { method: "server.updateSettings", input: { patch: clear } },
+    { method: "server.updateSettings", input: { patch: keep } },
   ]);
 });
 
@@ -612,4 +647,6 @@ test("an agent preview does not cancel the regular storage section's usage scan"
   assert.deepEqual(signals.map(signal => signal.aborted), [false, false]);
   await request("server.previewStorageCleanup", {});
   assert.deepEqual(signals.map(signal => signal.aborted), [true, false, false]);
+  await request("cancelStoragePreview", { includeManagedStorage: true });
+  assert.deepEqual(signals.map(signal => signal.aborted), [true, true, false]);
 });

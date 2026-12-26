@@ -116,6 +116,8 @@ function groupComputers(devices, hosts, devicesMeta, knownNames) {
   const groups = new Map();
   const sessions = [];
   for (const d of devices) {
+    // The owner's key in the vault is not a computer.
+    if (d.vaulted) continue;
     if (d.session) {
       sessions.push(d);
       continue;

@@ -64,3 +64,45 @@ test("a new thread starts in the permissions its draft shows", async () => {
   provider.supportedRuntimeModes = ["approval-required"];
   await assert.rejects(limited.sent(), { status: 409 });
 });
+
+// A folder can require more approval than its computer, or less.
+test("a draft follows its folder's default permissions until the person chooses", async () => {
+  const { host, ref, provider } = setup();
+  const { settings } = host.config;
+  settings.defaultRuntimeMode = "full-access";
+  settings.projectSettingsOverrides = { strict: { defaultRuntimeMode: "approval-required" }, plain: {} };
+  const v = { live: {}, projectId: "strict" };
+  const check = async (mode, available = true) => {
+    const { view, selection } = picker(host, v, true);
+    assert.equal(view.modelOptions[0].available, available);
+    assert.equal(draftPermissions(host, v, selection, true).mode, mode);
+    const start = shown => send(host, ref, { text: "hello" },
+      { create: true, projectId: v.projectId, modelSelection: { instanceId: "antigravity", model: "example" }, runtimeMode: shown });
+    for (const shown of [mode, undefined]) {
+      // Without a chosen mode the first run must come out the same.
+      if (!shown && v.runtimeMode) continue;
+      if (available) assert.equal((await start(shown)).runtimeMode, mode);
+      else await assert.rejects(start(shown), { status: 409 });
+    }
+  };
+  await check("approval-required");
+  for (const projectId of ["plain", "unknown", null, undefined]) {
+    v.projectId = projectId;
+    await check("full-access");
+  }
+  settings.defaultRuntimeMode = "approval-required";
+  settings.projectSettingsOverrides.open = { defaultRuntimeMode: "full-access" };
+  host.config = { ...host.config };
+  v.projectId = "open";
+  await check("full-access");
+  v.runtimeMode = "auto-accept-edits";
+  await check("auto-accept-edits");
+  v.projectId = "strict";
+  await check("auto-accept-edits");
+  v.runtimeMode = undefined;
+  provider.supportedRuntimeModes = ["full-access"];
+  host.config = { ...host.config };
+  await check("approval-required", false);
+  v.projectId = "open";
+  await check("full-access");
+});

@@ -211,7 +211,7 @@ function recentEntries(entries, budget, compact) {
 
 export function createMatters(db, {
   home, quietHours, backgroundWork, integrations, updateWake, changed, initiativeSpaces = [], lookup, taskReviews,
-  recent, settings, jobResult: readResult, respondJob, jobInSpace, keep = () => {}, recoverJob, taskHost, taskBrief, startTask, control, deliver, storeFiles, forgetFiles, startEvent, eventResult, allowed, readable, contact, dormant = () => false, now = Date.now,
+  recent, settings, jobResult: readResult, respondJob, jobInSpace, spaceOpen = () => true, keep = () => {}, recoverJob, taskHost, taskBrief, startTask, control, deliver, storeFiles, forgetFiles, startEvent, eventResult, allowed, readable, contact, dormant = () => false, now = Date.now,
   supports = () => true,
 }) {
   const sql = db.createTagStore();
@@ -310,6 +310,13 @@ export function createMatters(db, {
       WHERE id=${row.id} AND revision=${row.revision} AND status IN ('active','delivered')`;
     if (!saved.changes) fail(409, "Work changed.");
     return get(row.id);
+  }
+
+  function threadJob(ref) {
+    if (ref?.source !== "seszat") return;
+    return sql.get`SELECT * FROM tet_matters WHERE kind='job'
+      AND json_extract(data,'$.work.ref.environmentId')=${ref.environmentId}
+      AND json_extract(data,'$.work.ref.threadId')=${ref.threadId} ORDER BY rowid DESC`;
   }
 
   // A matter is found by its thread whatever its status, so a stopped one is never written to as a plain job.
@@ -873,28 +880,45 @@ export function createMatters(db, {
   }
 
   async function adoptThread(s, origin, ref, host, tellResult, signal, register) {
-    const id = jobRow(s, ref)?.id ?? hash(["adopt", ref]);
+    const id = threadJob(ref)?.id ?? hash(["adopt", ref]);
+    const asking = origin?.requestedIn ?? s;
     return serial(id, async () => {
-      if (!await allowed(s, origin) || !jobInSpace(s, ref)) fail(403, "Agent thread unavailable.");
+      if (!await allowed(s, origin) || !jobInSpace(s, ref) || !jobInSpace(asking, ref)) fail(403, "Agent thread unavailable.");
       signal.throwIfAborted();
-      let existing = jobRow(s, ref);
+      let existing = threadJob(ref);
       if (existing) {
         const data = JSON.parse(existing.data);
+        const visible = () => spaceOpen(asking, s) && spaceOpen(asking, existing.spaceId) &&
+          jobInSpace(s, ref) && jobInSpace(asking, ref) && jobInSpace(existing.spaceId, ref);
+        if ((!added(data) && existing.spaceId !== asking) ||
+            !await allowed(existing.spaceId, origin) || !visible()) {
+          fail(403, "Agent thread unavailable.");
+        }
+        signal.throwIfAborted();
+        existing = get(existing.id);
+        if (!existing || !visible()) {
+          fail(403, "Agent thread unavailable.");
+        }
+        const latest = JSON.parse(existing.data);
         // Older homes permanently cancelled the matter when stopping an adopted run.
-        if (added(data) && existing.status === "cancelled") {
+        if (added(latest) && existing.status === "cancelled") {
           advance(existing, "delivered", day, null);
           existing = get(existing.id);
-          data.tell = false;
+          latest.tell = false;
         }
         if (existing.status === "active" || existing.status === "delivered") {
-          await checkOne(saveJob(existing, data, existing.risk), signal);
+          await checkOne(saveJob(existing, latest, existing.risk), signal);
+          if (!await allowed(s, origin) || !await allowed(existing.spaceId, origin) || !visible()) {
+            fail(403, "Agent thread unavailable.");
+          }
           // Catch up first, so the promise covers the turn that is running now.
           if (tellResult && running(JSON.parse(get(existing.id).data))) note(existing.id, "$.tell", true);
           await confirmWake();
         }
+        if (!visible()) fail(403, "Agent thread unavailable.");
         return view(get(existing.id));
       }
-      if (get(id)) fail(409, "This agent thread moved to another Space.");
+      if (get(id) || holds(ref)) fail(403, "Agent thread unavailable.");
       const { title, agent, messageId } = await register();
       const work = { ref, messageId };
       const result = await jobResult(s, work, signal);

@@ -811,7 +811,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
     // A work host known to predate matters cannot take a write. One not seen yet may still be current.
     supports: id => id === home.environmentId || work.list().find(row => row.environmentId === id)?.result !== false,
     // A matter stays where it was agreed. Its thread may move on to any Space that one can see.
-    jobInSpace: (s, ref) => spaceExists(s) && lib.canRead(s, ref), keep: lib.keep,
+    jobInSpace: (s, ref) => spaceExists(s) && lib.canRead(s, ref), spaceOpen, keep: lib.keep,
     dormant: s => !!lib.spaces().find(space => space.id === s)?.archived,
     backgroundWork,
     settings: s => ({ ...skills.snapshot(s).context, memory: pages.view(s).pages }), updateWake: () => watches.updateWake(),

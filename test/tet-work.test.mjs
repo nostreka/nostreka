@@ -1504,3 +1504,101 @@ test("a resting matter's kept files and card go once its work host answers that 
   assert.deepEqual(matters.contactWork(() => true).matters, []);
   assert.deepEqual(forgotten, [id]);
 });
+
+// Moving a thread that already has a matter (adopted or started by Tet and added to Chats) must let Tet take it over
+// again from any Space that sees both the thread and the matter's Space, while never naming or opening a hidden matter.
+test("adopting a moved thread returns its existing matter only when the asking Space can see both", async () => {
+  using db = new DatabaseSync(":memory:");
+  const signal = AbortSignal.timeout(5000);
+  let now = 0, receipts = 0;
+  const spaces = new Map([
+    ["personal", { seesOthers: true, visibleToOthers: true }],
+    ["work", { seesOthers: true, visibleToOthers: true }],
+    ["secret", { seesOthers: true, visibleToOthers: false }],
+    ["isolated", { seesOthers: false, visibleToOthers: true }],
+  ]);
+  const canSee = (reader, source) => reader === source || !!(spaces.get(reader)?.seesOthers && spaces.get(source)?.visibleToOthers);
+  const threadSpaces = new Map();
+  let onJobResult = null, onUpdateWake = null;
+  let result = { runId: "run-1", status: "working" };
+  const matters = createMatters(db, {
+    home: { ready: true }, changed() {}, now: () => now,
+    updateWake: async () => {
+      if (onUpdateWake) await onUpdateWake();
+      return new Date(now + 60000).toISOString();
+    },
+    allowed: (target, origin) => canSee(origin.requestedIn ?? target, target),
+    jobInSpace: (space, ref) => canSee(space, threadSpaces.get(ref.threadId)),
+    spaceOpen: canSee,
+    recent: () => ({}),
+    jobResult: async () => {
+      if (onJobResult) await onJobResult();
+      return result;
+    },
+    control: () => ({}),
+  });
+  const adopt = (threadSpace, askingSpace, ref, tell = false) =>
+    matters.adopt(threadSpace, { messageId: crypto.randomUUID(), requestedIn: askingSpace }, ref, "Worker", tell, signal, () => {
+      receipts++;
+      return { title: "Thread " + ref.threadId, agent: "Codex", messageId: null };
+    });
+
+  // 1. Adopted thread moves from personal to work: re-adopting from work or personal returns the same matter.
+  const moved = { source: "seszat", environmentId: "worker", threadId: "moved" };
+  threadSpaces.set("moved", "personal");
+  const first = await adopt("personal", "personal", moved);
+  assert.equal(receipts, 1);
+  threadSpaces.set("moved", "work");
+  const fromWork = await adopt("work", "work", moved, true);
+  assert.equal(fromWork.id, first.id);
+  assert.equal(receipts, 1);
+  assert.equal(matters.tell("personal", first.id), true);
+  const fromPersonal = await adopt("work", "personal", moved);
+  assert.equal(fromPersonal.id, first.id);
+  assert.equal(receipts, 1);
+  // A Space that does not see personal cannot open the personal matter even if the thread moves into it.
+  threadSpaces.set("moved", "isolated");
+  await assert.rejects(adopt("isolated", "isolated", moved), { status: 403, message: /Agent thread unavailable/ });
+  assert.equal(receipts, 1);
+  // Moving the thread into a hidden Space makes the personal matter unreachable.
+  threadSpaces.set("moved", "secret");
+  await assert.rejects(adopt("secret", "secret", moved), { status: 403, message: /Agent thread unavailable/ });
+  assert.equal(receipts, 1);
+
+  // 2. A thread Tet started and that was added to Chats moves to another Space: taking it over returns that matter.
+  const addedRef = { source: "seszat", environmentId: "worker", threadId: "delegated" };
+  threadSpaces.set("delegated", "work");
+  const launched = await matters.launch("work", { messageId: crypto.randomUUID(), requestedIn: "work" },
+    { commandId: crypto.randomUUID(), title: "Delegated" }, signal, () => ({ ref: addedRef, messageId: "brief" }));
+  // Before Add to chats, another Space cannot take over a private helper.
+  threadSpaces.set("delegated", "personal");
+  await assert.rejects(adopt("personal", "personal", addedRef), { status: 403, message: /Agent thread unavailable/ });
+  assert.equal(receipts, 1);
+  await matters.onCard({ id: launched.id, spaceId: "work", commandId: crypto.randomUUID(), addToChats: true }, () => true, signal);
+  const reused = await adopt("personal", "personal", addedRef);
+  assert.equal(reused.id, launched.id);
+  assert.equal(receipts, 1);
+
+  // 3. A matter agreed in a hidden Space is never named or opened from a Space that cannot see it.
+  const secretRef = { source: "seszat", environmentId: "worker", threadId: "secret-thread" };
+  threadSpaces.set("secret-thread", "secret");
+  const secretMatter = await adopt("secret", "secret", secretRef);
+  assert.equal(receipts, 2);
+  threadSpaces.set("secret-thread", "personal");
+  await assert.rejects(adopt("personal", "personal", secretRef), err =>
+    err.status === 403 && !/moved to another Space|secret/i.test(err.message));
+  assert.equal(receipts, 2);
+  // The hidden Space itself can still see both the thread in personal and its own matter.
+  assert.equal((await adopt("personal", "secret", secretRef)).id, secretMatter.id);
+
+  // 4. If the matter's Space becomes hidden while adopt is checking the existing matter or confirming its wake, refuse.
+  threadSpaces.set("moved", "personal");
+  spaces.set("work", { seesOthers: true, visibleToOthers: true });
+  onJobResult = () => { spaces.get("work").visibleToOthers = false; };
+  await assert.rejects(adopt("personal", "personal", addedRef, true), { status: 403, message: /Agent thread unavailable/ });
+  onJobResult = null;
+  spaces.get("work").visibleToOthers = true;
+  onUpdateWake = () => { spaces.get("work").visibleToOthers = false; };
+  await assert.rejects(adopt("personal", "personal", addedRef, false), { status: 403, message: /Agent thread unavailable/ });
+  onUpdateWake = null;
+});

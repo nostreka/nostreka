@@ -9,7 +9,7 @@ unset CDPATH
 cd "$(dirname "$0")"
 root=$PWD
 release=1.2.76
-tasks_release=0.2.1
+tasks_release=0.2.2
 lab=$root/build/packlab
 mode=${1-}
 case "$mode" in

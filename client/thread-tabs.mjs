@@ -20,25 +20,26 @@ function previewTab({ tabId, navStatus, revealRequest, remoteBrowser, remoteBrow
 }
 
 const sameDevice = (a, b) => a.hostId === b.hostId && a.deviceId === b.deviceId;
-const deviceTab = ({ hostId, deviceId, platform, openedAt }, title) =>
-  ({ kind: "device", hostId, deviceId, platform, openedAt, title: title || deviceId });
+// A Simlock host speaks serve-sim, the iOS hub's protocol, for Android devices too.
+const deviceTab = ({ hostId, deviceId, platform, openedAt }, { title, serveSim }) =>
+  ({ kind: "device", hostId, deviceId, platform, openedAt, title: title || deviceId, ...(serveSim && { serveSim }) });
 
-function devices(state) {
-  // The picker opens local/SSH simulators only. A cloud boot can start billing.
-  const hosts = new Set(state.hosts.filter(h => h.kind === "local" || h.kind === "ssh").map(h => h.id));
+function devices(state, kinds) {
+  const hosts = new Map(state.hosts.filter(h => kinds.includes(h.kind)).map(h => [h.id, h.kind]));
   return state.devices.filter(d => !d.physical && hosts.has(d.hostId))
-    .map(d => deviceTab({ ...d, deviceId: d.id }, d.name));
+    .map(d => deviceTab({ ...d, deviceId: d.id }, { title: d.name, serveSim: hosts.get(d.hostId) === "simlock" }));
 }
 
 export async function openDevice(host, threadId, input, signal) {
-  const list = devices(await host.client.rpc(WS_METHODS.deviceList, {}, signal));
+  // The picker opens local/SSH simulators only. A cloud boot can start billing.
+  const list = devices(await host.client.rpc(WS_METHODS.deviceList, {}, signal), ["local", "ssh"]);
   if (input.deviceId === undefined && input.hostId === undefined) return { devices: list };
   const selected = list.find(d => sameDevice(input, d));
   if (!selected) fail(404, "Device unavailable.");
   const { hostId, deviceId, platform } = selected;
   signal.throwIfAborted();
   const session = await host.client.rpc(WS_METHODS.deviceOpen, { threadId, hostId, deviceId, platform }, signal);
-  return { tab: deviceTab(session, selected.title) };
+  return { tab: deviceTab(session, selected) };
 }
 
 export function matchMediaTab(tabs, requested) {
@@ -212,10 +213,10 @@ export function threadTabs(host, notify) {
   async function observeDevices(stop) {
     for await (const state of client.subscribe(WS_METHODS.subscribeDeviceState, {}, { signal: stop })) {
       if (stop.aborted) return;
-      const known = devices(state);
+      const known = devices(state, ["local", "ssh", "simlock"]);
       sessions = state.sessions.flatMap(session => {
         const d = known.find(d => sameDevice(d, session));
-        return d ? [{ threadId: session.threadId, tab: deviceTab(session, d.title) }] : [];
+        return d ? [{ threadId: session.threadId, tab: deviceTab(session, d) }] : [];
       });
       refresh();
     }

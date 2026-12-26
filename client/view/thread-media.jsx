@@ -195,7 +195,7 @@ function Surface({ threadId, tab, host, close, openRow, retry, expired, desktop,
   // state below.
   const key = keyOf(tab), asking = usePage(key), remote = key !== null;
   const help = asking.request ?? note;
-  const device = tab.kind === "device" && tab.platform;
+  const device = tab.kind === "device" && (tab.serveSim ? "ios" : tab.platform);
   const canvas = useRef(), stage = useRef(), viewport = useRef(), session = useRef(), pointer = useRef();
   const [control, setControl] = useState();
   const [waits, setPending] = useState("");
@@ -500,7 +500,8 @@ function Surface({ threadId, tab, host, close, openRow, retry, expired, desktop,
     send({ type: "releaseControl" });
   }
   const arriving = !!help && !mine && (!control || pending === "take" || pending === "private");
-  const sessionLabel = device ? t("End device session", "Zakończ sesję urządzenia") :
+  const sessionLabel = tab.serveSim ? t("Return device to the pool", "Zwróć urządzenie do puli") :
+    device ? t("End device session", "Zakończ sesję urządzenia") :
     t("Close browser tab", "Zamknij kartę przeglądarki");
   const releaseLabel = device ? t("Disable input", "Wyłącz sterowanie") :
     locked || arriving && wantsPrivate ? t("Share again", "Udostępnij ponownie") : t("Hand back", "Oddaj stronę");
@@ -618,7 +619,9 @@ function Surface({ threadId, tab, host, close, openRow, retry, expired, desktop,
       }} />}
       {confirm && <div className="media-dialog stack" role="alertdialog">
         <p>{confirm === "release" ? t("Let agents and other viewers see this page again, including anything still on screen?",
-          "Pozwolić agentom i innym osobom znów widzieć tę stronę wraz z tym, co jest na ekranie?") : device ?
+          "Pozwolić agentom i innym osobom znów widzieć tę stronę wraz z tym, co jest na ekranie?") : tab.serveSim ?
+          t("Return this device to the pool? It will be wiped and closed in every thread.",
+            "Zwrócić urządzenie do puli? Zostanie wyczyszczone i zamknięte we wszystkich wątkach.") : device ?
           t("End the device session for this thread? The device will stay on.", "Zakończyć sesję w tym wątku? Urządzenie pozostanie włączone.") :
           directBrowser || control?.personal ? t("Close this remote tab on all devices?", "Zamknąć tę zdalną kartę na wszystkich urządzeniach?") :
           t("Close this tab for everyone in the thread?", "Zamknąć tę kartę dla wszystkich w wątku?")}</p>

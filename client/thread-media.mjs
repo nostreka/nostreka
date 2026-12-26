@@ -15,7 +15,9 @@ export async function mediaSession(host, threadId, tab, signal, size, render) {
   const life = controller.signal;
   const device = tab.kind === "device";
   const sessionThreadId = tab.sessionThreadId ?? threadId;
-  const { hostId, deviceId, platform } = tab;
+  const { hostId, deviceId } = tab;
+  // Picks the hub and its input format.
+  const platform = tab.serveSim ? "ios" : tab.platform;
   const target = { hostId, deviceId, platform };
   const events = new Map();
   let socket, waiting, terminal, active, latest, offset, control, admission, origin;
@@ -372,7 +374,7 @@ function deviceInput(socket, data, platform, screen) {
   }
   if (type === "button" && ["home", "back", "recents", "power"].includes(data.button)) {
     if (!ios) return json({ type: data.button });
-    if (data.button !== "back") return tagged(4, { button: { home: "home", recents: "app_switcher", power: "lock" }[data.button] });
+    return tagged(4, { button: { home: "home", back: "back", recents: "app_switcher", power: "lock" }[data.button] });
   }
   if (type === "key" && (action === "down" || action === "up")) {
     if (ios) {

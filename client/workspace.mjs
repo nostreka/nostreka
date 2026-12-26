@@ -2618,7 +2618,9 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       const { tabId, hostId, deviceId } = tab;
       return tab.kind === "preview"
         ? host.client.rpc(WS_METHODS.previewClose, { threadId: tab.sessionThreadId ?? threadId, tabId, source: "tab-button" }, AbortSignal.any(signals))
-        : host.client.rpc(WS_METHODS.deviceClose, { threadId: tab.sessionThreadId ?? threadId, hostId, deviceId }, AbortSignal.any(signals));
+        // Without a shutdown a Simlock lease goes on, and its device is no longer listed anywhere here.
+        : host.client.rpc(WS_METHODS.deviceClose, { threadId: tab.sessionThreadId ?? threadId, hostId, deviceId,
+          ...(tab.serveSim && { shutdown: true }) }, AbortSignal.any(signals));
     }
     stopViewer(v);
     const stop = new AbortController();

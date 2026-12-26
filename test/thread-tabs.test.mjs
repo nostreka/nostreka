@@ -1421,6 +1421,13 @@ test("host updates only the owning thread and reconciles events arriving during 
   await setImmediate();
   assert.deepEqual(parent.tabs.map(tab => tab.kind), ["device", "agent"]);
   assert.equal(parent.tabs[0].sessionThreadId, "child");
+  assert.equal(parent.tabs[0].serveSim, undefined);
+  feeds.get("subscribeDeviceState").enqueue({ hosts: [{ id: "pool", kind: "simlock" }],
+    devices: [{ hostId: "pool", id: "emulator-5554", platform: "android" }],
+    sessions: [{ threadId: parent.id, hostId: "pool", deviceId: "emulator-5554", platform: "android" }] });
+  await setImmediate();
+  assert.equal(parent.tabs[0].platform, "android");
+  assert.equal(parent.tabs[0].serveSim, true);
   // Settling the parent must leave the child's tab reachable without keeping the device open.
   parent.settledAt = new Date().toISOString();
   tabs.refresh([]);
@@ -1493,6 +1500,34 @@ test("subagent previews use the original thread for watch, navigation, zoom and 
     ["preview.adjust", { threadId: child.id, tabId: page.tabId, zoomFactor: 1.1 }],
     ["preview.close", { threadId: child.id, tabId: page.tabId, source: "tab-button" }],
   ]);
+});
+
+// A Simlock lease that outlives its tab blocks the pool, and nothing here lists it any more.
+test("closing a device's tab returns a leased one to its pool and leaves the person's own running", async t => {
+  const parent = { id: "parent" }, calls = [];
+  const device = hostId => ({ threadId: parent.id, hostId, deviceId: "phone", platform: "android" });
+  const state = { hosts: [{ id: "pool", kind: "simlock" }, { id: "mac", kind: "ssh" }],
+    devices: ["pool", "mac"].map(hostId => ({ hostId, id: "phone", platform: "android" })), sessions: ["pool", "mac"].map(device) };
+  const host = { environmentId: "host", ready: true, generation: 1, controller: new AbortController(), projects: [],
+    config: { environment: { capabilities: { serverBrowser: true } }, providers: [], settings: {} },
+    threads: new Map([[parent.id, parent]]),
+    client: {
+      subscribe: method => new ReadableStream({ start(c) { if (method === "subscribeDeviceState") c.enqueue(state); } }),
+      async rpc(method, input) {
+        if (method === "preview.list") return { serverEpoch: "A", revision: 1, sessions: [] };
+        calls.push([method, input]);
+      },
+    } };
+  t.after(() => host.controller.abort());
+  host.threadTabs = threadTabs(host, () => {});
+  await setImmediate();
+  const app = workspace({ hosts: new Map([[host.environmentId, host]]), native: true, emit() {},
+    followThread: (_, threadId) => ({ threadId, stop() {}, projection: () => ({ thread: parent }) }) });
+  t.after(() => app.dispose());
+  await app.open({ id: "view", environmentId: host.environmentId, threadId: parent.id });
+  for (const tab of parent.tabs) await app.call("view", "threadSessionClose", { threadId: parent.id, tab });
+  const closed = { threadId: parent.id, deviceId: "phone" };
+  assert.deepEqual(calls, [["device.close", { ...closed, hostId: "pool", shutdown: true }], ["device.close", { ...closed, hostId: "mac" }]]);
 });
 
 // A sign-in window that never comes to the front, or a view left on a closed one, strands the person.

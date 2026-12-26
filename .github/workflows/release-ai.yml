@@ -110,6 +110,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: nostreka-ai-darwin-signed
+          compression-level: 0
           path: |
             build/archives/nostreka-ai-darwin-arm64.tar.gz
             build/archives/nostreka-ai-darwin-arm64.tar.gz.sha256

@@ -207,6 +207,76 @@ test("hosts subscribe with omitIdleSubagents when shellThreadFamilies is adverti
   assert.equal(resolved.parentThreadId, parentId);
 });
 
+// A computer with one current thread, one archived and one closed long ago. The whole list waits for the gate.
+function olderHost(t, { gate, first } = {}) {
+  const shell = (threads, more) => Schema.decodeUnknownSync(contracts.OrchestrationV2ShellSnapshotJson)({
+    schemaVersion: 1, snapshotSequence: 10, projects: [], archivedThreads: [], threads, ...more });
+  const current = threadShell("current");
+  const older = threadShell("older", { settledOverride: "settled", settledAt: at });
+  const child = threadShell("older-child", { lineage: { parentThreadId: "older", relationshipToParent: "subagent", rootThreadId: "older" } });
+  const inputs = [], events = [];
+  const client = {
+    getSessionState: async () => null,
+    async *subscribeConfig() {},
+    rpc: async () => ({}),
+    async *subscribe(tag, input, { signal }) {
+      if (tag !== contracts.ORCHESTRATION_V2_WS_METHODS.subscribeShell) return;
+      inputs.push(input);
+      if (input.omitOlderSettled) {
+        await first?.();
+        yield { kind: "snapshot", snapshot: shell([current], { olderSettled: { before: at, asOfSequence: 10, counts: [] } }) };
+      } else {
+        await gate?.promise;
+        yield { kind: "snapshot", snapshot: shell([current, older]) };
+        yield { kind: "synchronized" };
+      }
+      await new Promise(resolve => signal.addEventListener("abort", resolve));
+    },
+    threads: {
+      listArchived: async () => ({ threads: shell([threadShell("archived", { archivedAt: at })]).threads }),
+      getFamily: async () => ({ threads: shell([older, child]).threads }),
+    },
+  };
+  let link;
+  const pool = connections({ emit: (type, data) => events.push({ type, ...data }), changed() {},
+    openHost(spec, change) {
+      const host = { ...spec, client, ready: false, denied: false, generation: null, environmentOwnerSubject: "me", close() {} };
+      link = { host, change };
+      return host;
+    } });
+  t.after(() => link.host.controller?.abort());
+  pool.register({ environmentId: t.name, name: "Older", url: "https://older.invalid",
+    auth: { type: "bearer", token: "t" }, person: { subject: "me", expiresAt: "2999-01-01T00:00:00.000Z" } });
+  const config = { environment: { capabilities: { shellThreadFamilies: true, shellOlderSettled: true } }, settings: {}, providers: [] };
+  Object.assign(link.host, { ready: true, generation: 1, config });
+  link.change(link.host);
+  return { host: link.host, inputs, events };
+}
+
+test("the first list does not wait for threads closed long ago, and they follow", async t => {
+  const gate = Promise.withResolvers();
+  const { host, inputs, events } = olderHost(t, { gate });
+  await until(() => inputs.length === 2);
+  assert.deepEqual(inputs.map(input => input.omitOlderSettled), [true, undefined]);
+  assert.deepEqual(events.find(e => e.type === "snapshot").threads.map(row => row.id).sort(), ["archived", "current"]);
+  assert.ok(!host.shellCurrent);
+
+  // Saved addresses of an older thread and its subagent open once the thread arrives.
+  const opening = Promise.all([host.loadThread("older"), host.loadThread("older-child")]);
+  await delay(10);
+  gate.resolve();
+  assert.deepEqual((await opening).map(row => row?.id), ["older", "older-child"]);
+  assert.equal(host.shellCurrent, true);
+  assert.deepEqual([...host.threads.keys()].sort(), ["archived", "current", "older"]);
+  assert.ok(!events.some(e => e.removed?.length));
+});
+
+test("the whole list still loads when the first one fails", async t => {
+  const { host } = olderHost(t, { first: () => Promise.reject(new Error("offline")) });
+  await until(() => host.shellCurrent);
+  assert.deepEqual([...host.threads.keys()].sort(), ["archived", "current", "older"]);
+});
+
 test("panel roster includes idle subagents with childId from inspectThread", () => {
   const source = readFileSync(new URL("../client/view/panel.jsx", import.meta.url), "utf8");
   const fn = source.match(/^function roster\([\s\S]*?^}/m)[0];

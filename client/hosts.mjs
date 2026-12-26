@@ -328,9 +328,33 @@ export function connections({ emit, native, changed, saved, openHost = connectHo
       changed(host, [current]);
       return !failed;
     };
+    const trim = host.omitIdleSubagents ? { omitIdleSubagents: true } : {};
+    // A long history takes seconds to list. Show what is current first, without threads closed long ago.
+    async function showCurrent() {
+      const archive = native ? { threads: [] } : client.threads.listArchived();
+      const shell = (async () => {
+        for await (const item of client.subscribe(ORCHESTRATION_V2_WS_METHODS.subscribeShell, { ...trim, omitOlderSettled: true }, { signal })) {
+          if (item.kind === "snapshot") return item.snapshot;
+        }
+      })();
+      const [snapshot, { threads: archived }] = await Promise.all([shell, archive]);
+      if (signal.aborted || !snapshot?.threads.length) return;
+      const states = threadStates(snapshot.threads);
+      host.threads = new Map([...archived, ...snapshot.threads].map(row => [row.id, summary(row, host, states.get(row.id))]));
+      host.projects = projects(snapshot.projects);
+      host.threadTabs.refresh([]);
+      host.notices.refresh(snapshot.threads, []);
+      emit("snapshot", { environmentId, threads: [...host.threads.values()], projects: host.projects,
+        standingBrowserTabs: host.config.environment.capabilities.standingBrowserTabs === true });
+      changed(host);
+    }
     const key = shellCacheKey(host);
     let previous;
     let cached = readShellCache(key);
+    if (!cached && !host.threads.size && host.config.environment.capabilities.shellOlderSettled === true) {
+      await showCurrent().catch(() => {});
+      if (signal.aborted) return;
+    }
     resubscribe: while (!signal.aborted) {
       let state = cached ? { snapshot: cached.state.snapshot, sequence: cached.state.sequence, synchronized: false }
         : initialShellStreamState;
@@ -342,7 +366,6 @@ export function connections({ emit, native, changed, saved, openHost = connectHo
       // thread families. Only the archive needs a separate request. Start both reads in parallel on a cold load.
       let archive = !resuming || archiveNeeded ? client.threads.listArchived() : null;
       archive?.catch(() => {});
-      const trim = host.omitIdleSubagents ? { omitIdleSubagents: true } : {};
       const input = resuming
         ? { afterSequence: state.sequence, requestCompletionMarker: true, ...trim }
         : { requestCompletionMarker: true, ...trim };
@@ -591,6 +614,8 @@ export function connections({ emit, native, changed, saved, openHost = connectHo
                 host.missingThreads.delete(row.id);
               }
             }
+            // The thread or its parent can be among those the first list left out.
+            if (!host.shellCurrent && family?.threads.some(row => !row.deletedAt && !host.readThread(row.id))) await host.catalogSynced;
             const found = host.readThread(id);
             if (!found) host.missingThreads.add(id);
             return found;

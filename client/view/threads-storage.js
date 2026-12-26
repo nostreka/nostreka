@@ -155,9 +155,8 @@ function agentStorage({ call, check, cancelCheck, signal, setBusy, onSave }) {
     ["tempHours", t("Thread temporary files", "Pliki tymczasowe wątków"), "h"],
     ["buildHours", t("Build outputs", "Wyniki kompilacji"), "h"],
     ["dependencyHours", t("Installed dependencies", "Zainstalowane zależności"), "h"],
-    ["finishedHours", t("Finished worktrees", "Worktree zakończonych wątków"), "h"],
-    ["inactiveHours", t("Other idle worktrees", "Pozostałe nieaktywne worktree"), "h"],
-    ["scratchHours", t("Idle scratch folders", "Nieaktywne foldery robocze"), "h"],
+    ["finishedHours", t("Worktrees of closed threads", "Worktree zamkniętych wątków"), "h"],
+    ["scratchHours", t("Scratch folders of closed threads", "Foldery robocze zamkniętych wątków"), "h"],
   ].map(([key, title, unit]) => {
     const input = el("input");
     input.type = "number";
@@ -169,8 +168,8 @@ function agentStorage({ call, check, cancelCheck, signal, setBusy, onSave }) {
     input.addEventListener("input", () => { report.replaceChildren(); status.textContent = ""; update(); });
     return { key, input, nested: unit !== "GiB", node: el("li", "storage-days",
       el("div", "", el("strong", "", title), key === "scratchHours" && el("small", "", t(
-        "The whole folder is permanently deleted, but messages, attachments and files of pinned or running threads stay.",
-        "Cały folder znika bezpowrotnie, ale wiadomości, załączniki i pliki przypiętych lub działających wątków zostają."))),
+        "The whole folder is permanently deleted, but messages, attachments and files of open threads stay.",
+        "Cały folder znika bezpowrotnie, ale wiadomości, załączniki i pliki otwartych wątków zostają."))),
       el("span", "", input, unit)) };
   });
   const discard = el("input");
@@ -178,15 +177,15 @@ function agentStorage({ call, check, cancelCheck, signal, setBusy, onSave }) {
   discard.setAttribute("role", "switch");
   discard.addEventListener("change", () => { report.replaceChildren(); status.textContent = ""; update(); });
   const toggle = el("label", "choice role-switch", el("span", "", t("Discard local changes at expiry", "Usuwaj lokalne zmiany po terminie"),
-    el("small", "", t("Local edits, untracked and ignored files and commits on no branch are lost for good, but branches and files of pinned or running threads stay.",
-      "Lokalne zmiany, nieśledzone i ignorowane pliki oraz commity poza gałęziami przepadają, ale gałęzie i pliki przypiętych lub działających wątków zostają."))), discard);
+    el("small", "", t("Local edits, untracked and ignored files and commits on no branch are lost for good, but branches and files of open threads stay.",
+      "Lokalne zmiany, nieśledzone i ignorowane pliki oraz commity poza gałęziami przepadają, ale gałęzie i pliki otwartych wątków zostają."))), discard);
   const cancel = button(t("Cancel", "Anuluj"), () => cancelCheck(true));
   cancel.hidden = true;
   const preview = button(t("Preview agent storage", "Sprawdź zajęte miejsce"), () => submit(false));
   const save = button(t("Save limits", "Zapisz limity"), () => submit(true));
   section.append(el("h2", "", t("Agent workspaces", "Katalogi robocze agentów")),
-    el("p", "", t("Only idle worktrees managed by this computer count toward the budget. Clear the budget to turn it off. Pin a thread to protect its files.",
-      "Limit dotyczy tylko nieaktywnych worktree zarządzanych przez ten komputer. Puste pole wyłącza limit. Przypnij wątek, żeby chronić jego pliki.")),
+    el("p", "", t("Only idle worktrees managed by this computer count toward the budget. Clear the budget to turn it off. Worktrees and scratch folders of open threads never expire.",
+      "Limit dotyczy tylko nieaktywnych worktree zarządzanych przez ten komputer. Puste pole wyłącza limit. Worktree i foldery robocze otwartych wątków nie znikają po czasie.")),
     el("ul", "", ...fields.slice(0, 2).map(f => f.node)),
     el("details", "", el("summary", "", t("How long to keep files", "Jak długo przechowywać pliki")),
       el("p", "", t("These rules also apply without a budget.", "Te reguły obowiązują też bez limitu.")),

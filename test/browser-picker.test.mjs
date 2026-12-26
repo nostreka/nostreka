@@ -38,7 +38,7 @@ function picker(history = []) {
     threads: new Map([["old", { id: "old", title: "Łódź", lastMessageAt: "2026-01-02" }]]) };
   const threadSpaces = { '["remote","idle"]': "work", '["remote","child"]': "work", '["other","old"]': "personal" };
   const open = [], picked = [], errors = [], asked = [], went = [], found = [];
-  const code = chrome("").match(/^function (?:conversationRows|needOf|installBrowserAccess|threadView|sharedReference|browserThread)\([\s\S]*?^}/gm).join("\n");
+  const code = chrome("").match(/^function (?:conversationRows|needOf|installBrowserAccess|threadView|sharedReference)\([\s\S]*?^}/gm).join("\n");
   const api = runInNewContext(code + "\n({ conversationRows, installBrowserAccess })", {
     pl: true, windows: new Set([win]), catalogPending: false, catalog: { spaces, threadSpaces, history }, allHosts: () => [owner, other], away: host => !host.ready,
     tabs: () => [], SessionStore: { getClosedTabDataForWindow: () => [] }, homeHost: () => null, shownStatus: () => "", busy: () => false,

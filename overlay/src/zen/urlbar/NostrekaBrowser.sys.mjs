@@ -5,7 +5,7 @@ import { BrowserWindowTracker } from "resource:///modules/BrowserWindowTracker.s
 import { PrivateBrowsingUtils } from "resource://gre/modules/PrivateBrowsingUtils.sys.mjs";
 import { ContextualIdentityService } from "moz-src:///toolkit/components/contextualidentity/ContextualIdentityService.sys.mjs";
 import { setTimeout, clearTimeout } from "resource://gre/modules/Timer.sys.mjs";
-import { activeBrowserRun, browserThread, startBrowserAccess } from "./Nostreka.sys.mjs";
+import { activeBrowserRun, sharedReference, startBrowserAccess } from "./Nostreka.sys.mjs";
 import { polish as pl } from "./NostrekaLanguage.sys.mjs";
 import { host, allHosts, hostFor, broker } from "./NostrekaHost.sys.mjs";
 import { devServerURI, isDevServerURI, releaseDevServer } from "./NostrekaDevServer.sys.mjs";
@@ -65,7 +65,7 @@ const isWeb = (uri) =>
   !allHosts().some((o) => o.origin === uri.prePath);
 const tabsIn = (win) => win.gZenWorkspaces?.allStoredTabs || [];
 const threadOf = (tab, owner = host) => {
-  const ref = tab && browserThread(tab);
+  const ref = tab && sharedReference(tab);
   return ref && ref.environmentId === owner.environmentId ? ref.threadId : undefined;
 };
 const groupFor = (owner, threadId) =>
@@ -1361,7 +1361,7 @@ export function endBrowserAccess(threadId, owner) {
 
 export function detachBrowserTabs(tab) {
   for (const group of groups) if (group.parent === tab) endGroup(group);
-  const ref = browserThread(tab);
+  const ref = sharedReference(tab);
   const epoch = ref?.threadId && grantEpochs.get(requestKey(ref, ref.threadId));
   if (epoch) revokePending(epoch);
 }
@@ -1383,7 +1383,7 @@ function canShare(tab) {
 
 function shareTarget(parent) {
   if (!parent?.isConnected || parent.closing) return;
-  const ref = browserThread(parent);
+  const ref = sharedReference(parent);
   if (!ref?.threadId) return;
   const { threadId, environmentId } = ref;
   const owner = hostFor(environmentId);

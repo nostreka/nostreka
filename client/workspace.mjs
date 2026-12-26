@@ -775,8 +775,10 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
         freshContext: host.config?.environment.capabilities.freshContext }) : undefined };
   }
 
+  // The home has to learn where a thread went to keep it in its Space, or to keep an imported chat with it.
+  const reservesMove = v => currentSpace(v) !== "personal" || !!v.originRef;
   function moveAction(v, host) {
-    if (!direct(v) || !v.ref || !host?.ready || !granted(host) || v.parentThreadId || readOnly(v) ||
+    if (!hasThread(v) || !host?.ready || !granted(host) || v.parentThreadId || readOnly(v) ||
         catalog?.assignments.some(a => a.helper && same(a.ref, v.ref)) ||
         v.live.archived || v.live.error || v.contactOnly || viewer(host) ||
         managedCapabilityDenial(host.config?.managedPolicy, "linkedEnvironments")) return;
@@ -788,7 +790,8 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     const capabilities = host.config?.environment.capabilities;
     const reservation = !!capabilities?.threadHandoffReservation;
     const blocked = homeConfig && (!catalog || homeOffline || listed[threadKey(v.ref)] == null) ? "home" :
-      !capabilities?.peerLinks || (homeConfig && currentSpace(v) !== "personal" && (!reservation || !catalog.handoffs)) ? "update" :
+      !capabilities?.peerLinks || (homeConfig && reservesMove(v) && (!reservation || !catalog.handoffs)) ||
+      (v.originRef && !catalog.continuationsFollow) ? "update" :
       row.subagentsWorking || row.runningSubagentCount ? "agents" :
       row.handoffBlocked || v.live.running || busy(row) || v.outbox.sending || v.outbox.checking ? "working" : undefined;
     return { blocked, reservation };
@@ -892,7 +895,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       host.threads.get(v.ref.threadId);
     v.lastCommands = commandRow?.backgroundCommands;
     v.lastDictation = canDictate(v);
-    const handoff = direct(v) ? handoffStatus(v.stream?.projection()?.thread.handoff) : undefined;
+    const handoff = hasThread(v) ? handoffStatus(v.stream?.projection()?.thread.handoff) : undefined;
     return {
       backgroundCommands: v.lastCommands, commandAccess: !!owner,
       handoff: handoff && { ...handoff, label: hosts.get(handoff.environmentId)?.name ?? handoff.label },
@@ -1001,9 +1004,23 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     v.panel = data;
     push(v);
   }
-  async function history(v, older = false) {
-    const page = await library("history", currentSpace(v), older ? v.prefix.cursor : { ref: v.originRef }, v.cancel.signal);
-    ensure(v);
+  // A synced tab or a thread that just arrived here names only the thread. The home knows which imported chat it continues.
+  async function joinArchive(v) {
+    if (!direct(v) || !v.ref || v.parentThreadId || v.threadTab || v.joining || v.outbox.sending || v.outbox.pending || homeOffline) return;
+    const row = catalog?.history?.find(row => same(row.live, v.ref) && ["chatgpt", "backup"].includes(row.ref.source));
+    if (!row) return;
+    v.joining = true;
+    try {
+      const page = await library("history", currentSpace(v), { ref: row.ref }, v.cancel.signal);
+      ensure(v);
+      if (!same(page.live, v.ref) || v.outbox.sending || v.outbox.pending) return;
+      historical(page);
+      v.originRef = row.ref;
+      v.prefix = page;
+      push(v);
+    } finally { v.joining = false; }
+  }
+  function historical(page) {
     // Imported text, authors and cards are records. Only live messages supply actionable citations.
     for (const message of page.messages) {
       message.historical = true;
@@ -1011,10 +1028,21 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       message.canReact = false;
       delete message.citations;
     }
+  }
+  async function history(v, older = false) {
+    const page = await library("history", currentSpace(v), older ? v.prefix.cursor : { ref: v.originRef }, v.cancel.signal);
+    ensure(v);
+    historical(page);
     if (older) {
       v.prefix.messages.unshift(...page.messages);
       v.prefix.cursor = page.cursor;
     } else {
+      // The chat moved on to another computer. This tab still shows the thread it left there.
+      if (v.asked && page.live && !same(page.live, v.asked)) {
+        v.originRef = undefined;
+        v.ref = v.asked;
+        return;
+      }
       v.prefix = page;
       // A home archive can name a continuation on a separately granted host.
       v.ref = isDocument(page) ? null : page.live;
@@ -1296,6 +1324,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       if ((v.mode === "tet" && (!previous || !v.prefix || !v.stream)) || (v.originRef && !v.prefix)) {
         history(v).then(() => { subscribe(v); push(v); }).catch(() => {});
       }
+      joinArchive(v).catch(() => {});
       if (reconnected && v.outbox.pending && v.outbox.pending.kind !== "thread") void recoverSend(v);
       panel(v).catch(() => {});
       push(v);
@@ -1712,6 +1741,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     const v = { id, environmentId, parentThreadId, spaceId: spaceId || "personal", projectId, originRef,
       outbox: peer?.outbox ?? { pending },
       ...(isCard(focusId) ? { focusCard: focusId } : { focusId }), mode: spec.mode || "thread", ref: threadId && !originRef ? liveRef(environmentId, threadId) : null,
+      asked: threadId && originRef ? liveRef(environmentId, threadId) : undefined,
       query: spec.query, section: spec.section, threadTab: native ? spec.threadTab : undefined,
       cancel: new AbortController(), live: empty(),
       panel: { watches: [], notifications: [], jobs: [], helpers: [] } };
@@ -1755,6 +1785,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       if (v.mode === "tet" || originRef) await history(v);
       // A work host can answer first and push this view without its history. The page keeps the last push.
       if (originRef) push(v);
+      else joinArchive(v).catch(() => {});
       if (v.mode !== "thread") await panel(v);
     }
     ensure(v);
@@ -1826,15 +1857,28 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     await host.client.threads.react(v.ref.threadId, message.itemId, reaction);
   }
 
-  async function reserveThread(v, spaceId, signal, { fork = false, reservedThreadId, repeat } = {}) {
+  // A deleted thread leaves the list like one that never started, but its ID can't start again. Only its computer can tell.
+  const isDeleted = (host, threadId) => host.client.threads.getSnapshot(threadId, { bounded: true })
+    .then(({ projection }) => projection.thread.id === threadId && projection.thread.deletedAt != null, () => false);
+  async function deletedContinuation(v, host) {
+    if (imported(v) && v.ref && host?.ready && !host.threads.has(v.ref.threadId) && await isDeleted(host, v.ref.threadId)) return v.ref;
+  }
+  function continueIn(v, ref, spaceId) {
+    ensure(v);
+    Object.assign(v, { ref, spaceId, asked: undefined, live: empty() });
+  }
+
+  async function reserveThread(v, spaceId, signal, { fork = false, reservedThreadId, repeat, continues } = {}) {
     const host = online(hosts, v.environmentId);
     const { environmentId } = host;
-    if (!fork && v.ref) return { ref: v.ref, create: pairedArchive(v) && !host.threads.has(v.ref.threadId) };
+    const replaces = !fork && await deletedContinuation(v, host);
+    if (!fork && v.ref && !replaces) return { ref: v.ref, create: pairedArchive(v) && !host.threads.has(v.ref.threadId) };
     // A split portal reserves on its Tet channel before preparing the host's create.
     if (reservedThreadId !== undefined) {
       if (native || home || standaloneLibrary || typeof reservedThreadId !== "string" ||
           !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(reservedThreadId) || (!repeat && host.threads.has(reservedThreadId)))
         fail(409, "Invalid thread reservation.");
+      if (continues && !repeat && await isDeleted(host, reservedThreadId)) fail(409, "The thread that continued this conversation was deleted.");
       return { ref: liveRef(environmentId, reservedThreadId), create: true };
     }
     const connected = home && !homeOffline;
@@ -1844,36 +1888,40 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     const again = repeat?.create && !archive && repeat.ref;
     if (again && (again.environmentId !== environmentId || typeof again.threadId !== "string")) fail(409, "Invalid thread reservation.");
     const ref = again ? liveRef(environmentId, again.threadId) :
-      connected ? await library("reserve", spaceId, { environmentId, archive }, signal) : liveRef(environmentId);
+      connected ? await library("reserve", spaceId, { environmentId, archive, ...(replaces && { replaces }) }, signal) : liveRef(environmentId);
+    if (replaces) continueIn(v, ref, spaceId);
     return { ref, create: true };
   }
 
   // A web view owns a single prepared operation. Only this view can consume it.
   // Reopening a view may read the outcome, but cannot dispatch the saved IDs.
-  async function prepareSend(v, { operationId, method, targetEnvironmentId, reservedThreadId, archive, repeat }) {
+  async function prepareSend(v, { operationId, method, targetEnvironmentId, reservedThreadId, archive, title, repeat }) {
     if (v.outbox.sending || readOnly(v) || v.mode === "spaces" || !["send", "askMemory", "startWork"].includes(method) ||
         (targetEnvironmentId !== undefined && (method !== "startWork" || typeof targetEnvironmentId !== "string")) ||
         typeof operationId !== "string" || !/^[\da-f-]{36}$/i.test(operationId)) fail(409, "Cannot prepare this send.");
     if (repeat && ![repeat.commandId, repeat.messageId].every(id => typeof id === "string" && /^[\da-f-]{36}$/i.test(id)))
       fail(400, "Invalid send operation.");
-    const pending = await reserveSend(v, method, targetEnvironmentId, { reservedThreadId, repeat });
+    const pending = await reserveSend(v, method, targetEnvironmentId, { reservedThreadId, repeat, continues: !!archive });
     v.prepared = { operationId, ...pending };
     if (!archive) return v.prepared;
     // The home's own record of an imported chat, relayed by a split portal. An older host never confirms it.
     if (!reservedThreadId || typeof archive !== "object" || !Array.isArray(archive.entries)) fail(400, "Invalid thread context.");
     v.prepared.archive = true;
     v.preparedArchive = archive;
+    v.preparedTitle = typeof title === "string" && title.trim() ? title : undefined;
     return v.prepared;
   }
 
   // The engine replays a command it already accepted. Repeating an unconfirmed message under its own IDs never sends it twice.
-  async function reserveSend(v, method, targetEnvironmentId, { reservedThreadId, repeat, commandId = repeat?.commandId ?? randomUUID() } = {}) {
+  async function reserveSend(v, method, targetEnvironmentId, { reservedThreadId, repeat, continues, commandId = repeat?.commandId ?? randomUUID() } = {}) {
     const spaceId = currentSpace(v);
     const kind = method === "startWork" ? "work" : v.mode === "tet" ? "tet" : v.originRef && !pairedArchive(v) ? "archive" : "thread";
     const { signal } = v.cancel;
+    const replaces = kind === "archive" ? await deletedContinuation(v, hosts.get(v.environmentId)) : undefined;
     const { ref, messageId, create } = kind === "thread" ?
-      { ...await reserveThread(v, spaceId, signal, { reservedThreadId, repeat }), messageId: repeat?.messageId ?? randomUUID() } :
-      await library("preparePost", spaceId, { kind, commandId, origin: v.originRef, targetEnvironmentId }, signal);
+      { ...await reserveThread(v, spaceId, signal, { reservedThreadId, repeat, continues }), messageId: repeat?.messageId ?? randomUUID() } :
+      await library("preparePost", spaceId, { kind, commandId, origin: v.originRef, targetEnvironmentId, ...(replaces && { replaces }) }, signal);
+    if (replaces) continueIn(v, ref, spaceId);
     ensure(v);
     if (spaceId !== currentSpace(v)) fail(409, "The thread changed.");
     const destination = targetEnvironmentId ?? v.environmentId;
@@ -2093,7 +2141,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
         body.attachments = await outgoing(attachments, host, signal);
         check();
         try {
-          await answer(send(host, ref, body, { ...pending, title: v.prefix?.title, projectId: v.projectId ?? null, modelSelection, routedComplexity, runtimeMode, freshContext, fromApp: true,
+          await answer(send(host, ref, body, { ...pending, title: v.prefix?.title ?? (prepared?.archive ? v.preparedTitle : undefined), projectId: v.projectId ?? null, modelSelection, routedComplexity, runtimeMode, freshContext, fromApp: true,
             delivery: steering ? "steer" : queue ? "queue" : "auto", targetRunId, signal, projection: pending.create ? undefined : liveThread(ref),
             posting() { signal.throwIfAborted(); posted = true; } }));
         } catch (error) {
@@ -2387,7 +2435,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
         if (!params.environmentId) fail(400, "Invalid destination.");
         const action = checkMove(v, host, !!requestId);
         let reservation = !homeConfig && !native && params.handoff && params.reservation;
-        if (homeConfig && space !== "personal") {
+        if (homeConfig && reservesMove(v)) {
           reservation = await library("reserve", space, { environmentId: params.environmentId, handoffFrom: v.ref }, signal);
         }
         if (reservation && (!action.reservation || !/^[a-f0-9]{32}$/.test(reservation.handoffId) ||
@@ -3399,7 +3447,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
           if (!hasThread(v)) fail(403, "Access to this computer is unavailable.");
           return { ref: visibleFile(v, ref).ref, spaceId: space };
         }
-        const move = direct(v) && v.stream?.projection()?.thread.handoff;
+        const move = hasThread(v) && v.stream?.projection()?.thread.handoff;
         if (move?.state === "departed" && same(ref, move) && !ref.fileId && !ref.messageId) return resolve(ref, space);
         if (catalog) return action("reference", { ref });
         if (!readable(ref)) fail(403, "Access to this computer is unavailable.");

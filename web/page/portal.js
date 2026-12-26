@@ -400,9 +400,9 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     const from = row => row.environmentId === view.environmentId && row.threadId === view.threadId;
     const row = nav.threads.find(from);
     if (other || !request || !nav.home || !row?.spaceId || row.unplaced) throw keepSpace();
-    if (row.originRef || view.archive || nav.assignments.some(a => a.helper && from(a.ref))) throw ended();
-    if (row.spaceId === "personal") return;
-    if (!view.moveAction?.reservation || !home.nav.handoffs) throw failure(409, t("Update Nostreka AI on this computer and Tet’s computer.",
+    if (nav.assignments.some(a => a.helper && from(a.ref))) throw ended();
+    if (row.spaceId === "personal" && !row.originRef) return;
+    if (!view.moveAction?.reservation || !home.nav.handoffs || (row.originRef && !home.nav.continuationsFollow)) throw failure(409, t("Update Nostreka AI on this computer and Tet’s computer.",
       "Zaktualizuj Nostreka AI na tym komputerze i komputerze Teta."));
     const handoffFrom = { environmentId: view.environmentId, threadId: view.threadId };
     const reservation = await request("reserve", { environmentId, spaceId: row.spaceId, handoffFrom }, signal);
@@ -472,8 +472,8 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     return id;
   }
 
-  async function prepareReply(view, { repeat, bytes = 0, ...params }, signal) {
-    const { host: home, archive } = view;
+  async function prepareReply(view, { repeat, bytes = 0, ...params }, signal, replaces) {
+    const { host: home, archive } = view, sent = params;
     const spaceId = chatSpace(view)?.id;
     if (!spaceId) throw failure(503, t("Tet is offline.", "Tet jest offline.") + draftStays());
     const environmentId = replyHost(archive);
@@ -482,7 +482,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     // Reach the host first. The home ties the chat to it for good.
     let id = await openReply(view, environmentId, undefined, signal);
     try {
-      const { context, contextFiles = [], ...ref } = await home.request("reserve", { environmentId, spaceId, archive }, signal);
+      const { context, contextFiles = [], ...ref } = await home.request("reserve", { environmentId, spaceId, archive, replaces }, signal);
       if (ref.environmentId !== environmentId || !ref.threadId) throw ended();
       const files = [];
       // Repeating the message that starts the thread stays a start, even when the thread turned up meanwhile.
@@ -504,7 +504,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
           const { bytes } = await home.request("call", { id: view.id, method: "openFile", params: { ref } }, signal);
           files.push({ name, mime, file: new Blob([bytes], { type: mime }) });
         }
-        params = { ...params, reservedThreadId: ref.threadId, archive: context };
+        params = { ...params, reservedThreadId: ref.threadId, archive: context, title: historyRow(archive)?.title };
       }
       if (repeat && (exists || repeat.create)) params.repeat = repeat;
       const { value } = await post("call", { id, method: "prepareSend", params }, signal);
@@ -515,6 +515,9 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       return { value };
     } catch (error) {
       void post("close", { id }).catch(() => {});
+      if (!replaces && error.message === "The thread that continued this conversation was deleted.") {
+        return prepareReply(view, { repeat, bytes, ...sent }, signal, { source: "seszat", environmentId, threadId: params.reservedThreadId });
+      }
       throw error;
     }
   }
@@ -931,7 +934,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     }
     const request = host.request;
     if (action === "call" && body.method === "respond" && host.route.service === "host" && body.params.handoff && !body.params.dismiss) {
-      if (view.archive || !view.threadId || view.threadId !== body.params.threadId || view.readOnly) throw ended();
+      if (!view.threadId || view.threadId !== body.params.threadId || view.readOnly) throw ended();
       const reservation = await reserveMove(view, body.params.environmentId, signal);
       if (request !== host.request || views.get(data.id) !== view) throw ended();
       body.params = { ...body.params, reservation };

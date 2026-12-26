@@ -284,19 +284,11 @@ export function sharedReference(tab) {
   if (view.threadTab) return null;
   const owner = hostFor(view.environmentId);
   if (!view.shared && owner && view.account !== owner.account) return null;
-  if (view.mode === "spaces" || view.item || view.originRef || (view.fileRef && !view.fileRef.fileId?.endsWith("-html"))) return null;
+  if (view.mode === "spaces" || view.item || (view.originRef && (view.mode || !view.threadId)) ||
+      (view.fileRef && !view.fileRef.fileId?.endsWith("-html"))) return null;
   if (view.attachmentId)
     return { environmentId: view.environmentId, attachmentId: view.attachmentId };
   if (!view.threadId) return null;
-  return { environmentId: view.environmentId, threadId: view.threadId };
-}
-
-// The conversation that browser tabs can join. Unlike a synced reference, it can continue an imported
-// chat. Such a view also keeps its originRef, which a synced tab would lose along with the older messages.
-export function browserThread(tab) {
-  const view = viewFor(tab);
-  if (!view?.originRef) return sharedReference(tab);
-  if (view.mode || view.threadTab || !view.threadId || !ownerOf(view)) return null;
   return { environmentId: view.environmentId, threadId: view.threadId };
 }
 
@@ -4796,8 +4788,8 @@ function installThreadMenu(win) {
     const canOrganize = () => current() && owner.threadMenu?.operate && !owner.threads.get(threadId).readOnly &&
       !view.sending && !view.resuming && !closing.has(view);
     const writable = () => canOrganize() && !owner.threads.get(threadId).recipient;
-    // The home ties an imported chat to this thread for good. Without it here, nobody could reply to that chat again.
-    const tied = !!view.originRef;
+    // An older home ties an imported chat to this thread for good. Without it here, nobody could reply to that chat again.
+    const tied = !!view.originRef && !catalog?.continuationsFollow;
     function organize(type, fields) {
       if (!canOrganize()) throw new Error("Conversation changed");
       return dispatch(owner, { type, threadId, ...fields });
@@ -4949,7 +4941,7 @@ function installBrowserAccess(win, pickThread) {
     const view = viewFor(tab);
     if (!view?.threadId) return null;
     const owner = ownerOf(view);
-    const threadId = browserThread(tab)?.threadId;
+    const threadId = sharedReference(tab)?.threadId;
     const thread = owner?.threads.get(threadId);
     if (!threadId || !activeBrowserRun(owner, threadId, thread?.activeRunId)) return null;
     return { tab, owner, threadId, runId: thread.activeRunId, title: thread.title };
@@ -4960,7 +4952,7 @@ function installBrowserAccess(win, pickThread) {
     if (!activeBrowserRun(owner, threadId, runId)) return;
     const epoch = browserGrantEpoch(owner, threadId, runId);
     const current = () => epoch.current() && !win.closed && tab.isConnected && !tab.closing && ownerOf(viewFor(tab)) === owner &&
-      browserThread(tab)?.threadId === threadId && activeBrowserRun(owner, threadId, runId);
+      sharedReference(tab)?.threadId === threadId && activeBrowserRun(owner, threadId, runId);
     if (!current()) return;
     const { promise, resolve } = Promise.withResolvers();
     const cancel = () => resolve(false);
@@ -5021,7 +5013,7 @@ function installBrowserAccess(win, pickThread) {
     popup.replaceChildren();
     if (menu.hidden) return;
     const owner = ownerOf(view);
-    const threadId = browserThread(tab)?.threadId;
+    const threadId = sharedReference(tab)?.threadId;
     const reason = view.threadTab && owner?.ready ? "child" : browserReason(owner, threadId);
     const access = owner && threadId && browserAccess(owner.environmentId, threadId);
     const actions = Object.values(browserActions(tab));
@@ -5078,7 +5070,7 @@ function installBrowserAccess(win, pickThread) {
       const key = JSON.stringify([environmentId, threadId]);
       if (catalog?.threadSpaces && catalog.threadSpaces[key] !== row.spaceId) return failed();
       const parent = openTabFor(win, owner, threadId) ?? openView(win, threadView(owner, thread), true);
-      if (browserThread(parent)?.threadId !== threadId) return failed();
+      if (sharedReference(parent)?.threadId !== threadId) return failed();
       return onPick(parent);
     });
   };

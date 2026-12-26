@@ -565,8 +565,20 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
     return atomic(() => {
       const result = sql.run`DELETE FROM lib_handoffs WHERE id=${handoffId} AND source=${json(source)} AND target=${json(target)}`;
       if (!result.changes) return false;
-      if (!arrived) sql.run`DELETE FROM lib_threads WHERE key=${json(target)} AND info IS NULL`;
+      if (arrived) moveContinuation(source, target);
+      else sql.run`DELETE FROM lib_threads WHERE key=${json(target)} AND info IS NULL`;
       return true;
+    });
+  }
+
+  // An imported chat goes along when the thread that continues it moves to another computer.
+  function moveContinuation(from, to) {
+    const source = json(threadRef({ ...from, source: 'seszat' })), target = json(threadRef({ ...to, source: 'seszat' }));
+    return atomic(() => {
+      const { changes } = sql.run`UPDATE lib_threads SET continuation=${target} WHERE continuation=${source}`;
+      if (changes) sql.run`INSERT OR IGNORE INTO lib_threads(key,spaceId,placedBy)
+        SELECT ${target},spaceId,placedBy FROM lib_threads WHERE key=${source}`;
+      return !!changes;
     });
   }
 
@@ -583,13 +595,14 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
     return row?.continuation ? JSON.parse(row.continuation) : null;
   }
 
-  function linkContinuation(ref, liveRef) {
+  // `replaces` names a thread its computer reported as deleted. Its ID can never start again.
+  function linkContinuation(ref, liveRef, replaces) {
     return atomic(() => {
       const thread = threadRef(ref);
       const live = threadRef(liveRef);
       check(thread.source !== 'seszat' && live.source === 'seszat');
       const existing = continuation(thread);
-      if (existing) return existing;
+      if (existing && !(replaces && json(existing) === json(threadRef(replaces)))) return existing;
       const s = spaceOf(thread);
       found(s);
       // Tet histories can converge on the same contact. Other archive continuations are exclusive.
@@ -1387,7 +1400,7 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
     return { space: space(id), status: storageStatus(id, { all: true }) };
   }
 
-  return { spaces, space, allSpaces, assignments, reserveHandoff, finishHandoff, handoffs, linkProjects, renameProject, createSpace, updateSpace, spaceDeletePreview, deleteSpace, move, assign, keep, unplaced, place, spaceOf, canRead, canReadRestored, page,
+  return { spaces, space, allSpaces, assignments, reserveHandoff, finishHandoff, moveContinuation, handoffs, linkProjects, renameProject, createSpace, updateSpace, spaceDeletePreview, deleteSpace, move, assign, keep, unplaced, place, spaceOf, canRead, canReadRestored, page,
     continuation, linkContinuation, importConversation, inventory, remove, threads, open, file, fileSize,
     search, readHit, items, item, documents, versions, versionHistory, note, save, undo,
     spaceFiles, reconcileSpaceFiles, storageBindings, storageStatus, setDefaultStorage, setSpaceStorage, recreateSpaceFolder, uncreatedSpaces, markSpaceFolderCreated };

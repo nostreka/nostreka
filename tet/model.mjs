@@ -2,8 +2,10 @@
 import { isProviderAvailable, PROVIDER_DISPLAY_NAMES, resolveInitialThreadModel, resolveProjectProviderInstanceEnabled } from "@seszat/contracts";
 import { fail } from "../shared/seszat.mjs";
 
-// Seszat runs application agents on these alone.
-const drivers = new Set(["codex", "claudeAgent"]);
+// Here Tet runs without a shell or files, and its tool-free work runs on the same model.
+const complete = new Set(["codex", "claudeAgent", "antigravity"]);
+// These can hold the conversation too, for a person who has or wants nothing else.
+const drivers = new Set([...complete, "acpRegistry", "fx", "kiro"]);
 
 export const sameModel = (a, b) => a?.instanceId === b?.instanceId && a?.model === b?.model;
 const nameOf = provider => provider.displayName || PROVIDER_DISPLAY_NAMES[provider.driver] || provider.instanceId;
@@ -26,20 +28,23 @@ export function createTetModel(db, home) {
       const model = provider?.models.find(m => m.slug === selection.model || m.aliases?.includes(selection.model));
       return model && { provider, model };
     };
-    const resolve = settings => resolveInitialThreadModel(settings, able, null, Date.now(), true).modelSelection;
-    let automatic = resolve(settings);
-    // New threads may start on a provider that cannot run Tet.
-    if (!find(automatic)) automatic = resolve({ ...settings, defaultModelSelection: null });
+    const resolve = (settings, providers) => resolveInitialThreadModel(settings, providers, null, Date.now(), true).modelSelection;
+    // New threads may start on a provider that cannot run Tet, or not all of it.
+    const automaticIn = providers => [settings, { ...settings, defaultModelSelection: null }]
+      .map(s => resolve(s, providers)).find(selection => providers.some(p => p.instanceId === selection?.instanceId) && find(selection));
+    const automatic = automaticIn(able.filter(p => complete.has(p.driver))) ?? automaticIn(able);
     return { able, find, automatic };
   }
 
   return {
-    // Nothing when no provider is ready. Seszat then names the problem.
-    async current() {
+    // Nothing when no provider is ready. Seszat then names the problem. It also picks the model for
+    // tool-free work when Tet's own provider cannot run any.
+    async current({ toolFree = false } = {}) {
       const { find, automatic } = await read();
-      if (!choice) return automatic ?? undefined;
-      if (!find(choice)) fail(409, `Tet’s model, ${choice.model}, is not available. Sign in to its provider on Tet’s host or choose another model in Settings.`);
-      return choice;
+      const selection = choice ?? automatic ?? undefined;
+      const found = find(selection);
+      if (choice && !found) fail(409, `Tet’s model, ${choice.model}, is not available. Sign in to its provider on Tet’s host or choose another model in Settings.`);
+      return toolFree && found && !complete.has(found.provider.driver) ? undefined : selection;
     },
     async settings({ choice: next } = {}) {
       const { able, find, automatic } = await read();
@@ -63,7 +68,7 @@ export function createTetModel(db, home) {
 
 // Every tool-free run of the home goes through here. The purpose is what its usage counts under.
 export async function toolFree(home, purpose, prompt, outputSchema, signal) {
-  const modelSelection = await home.model.current();
+  const modelSelection = await home.model.current({ toolFree: true });
   const answer = await home.client.rpc("server.runEphemeral", { prompt, outputSchema, ...(modelSelection && { modelSelection }) }, signal);
   home.usage.add(purpose, answer);
   return answer;

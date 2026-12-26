@@ -74,6 +74,14 @@ class SidebarSync {
   #remembered;
   #vaultRevision;
   #localGrant;
+  #desktopHosts = new Map();
+  desktopHost(id) {
+    const route = this.#desktopHosts.get(id);
+    const fleet = this.fleet;
+    return fleet && route?.owner === fleet.owner && route.device === fleet.recipient &&
+      this.#routes.some(r => r.id === id && !r.pending && r.host === route.host && r.device === route.device)
+      ? route.host : undefined;
+  }
   get canUnlockLocal() { return !managed && this.connected && !this.#local.denied && !!this.#local.localGrant; }
   get localUnlocked() { return !!this.#localGrant && !this.fleet; }
   hasLocalHost(id) { return this.#localGrant?.id === id; }
@@ -488,6 +496,7 @@ class SidebarSync {
   #forget() {
     clearTimeout(this.#timer);
     this.#unlock.abort();
+    this.#desktopHosts.clear();
     this.#unlock = new AbortController();
     this.#closeManagement();
     this.#client?.lock();
@@ -692,6 +701,13 @@ class SidebarSync {
         const fleet = this.fleet;
         const routes = await this.#client.routes(result);
         if (this.#stopping || this.fleet !== fleet) return;
+        // Only the opened envelope attests a desktop. The directory cannot add this permission.
+        this.#desktopHosts.clear();
+        for (const r of routes) {
+          if (fleet && r.device === fleet.recipient && r.side === "device" && r.service === "host" &&
+              r.desktop === true && r.fleetUnlocked && !r.web && r.expires === undefined)
+            this.#desktopHosts.set(r.id, { owner: fleet.owner, device: r.device, host: r.host });
+        }
         // Keep just this computer's permanent grant, without relay credentials or sessions.
         const operator = fleet && await localOperator().catch(() => null);
         const route = operator && routes.find(r => r.host === operator && r.side === "device" && r.service === "host" &&
@@ -1268,6 +1284,7 @@ class SidebarSync {
 
   lockFleet() {
     this.#unlock.abort();
+    this.#desktopHosts.clear();
     this.#unlock = new AbortController();
     this.#closeManagement();
     const forget = this.#forgetUnlock();
@@ -1532,6 +1549,7 @@ class SidebarSync {
     this.#failures = 0;
     this.#verified = null;
     this.#routes = [];
+    this.#desktopHosts.clear();
     this.#client.lock();
     this.#fleet = null;
     this.#latest = null;

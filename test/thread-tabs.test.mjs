@@ -40,7 +40,7 @@ function sidebar(restored = new Promise(() => {})) {
       deleteCustomTabValue(tab) { delete tab.saved; } } };
   context.allHosts = () => [...remotes.values()];
   context.createTetBrowser = runInNewContext(chrome("Tet") + "\ncreateTetBrowser", { pl: false });
-  const api = runInNewContext(chrome("") + "\n({ windows, remember, restore, forget, viewFor, mark, tabSpaceId, topLevelSpaces, moveTabToSpace, browserReason, status, activeBrowserRun, threadParent, closeThreadTabs," +
+  const api = runInNewContext(chrome("") + "\n({ windows, remember, restore, forget, claimBrowser, browserClaimedAt, viewFor, mark, tabSpaceId, topLevelSpaces, moveTabToSpace, browserReason, status, activeBrowserRun, threadParent, closeThreadTabs," +
     " tabLabelChanged, disconnected, registered, endAccess, homeRemoved, adoptThread, keepVisible, holdClose, canStopOnSettle, canClearThread, clearThread, closeSettled, showWork, refreshWork, tetView, persist, sessions," +
     " handle, bound, page, release, hostLabel, threadTabDescriptor, decorateState, receive, openNotice, openWaitingThread, listen(next) { bridge = next; }," +
     " sharedReference, sharedDestination, bindReference, canAutoOpenThread, remoteTabsFor, publicAddress, pickInvite, newRemoteTab })", context);
@@ -2174,4 +2174,31 @@ test("moveTabToSpace reports Tet offline when homeOffline is set", async () => {
   const moved = await api.moveTabToSpace(parent.ownerDocument.defaultView, parent, "nostreka", msg => notices.push(msg));
   assert.equal(moved, false);
   assert.deepEqual(notices, ["Tet must be online to move a thread."]);
+});
+
+test("late placement offers an active thread without claiming it until an explicit choice", () => {
+  const { api, context, owner, catalog, parent, add } = sidebar();
+  const thread = { id: "late", title: "Work", createdBy: "user", activeRunId: "run" };
+  const win = parent.ownerDocument.defaultView;
+  win.gBrowser.addTrustedTab = () => add(null);
+  owner.standingBrowserTabs = true;
+  owner.threads.set(thread.id, thread);
+  const offers = [];
+  context.offerAgentTabs = (source, threads, selected) => offers.push([source, ...threads, selected]);
+  api.refreshWork();
+  assert.equal(offers.length, 0);
+  catalog.threadSpaces[JSON.stringify([owner.environmentId, thread.id])] = "personal";
+  api.refreshWork();
+  const tab = win.gZenWorkspaces.allStoredTabs.at(-1);
+  assert.deepEqual(offers, [[owner, thread, undefined]]);
+  assert.equal(api.browserClaimedAt(tab), 0);
+  thread.activeRunId = null;
+  api.claimBrowser(tab);
+  assert.ok(api.browserClaimedAt(tab) > 0);
+  assert.equal(JSON.parse(tab.saved).browserClaimedAt, api.browserClaimedAt(tab));
+  assert.equal(offers.at(-1)[2], tab);
+  api.claimBrowser(tab);
+  assert.equal(offers.at(-1)[2], undefined);
+  api.claimBrowser(tab, true);
+  assert.equal(offers.at(-1)[2], tab);
 });

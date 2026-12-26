@@ -684,6 +684,7 @@ function receive(frame) {
       owner.threads = new Map(frame.threads.map(row => [row.id, row]));
       cancelOffline(owner);
       owner.ready = true;
+      owner.standingBrowserTabs = frame.standingBrowserTabs === true;
       owner.denied = false;
       callbacks.connected(owner);
       notify();

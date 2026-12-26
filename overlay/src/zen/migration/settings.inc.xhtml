@@ -124,6 +124,10 @@
         <label class="choice role-switch"><span data-pl="Odblokowuj Flotę automatycznie na tym komputerze">Unlock Fleet automatically on this computer</span><input type="checkbox" id="autoUnlock" role="switch" aria-describedby="autoUnlockHint"/></label>
         <p id="autoUnlockHint" data-pl="Każdy, kto używa tego profilu, otworzy Teta, wątki i pliki. O frazę zapytamy ponownie przy zmianie dostępu. „Zablokuj Flotę” czyści zapisane odblokowanie, a Synchronizacja wstrzymuje się osobno.">Anyone using this profile can open Tet, threads and files. We’ll ask for the passphrase again when access changes. Lock Fleet clears the saved unlock; Browser Sync pauses separately.</p>
       </div>
+      <div id="agentTabsChoice" hidden="hidden">
+        <label class="choice role-switch"><span data-pl="Otwieraj karty agentów w tej Nostrece">Open agent tabs in this Nostreka</span><input type="checkbox" id="agentTabs" role="switch" aria-describedby="agentTabsHint"/></label>
+        <p id="agentTabsHint" data-pl="Agenci ze wszystkich Twoich komputerów mogą bez pytania otwierać i obsługiwać tylko własne, izolowane karty. Wyjątki ustawisz w szczegółach komputera. Po wyłączeniu agenci od razu tracą podgląd i kontrolę, a karty zostają otwarte. Osobne zgody na dostęp do Twoich kart pozostają ważne.">Agents on all your computers can open and control only their own isolated tabs without asking. You can exclude a computer in its details. Turning this off immediately stops agents from viewing or controlling those tabs and leaves them open. Separate permissions for your personal tabs stay in effect.</p>
+      </div>
     </section>
     <section id="hardware" hidden="hidden">
       <div class="row">

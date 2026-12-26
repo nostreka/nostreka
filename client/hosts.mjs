@@ -404,7 +404,8 @@ export function connections({ emit, native, changed, saved, openHost = connectHo
             host.threads = merged;
             host.threadTabs.refresh([]);
             host.notices.refresh(current.threads, []);
-            emit("snapshot", { environmentId, threads: [...merged.values()], projects: host.projects });
+            emit("snapshot", { environmentId, threads: [...merged.values()], projects: host.projects,
+              standingBrowserTabs: host.config.environment.capabilities.standingBrowserTabs === true });
             changed(host);
           }
           if (archiveNeeded) {
@@ -436,7 +437,8 @@ export function connections({ emit, native, changed, saved, openHost = connectHo
           host.threadTabs.refresh(added);
           host.notices.refresh(current.threads, added);
           host.tabs?.refresh();
-          if (!early) emit("snapshot", { environmentId, threads: [...merged.values()], projects: host.projects });
+          if (!early) emit("snapshot", { environmentId, threads: [...merged.values()], projects: host.projects,
+              standingBrowserTabs: host.config.environment.capabilities.standingBrowserTabs === true });
           else if (added.length) emit("delta", { environmentId, threads: added, removed: [], projects: host.projects });
           host.shellCurrent = true;
           synced.resolve(true);

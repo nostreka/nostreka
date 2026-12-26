@@ -34,9 +34,11 @@ export function browserTabs(host, native, emit, { browserSocket, browserAllowed,
     for (const connection of connections) connection.lifetime.abort();
   }, { once: true });
 
-  function prepare({ threadId, runId, access, routeId: target, personalTab = false }) {
+  function prepare({ threadId, runId, access, routeId: target, personalTab = false, standing }) {
     if (!current({ threadId, runId }) || !["watch", "control"].includes(access) ||
         typeof personalTab !== "boolean" ||
+        (standing !== undefined && (host.config?.environment.capabilities.standingBrowserTabs !== true ||
+          personalTab || access !== "control" || !Number.isSafeInteger(standing?.claimedAt) || standing.claimedAt < 0)) ||
         (access === "watch" && !personalTab) ||
         !routeId || routeId !== target || !(host.personal || person) ||
         grants.get(threadId)?.started) fail(409, "Browser approval unavailable for this run.");
@@ -46,7 +48,7 @@ export function browserTabs(host, native, emit, { browserSocket, browserAllowed,
     const webSocketConstructor = browserSocket(targetBrowser);
     // The local tab binding stays in chrome. No tab identifier, URL or profile
     // information belongs in the remote socket proof or subscription.
-    grants.set(threadId, { ...targetBrowser, proof, personalTab, webSocketConstructor,
+    grants.set(threadId, { ...targetBrowser, proof, personalTab, standing, webSocketConstructor,
       controller: new AbortController(), expires: Date.now() + 60_000 });
     return targetBrowser;
   }
@@ -95,7 +97,7 @@ export function browserTabs(host, native, emit, { browserSocket, browserAllowed,
       void client.close().catch(() => {});
     }, { once: true });
     client.connect().then(() => serveTabs(host, { proof, scope }, native, emit, controller.signal, {
-      client, browserId, ready, expires, routes, release, lifetime: lifetime.signal, personalTab: grant.personalTab,
+      client, browserId, ready, expires, routes, release, standing: grant.standing, lifetime: lifetime.signal, personalTab: grant.personalTab,
       current: () => current(grant), stop: () => stop(grant),
       onReady: resume => { grant.resume = resume; },
     })).catch(() => {}).finally(() => stop(grant));
@@ -200,7 +202,7 @@ export async function serveTabs(host, credentials, native, emit, signal, grant) 
     try {
       let active;
       for await (const event of client.stream(WS_METHODS.subscribeBrowserTabs,
-        { ...credentials, operations: desktopOperations }, signal)) {
+        { ...credentials, operations: desktopOperations, ...(grant?.standing && { standing: grant.standing }) }, signal)) {
         if (signal.aborted) break;
         if (event.type === "connected") {
           if (active || (scope && (!grant.current() || Date.now() >= grant.expires))) break;

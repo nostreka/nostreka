@@ -193,6 +193,8 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       const id = assigned ? assigned.spaceId : placed?.get(key) ?? known?.threads.find(row => threadKey(row) === key)?.spaceId;
       const space = id && (known?.spaces.find(space => space.id === id) ?? (id === "personal" && { id }));
       if (space) return space;
+      // The home put it in a Space that this page doesn't know.
+      if (id && placing(home)) return null;
     }
   }
 
@@ -424,9 +426,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     const placed = key && (!nav.home || grants("tet").some(h => h.moves?.has(key)) ||
       nav.assignments.some(({ ref }) => threadKey(ref) === key));
     const resolved = placed ? lastSpace(view) : fromHistory;
-    view.space = resolved === null ? null : (resolved ?? view.space);
-    if (!view.space) throw failure(503, t("Tet is offline.", "Tet jest offline.") + draftStays());
-    return view.space;
+    return view.space = resolved === null ? null : (resolved ?? view.space);
   }
 
   // The work host that answers an imported chat: where it already continues, the chosen computer or the only one.
@@ -474,7 +474,8 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
 
   async function prepareReply(view, { repeat, bytes = 0, ...params }, signal) {
     const { host: home, archive } = view;
-    const spaceId = chatSpace(view).id;
+    const spaceId = chatSpace(view)?.id;
+    if (!spaceId) throw failure(503, t("Tet is offline.", "Tet jest offline.") + draftStays());
     const environmentId = replyHost(archive);
     if (params.method !== "send" || !environmentId) throw failure(409, "Cannot prepare this send.");
     closeReply(view);
@@ -960,7 +961,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     }
     if (action === "call" && host.route.service === "host" && view.archive && messages.includes(body.method)) {
       const space = chatSpace(view);
-      if (body.method !== "prepareSend" && excludesPersonalGuidance({ home: true, spaces: [space] }, { spaceId: space.id })) {
+      if (body.method !== "prepareSend" && (!space || excludesPersonalGuidance({ home: true, spaces: [space] }, { spaceId: space.id }))) {
         body.params = { ...body.params, excludePersonalGuidance: true };
       }
     } else if (action === "call" && host.route.service === "host" && grants("tet").length &&
@@ -1014,8 +1015,8 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
         starts: starts ? { environmentId: data.environmentId, spaceId: data.spaceId } : undefined,
         archive: archive ?? (["chatgpt", "backup"].includes(data.originRef?.source) ? data.originRef : undefined) });
       value.id = id;
-      // Later sends keep these rules even if the home goes away first. A missing Space is reported then.
-      if (archive) try { chatSpace(views.get(id)); } catch {}
+      // Later sends keep these rules even if the home goes away first.
+      if (archive) chatSpace(views.get(id));
     }
     if (action === "open" || action === "poll") {
       const fields = value.state ?? value.delta?.set;

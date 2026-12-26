@@ -10,6 +10,5 @@ export const heldProjects = (spaces, id) => {
   return spaces.filter(space => space.kataProject && space.parentId === id && (all || !space.archived));
 };
 
-// Work in an open Space goes on from the last catalog while the home is away, as in Personal.
-// Only the home can check access to any other Space.
+// Once access to the home ends, the web app still sends to threads in these Spaces, as in Personal, but to no others.
 export const isOpen = space => space.id === "personal" || !!(space.seesOthers && space.visibleToOthers);

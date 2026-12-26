@@ -292,6 +292,25 @@ test("without the Tet home threads in every Space take messages, and only Person
   assert.deepEqual(sent, [["forkThread", "thread", false]]);
 });
 
+// Catches the owner's Rules & Skills in a thread whose Space the page does not know, and a continued chat held back there.
+test("a thread in an unknown Space takes messages without Rules & Skills", { timeout: 10_000 }, async t => {
+  const { tet, nav, sent, open, call, refresh, known } = await placedPage(t);
+  nav.assignments = nav.assignments.map(row => row.ref.threadId === "closed" ? { ...row, spaceId: "gone" } : row);
+  nav.history = [];
+  await known(true);
+  const chat = { source: "chatgpt", environmentId: "home-env", threadId: "chat" };
+  const views = [await open("closed"), await open("closed", undefined, chat)];
+  for (const away of [false, true]) {
+    if (away) {
+      tet.mode = "offline";
+      refresh();
+      await known(false);
+    }
+    for (const id of views) await call(id);
+    assert.deepEqual(sent.splice(0), [["send", "closed", true], ["send", "closed", true]]);
+  }
+});
+
 // Catches a message that overtakes a connecting home, before anything says whether its Space may take it.
 test("a message waits for a home that has not yet placed its thread", { timeout: 10_000 }, async t => {
   const answer = Promise.withResolvers();

@@ -1521,8 +1521,8 @@ export class Connect {
         if (session && previousRoute) continue;
         const assignment = {
           scope: target.operator ? "executor" : "owner",
-          // Changing the default must leave every owner viewer connected.
-          placement: target.operator && browser.placement === "open" ? "open" : "existing-only",
+          // A web or phone session cannot read the default from Fleet, so its grant names it. Computers of the owner read Fleet.
+          placement: (target.operator || target.session) && browser.placement === "open" ? "open" : "existing-only",
           generation: generation + 1,
           ...(target.session && { session: sessionKinds[meta.kind] }),
         };

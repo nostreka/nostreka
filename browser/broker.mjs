@@ -209,8 +209,7 @@ export function browserBroker(worker, manage, onePassword) {
       const ref = namespace + ":" + id;
       let request;
       if (op === "personal" && personalTabs) {
-        // Placement governs executors. Every owner grant has "existing-only",
-        // so changing the default Browser never disconnects the person's tabs.
+        // Placement limits executors. For the owner it only names the default Browser.
         request = { op, as, url: body.url, ref };
       } else if (op === "open" && !owner) {
         if (assignment.placement !== "open" || body.assignment !== assignment.generation)

@@ -119,13 +119,14 @@ test("an invitation reads back who can see the page when its reply is lost", asy
   assert.deepEqual(await bind({ ...own, private: true }, true), { bound: null, sent: 0 });
 });
 
-test("web opens personal tabs on an owner browser grant whose placement is existing-only", () => {
+// Catches a new tab in the first Browser instead of the default one, and none at all under a grant that names no default yet.
+test("web opens personal tabs in the default Browser", () => {
   const portal = readFileSync(new URL("../web/page/portal.js", import.meta.url), "utf8");
   const fn = portal.match(/const browserNames = \(\) => \{[\s\S]*?\n  \};/)?.[0];
   assert.ok(fn, "browserNames helper missing in portal.js");
-  const list = runInNewContext(`${fn}\nbrowserNames()`, {
-    browsers: new Map([["browser-1", { host: "browser-1", browser: { scope: "owner", placement: "existing-only" } }]]),
-  });
-  assert.equal(list.length, 1);
-  assert.equal(list[0].opens, true);
+  const chosen = (...placements) => Array.from(runInNewContext(`${fn}\nbrowserNames()`, {
+    browsers: new Map(placements.map((placement, i) => ["browser-" + i, { browser: { scope: "owner", placement } }])),
+  }).filter(row => row.opens), row => row.id);
+  assert.deepEqual(chosen("existing-only", "open"), ["browser-1"]);
+  assert.deepEqual(chosen("existing-only"), ["browser-0"]);
 });

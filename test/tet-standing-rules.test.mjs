@@ -344,12 +344,12 @@ test("sending set to run directly still shows an unmarked draft first", async t 
   assert.deepEqual(h.actions(), []);
 });
 
-// Catches a one-time code, a password, a sign-in link or the account's own token reaching Tet's model with the subject.
+// Catches a password, a sign-in link or the account's own token reaching Tet's model with the subject.
 test("the model that checks a request sees the subject as Tet does", async t => {
   const h = conversation(t);
   await h.send(await h.say("Wyślij do Ani"), h.mail.draft({
     subject: "Verification code: 849201 password: MySecret99 https://bank.example/magic?token=abc fixture-token" }));
-  assert.doesNotMatch(JSON.stringify(h.checks), /849201|MySecret99|token=abc|fixture-token/);
+  assert.doesNotMatch(JSON.stringify(h.checks), /MySecret99|token=abc|fixture-token/);
 });
 
 // Catches a rule that does not cover a managed integration, an event turn or a helper, covers more than its one

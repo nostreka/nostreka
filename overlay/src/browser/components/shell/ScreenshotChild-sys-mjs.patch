@@ -1,0 +1,64 @@
+diff --git a/browser/components/shell/ScreenshotChild.sys.mjs b/browser/components/shell/ScreenshotChild.sys.mjs
+index 994cb1a..f968326 100644
+--- a/browser/components/shell/ScreenshotChild.sys.mjs
++++ b/browser/components/shell/ScreenshotChild.sys.mjs
+@@ -10,6 +10,50 @@ export class ScreenshotChild extends JSWindowActorChild {
+     return null;
+   }
+ 
++  async waitForNewTabRender() {
++    let uri = this.document.documentURI;
++    if (!uri.startsWith("about:newtab") && !uri.startsWith("about:home")) {
++      return;
++    }
++    let root = this.document.getElementById("root");
++    if (!root) {
++      return;
++    }
++    let timer;
++    let observer;
++    let timeout = new Promise(resolve => {
++      timer = this.contentWindow.setTimeout(resolve, 5000);
++    });
++    let rendered = (async () => {
++      let ready = () => root.querySelector("main") !== null;
++      if (!ready()) {
++        await new Promise(resolve => {
++          observer = new this.contentWindow.MutationObserver(() => {
++            if (ready()) {
++              observer.disconnect();
++              resolve();
++            }
++          });
++          observer.observe(root, { childList: true, subtree: true });
++        });
++      }
++      if (this.document.l10n?.ready) {
++        await this.document.l10n.ready;
++      }
++      await new Promise(resolve =>
++        this.contentWindow.requestAnimationFrame(() =>
++          this.contentWindow.requestAnimationFrame(resolve)
++        )
++      );
++    })();
++    try {
++      await Promise.race([rendered, timeout]);
++    } finally {
++      this.contentWindow.clearTimeout(timer);
++      observer?.disconnect();
++    }
++  }
++
+   async getDimensions() {
+     if (this.document.readyState != "complete") {
+       await new Promise(resolve =>
+@@ -17,6 +61,8 @@ export class ScreenshotChild extends JSWindowActorChild {
+       );
+     }
+ 
++    await this.waitForNewTabRender();
++
+     let { contentWindow } = this;
+ 
+     return {

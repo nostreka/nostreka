@@ -1,0 +1,58 @@
+diff --git a/browser/components/shell/HeadlessShell.sys.mjs b/browser/components/shell/HeadlessShell.sys.mjs
+index f043cc4..b830a62 100644
+--- a/browser/components/shell/HeadlessShell.sys.mjs
++++ b/browser/components/shell/HeadlessShell.sys.mjs
+@@ -4,6 +4,13 @@
+ 
+ import { HiddenFrame } from "resource://gre/modules/HiddenFrame.sys.mjs";
+ 
++const lazy = {};
++
++ChromeUtils.defineESModuleGetters(lazy, {
++  AboutNewTab: "resource:///modules/AboutNewTab.sys.mjs",
++  ExperimentAPI: "resource://nimbus/ExperimentAPI.sys.mjs",
++});
++
+ // Refrences to the progress listeners to keep them from being gc'ed
+ // before they are called.
+ const progressListeners = new Set();
+@@ -24,7 +31,29 @@ ChromeUtils.registerWindowActor("Screenshot", {
+   safeForUntrustedWebProcess: true,
+ });
+ 
+-function loadContentWindow(browser, url) {
++async function ensureAboutNewTabReady(uri) {
++  if (!uri?.schemeIs("about")) {
++    return;
++  }
++  let page = uri.filePath.toLowerCase();
++  if (page != "newtab" && page != "home") {
++    return;
++  }
++  // AboutNewTab.init() normally runs on browser-first-window-ready, which
++  // never fires for a windowless --screenshot invocation. Initialize the
++  // newtab resource mapping, and start Activity Stream when needed.
++  lazy.AboutNewTab.init();
++  if (
++    page == "newtab" &&
++    !Services.prefs.getBoolPref("browser.newtabpage.enabled", true)
++  ) {
++    return;
++  }
++  await lazy.ExperimentAPI.init();
++  await lazy.AboutNewTab.onBrowserReady();
++}
++
++async function loadContentWindow(browser, url) {
+   let uri = URL.parse(url)?.URI;
+   if (!uri) {
+     let err = new Error(`Invalid URL passed to loadContentWindow(): ${url}`);
+@@ -32,6 +61,8 @@ function loadContentWindow(browser, url) {
+     return Promise.reject(err);
+   }
+ 
++  await ensureAboutNewTabReady(uri);
++
+   const principal = Services.scriptSecurityManager.getSystemPrincipal();
+   return new Promise(resolve => {
+     let loadURIOptions = {

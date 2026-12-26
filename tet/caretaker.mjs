@@ -91,9 +91,9 @@ const purposes = {
 };
 
 export function brief({ reason, tasks, earlier = [] }, { space }) {
-  return `You take on ${tasks.length === 1 ? "a task" : tasks.length + " tasks"} for the caretaker of the Space "${space}". ` +
-    "The person agreed that this runs without them, and nobody watches this thread.\n\n" +
-    tasks.map(task => `- ${task.name}#${task.ref}: ${task.title}`).join("\n") + "\n\n" + purposes[reason] + "\n" +
+  return `${reason === "check" ? "You check" : reason === "review" ? "You look through" : reason === "release" ? "You release" : "You take on"} ${tasks.length === 1 ? "a task" : tasks.length + " tasks"} for the caretaker of the Space "${space}". ` +
+    "The person agreed that this runs without them, and nobody watches this thread.\n\n" + purposes[reason] + "\n\n" +
+    tasks.map(task => `- ${task.name}#${task.ref}: ${task.title}`).join("\n") + "\n\n" +
     (earlier.length ? "Earlier threads: " + earlier.join(", ") + "\n" : "") + (reason === "review" ? `
 Work by the skill \`nostreka-work\`, except for claiming. Leave alone what another thread has taken up meanwhile. Set no \`state\` in \`nostreka.now\`, and ask the person nothing.` : `
 Work by the skill \`nostreka-work\`. Claim the task with \`ntsk\` before you start. If a thread that is still at work holds it, leave it alone and finish here.
@@ -110,16 +110,20 @@ Before you end your turn, every task here is closed, paused at the person's word
 Write everything on the tasks in the language the person talks to their agents in, in plain words. Their rules and earlier threads show it. Older tasks may be in another one. If the person writes in this thread, follow them.`;
 }
 
-// The person finds the thread in their list by the name of the task.
-const threadTitle = ([task, ...more]) => task.title.slice(0, 100) + (more.length ? ` +${more.length}` : "");
+// Agents write in the person's language, so what they wrote tells which one it is.
+const polish = texts => texts.some(text => /[ąćęłńśźż]/i.test(text ?? ""));
+// The person finds the thread in their list by the name of the task. A visit says what it is for, because its tasks
+// are mostly done and would look like work that starts over.
+const visitNames = { check: ["Check", "Sprawdzenie"], release: ["Release", "Wydanie"], review: ["Review", "Przegląd"] };
+const threadTitle = (reason, [task, ...more]) => (visitNames[reason] ? visitNames[reason][+polish([task, ...more].map(task => task.title))] + ": " : "") +
+  task.title.slice(0, 100) + (more.length ? ` +${more.length}` : "");
 const again = (tasks, failed) => (failed ? "Your last turn failed" : "You ended your turn") + " and this is not settled yet: " +
   tasks.map(task => `${task.name}#${task.ref}`).join(", ") + ". Continue from where you stopped until each task is closed or its `nostreka.now` says " +
   "`decide`, `accept`, `release` or `waiting`. If you cannot go on, ask the person with `decide`.";
 const decided = "The person has answered. Their words are in `nostreka.now` and in the last comment on the task. Carry them out and see the task through as before.";
 // A thread the person leads gets their words the way they would have written them there.
 const words = (task, name) => task.text ? `> ${name}#${task.ref}: ${task.title}\n\n${task.text}` : `${name}#${task.ref}: ${decided}`;
-// Agents write in the person's language, so what they wrote last tells which one it is.
-const stuck = tasks => tasks.some(task => /[ąćęłńśźż]/i.test(task.text ?? ""))
+const stuck = tasks => polish(tasks.map(task => task.text))
   ? { text: "Opiekun próbował doprowadzić to do końca, ale praca za każdym razem stawała.", last: "Ostatni zapis: ", next: "Co z tym zrobić? Napisz, jak podejść do tego inaczej, albo zamknij zadanie." }
   : { text: "The caretaker tried to see this through, but the work kept stopping.", last: "Last note: ", next: "What should happen with it? Say how to approach it differently, or close the task." };
 
@@ -196,7 +200,7 @@ export function createCaretaker(db, { kata, spaces, projectsIn, readers, taskHos
         job.sent.push(job.message.id);
         job.message = undefined;
       } else {
-        const { ref, messageId } = await start(job.spaceId, { environmentId: job.environmentId, title: threadTitle(job.tasks), text: job.text, commandId: job.id, onReserved: own }, signal);
+        const { ref, messageId } = await start(job.spaceId, { environmentId: job.environmentId, title: threadTitle(job.reason, job.tasks), text: job.text, commandId: job.id, onReserved: own }, signal);
         own(ref);
         Object.assign(job, { ref, messageId, sent: [messageId], text: undefined });
       }

@@ -66,12 +66,19 @@ test("paired-host Tasks Connect bridge proxies ntsk over sync grant and fails cl
     if (req.method === "POST" && url.pathname === "/api/v1/projects") {
       return json(201, { project: { id: 2, uid: "01H00000000000000000000002", name: "created" } });
     }
+    if (req.method === "POST" && url.pathname === "/api/v1/projects/resolve") return json(200, { project });
     if (req.method === "GET" && url.pathname === "/api/v1/projects/1/issues/abcd") {
       return json(200, { issue, comments: [], links: [], labels: [] });
     }
     if (req.method === "POST" && url.pathname === "/api/v1/projects/1/issues/abcd/actions/claim") {
       issue.owner = "seszat";
       return json(200, { issue });
+    }
+    if (req.method === "POST" && url.pathname === "/api/v1/projects/1/issues/abcd/actions/delete") {
+      if (req.headers["x-kata-confirm"] !== "DELETE demo#abcd") {
+        return json(412, { status: 412, error: { code: "confirm_required", message: "this action requires X-Kata-Confirm" } });
+      }
+      return json(200, { issue, changed: true });
     }
     if (req.method === "GET" && url.pathname === "/api/v1/issues") return json(200, { issues: [] });
     if (req.method === "GET" && url.pathname === "/api/v1/audit/closes") return json(200, { rows: [] });
@@ -168,7 +175,7 @@ test("paired-host Tasks Connect bridge proxies ntsk over sync grant and fails cl
   assert.equal(seen.at(-1).threadHeader, "thread-abc-123");
 
   // Real bundled ntsk CLI reads projects over the bridge with zero manual token.
-  const { stdout } = await execFileAsync(NTSK_BIN, ["projects", "list", "--json"], {
+  const cli = {
     env: {
       PATH: process.env.PATH ?? "/usr/bin:/bin",
       HOME: hostHome,
@@ -178,9 +185,14 @@ test("paired-host Tasks Connect bridge proxies ntsk over sync grant and fails cl
       NTSK_TELEMETRY_ENABLED: "0",
       SESZAT_THREAD_ID: "thread-cli-99",
     },
-  });
+  };
+  const { stdout } = await execFileAsync(NTSK_BIN, ["projects", "list", "--json"], cli);
   const parsedProjects = JSON.parse(stdout);
   assert.equal(parsedProjects.projects[0].name, "demo");
+
+  // The daemon only moves an issue to the trash with the confirmation header the CLI sends.
+  const deleted = await execFileAsync(NTSK_BIN, ["--project", "demo", "delete", "abcd", "--force"], cli);
+  assert.match(deleted.stdout, /demo#abcd deleted/);
 
   // Project mutation succeeds and does not leak auth.
   const createRes = await fetch(`${desc.url}/api/v1/projects`, {

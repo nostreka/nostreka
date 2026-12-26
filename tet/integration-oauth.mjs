@@ -350,12 +350,12 @@ export function createOAuth({ fetch = undiciFetch, dispatcher = publicDispatcher
       });
     },
 
-    // RFC 7009, best effort: the caller has already deleted the grant, and some servers, GitHub's among them,
-    // offer no revocation. Only the endpoint approved at sign-in is used, authenticated the way the client
+    // RFC 7009. The caller deletes the grant from the home either way, so this only says what the provider did:
+    // "revoked", "failed" when it did not confirm, or "unsupported", as at GitHub and Microsoft. Only the endpoint approved at sign-in is used, authenticated the way the client
     // authenticates at the token endpoint.
     async revoke(grant) {
       try {
-        if (!grant?.revocationEndpoint) return;
+        if (!grant.revocationEndpoint) return "unsupported";
         const client = await clientFor(grant);
         const [token, hint] = grant.refreshToken ? [grant.refreshToken, "refresh_token"]
           : [grant.accessToken, "access_token"];
@@ -370,9 +370,10 @@ export function createOAuth({ fetch = undiciFetch, dispatcher = publicDispatcher
             body.set("client_secret", client.client_secret);
           }
         }
-        await requests(grant.serverOrigin).send(grant.revocationEndpoint, { method: "POST", headers, body });
+        const { ok } = await requests(grant.serverOrigin).send(grant.revocationEndpoint, { method: "POST", headers, body });
+        return ok ? "revoked" : "failed";
       } catch {
-        // Nothing to undo: the grant is gone from the home either way.
+        return "failed";
       }
     },
   };

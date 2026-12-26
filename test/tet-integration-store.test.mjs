@@ -207,6 +207,36 @@ test("a successful read clears a transient sign-in failure", async () => {
   }
 });
 
+// Catches a known write running unattended as a read, an older saved choice doing so after an update or turning into a
+// direct action, and a server the person added losing their own choice.
+test("a known write can't be a read, except on a server the person added", async () => {
+  using db = new DatabaseSync(":memory:");
+  const options = { db, fetch: server(() => true) };
+  let home = createIntegrations([], options);
+  const github = await home.rpc({ op: "add", source: "catalog", catalogId: "github", token: "fixture" });
+  const own = await home.rpc({ op: "add", source: "url", url, token: "fixture" });
+  const entry = async id => (await home.rpc({ op: "list" })).entries.find(entry => entry.id === id);
+  const save = async (id, tools) => {
+    const { revision, spaces, tools: before, observer } = await entry(id);
+    return home.rpc({ op: "update", id, revision, tools: { ...before, ...tools }, base: { spaces, tools: before, observer } });
+  };
+  // Before the first listing nobody knows the tools, as with a choice saved by an older version.
+  await save(github.id, { send: "read" });
+  home = createIntegrations([], options);
+  await assert.rejects(home.read("personal", github.id, "send"), { status: 403 });
+  assert.equal((await home.act("personal", github.id, "send", {}, null)).status, "pending");
+  const listed = await entry(github.id);
+  assert.equal(listed.tools.send, "confirm");
+  assert.deepEqual(listed.writes, ["send"]);
+  await assert.rejects(save(github.id, { send: "read" }), { status: 400 });
+  assert.equal((await save(github.id, { send: "act" })).tools.send, "act");
+  await home.rpc({ op: "test", id: own.id });
+  assert.equal((await save(own.id, { send: "read" })).tools.send, "read");
+  assert.equal((await home.read("personal", own.id, "send")).content[0].text, "Bearer [redacted]");
+  assert.deepEqual((await home.rpc({ op: "remove", id: github.id })).revocation,
+    { state: "kept", provider: "GitHub", url: "https://github.com/settings/tokens" });
+});
+
 // Catches actionable approvals lingering after a person disconnects or removes the integration.
 test("disconnect and remove expire pending actions immediately", async () => {
   using db = new DatabaseSync(":memory:");
@@ -351,7 +381,7 @@ test("OAuth callbacks, refresh and approval all follow the current connection", 
           return read().accessToken;
         });
       },
-      async revoke() { revoked++; },
+      async revoke() { revoked++; return "failed"; },
     };
   }
   const home = createIntegrations([], { db, createOAuth, fetch: server(value => value === "Bearer private-new") });
@@ -380,9 +410,9 @@ test("OAuth callbacks, refresh and approval all follow the current connection", 
   assert.equal(refreshed, 1);
   assert.notEqual(first.revision, (await signIn("bob")).revision);
   await assert.rejects(home.resolve(pending.actionId, true), { status: 409 });
-  await home.rpc({ op: "disconnect", id });
+  assert.deepEqual((await home.rpc({ op: "disconnect", id })).revocation, { state: "failed", provider: "example.test" });
   assert.equal(revoked, 1);
-  await home.rpc({ op: "remove", id });
+  assert.deepEqual(await home.rpc({ op: "remove", id }), { id, removed: true });
   assert.equal(db.prepare("SELECT count(*) AS n FROM tet_integration_clients").get().n, 0);
 });
 

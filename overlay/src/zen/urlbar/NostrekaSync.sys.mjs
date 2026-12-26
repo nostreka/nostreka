@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { setTimeout, clearTimeout } from "resource://gre/modules/Timer.sys.mjs";
 import {
-  allHosts, broker, canSwitch, chooseAfterRestart, connectRoutes, ensureClient, host, keepDrafts, localOperator, localOperators,
+  allHosts, broker, canSwitch, chooseAfterRestart, connectRoutes, ensureClient, draftOperators, host, localOperator, localOperators,
   managed, protectLocal, readLocal, usingConnect, withdrawHost,
 } from "./NostrekaHost.sys.mjs";
 import { Connect, fleetHosts } from "./NostrekaConnect.sys.mjs";
@@ -66,7 +66,7 @@ class SidebarSync {
   #watchingNetwork = false;
   #failures = 0;
   #working = false;
-  #leftServers = [];
+  #left = new Map();
 
   status = "off";
   pairingError = false;
@@ -158,7 +158,9 @@ class SidebarSync {
   get synced() { return { ...this.#local?.synced }; }
   get origin() { return this.#client?.origin; }
   // Servers this profile can return to without a new approval.
-  get leftServers() { return this.#leftServers; }
+  get leftServers() { return [...this.#left.keys()]; }
+  // Drafts and waiting messages for their computers stay until then.
+  get keptOperators() { return [...this.#left.values()].flat(); }
   // Whether Connect hosts can replace the original assignments after a restart.
   get hasVerifiedHosts() { return !!this.#local?.verified; }
   get canLeave() { return this.connected && this.status !== "denied"; }
@@ -286,21 +288,26 @@ class SidebarSync {
       clearTimeout(this.#timer);
     }, "quit-application-granted");
     const names = (await IOUtils.getChildren(PathUtils.profileDir)).map(path => PathUtils.filename(path));
-    this.#leftServers = names.map(name => /^nostreka-connect-device\.(.+)\.json$/.exec(name)?.[1])
-      .filter(Boolean).map(decodeURIComponent);
+    for (const name of names) {
+      const origin = /^nostreka-connect-device\.(.+)\.json$/.exec(name)?.[1];
+      if (!origin) continue;
+      const { operators } = await IOUtils.readJSON(PathUtils.join(PathUtils.profileDir, name)).catch(() => ({}));
+      this.#left.set(decodeURIComponent(origin), operators ?? []);
+    }
     await this.#load();
     // Leaving or returning stopped halfway. The current enrollment is complete, so its copy can go.
-    if (this.#leftServers.includes(this.origin)) await this.#dropLeft(this.origin);
+    if (this.#left.has(this.origin)) await this.#dropLeft(this.origin);
   }
 
   async #dropLeft(origin) {
-    this.#leftServers = this.#leftServers.filter(server => server !== origin);
+    this.#left.delete(origin);
     await IOUtils.remove(leftFile(origin), { ignoreAbsent: true }).catch(error => { console.error(error); });
   }
 
   async #load() {
     const { signal } = this.#unlock;
-    if (!(await IOUtils.exists(file))) return;
+    // An unlock without its enrollment is left from an interrupted change of the server.
+    if (!(await IOUtils.exists(file))) return this.#forgetUnlock();
     const { credentials, local } = readLocal((await IOUtils.readJSON(file)).value);
     this.#client = await Connect.restore(credentials, { checkSidebar });
     // A paired 0.1a5 manager may need to unlock another manager's vault.
@@ -386,7 +393,7 @@ class SidebarSync {
     return this.#run(async () => {
       if (this.#client || this.status !== "off") throw new Error("Already connected");
       const origin = URL.parse(server.trim())?.origin;
-      if (this.#leftServers.includes(origin)) return void await this.#return(origin);
+      if (this.#left.has(origin)) return void await this.#return(origin);
       ensureClient();
       this.#client = await Connect.begin(server, name.trim(), signal, { checkSidebar });
       this.#local = { active: false, joinPending: true, items: {}, revision: 0, issued: {} };
@@ -435,13 +442,16 @@ class SidebarSync {
         delete this.#local.pair;
         await this.#save();
       }
-      keepDrafts(origin);
+      const { signal } = this.#unlock;
+      const operators = draftOperators().filter(id => !this.keptOperators.includes(id));
       const { value } = await IOUtils.readJSON(file);
       const unlock = await IOUtils.readJSON(unlockFile).catch(() => null);
-      await this.#write(leftFile(origin), { value, unlock: unlock?.value });
+      await this.#write(leftFile(origin), { value, operators, unlock: unlock?.value });
       await IOUtils.remove(file);
       await IOUtils.remove(unlockFile, { ignoreAbsent: true }).catch(error => { console.error(error); });
-      this.#leftServers = [...this.#leftServers, origin];
+      // Another window locked Fleet meanwhile, so returning must ask for the passphrase.
+      if (signal.aborted) await this.#write(leftFile(origin), { value, operators });
+      this.#left.set(origin, operators);
       this.#forget();
       // Without this server only the original assignments can work after a restart.
       if (canSwitch) chooseAfterRestart(false);
@@ -451,7 +461,7 @@ class SidebarSync {
 
   returnTo(origin) {
     return this.#run(async () => {
-      if (this.connected || !this.#leftServers.includes(origin)) throw new Error("Leave the current server first.");
+      if (this.connected || !this.#left.has(origin)) throw new Error("Leave the current server first.");
       await this.#return(origin);
     });
   }
@@ -465,7 +475,9 @@ class SidebarSync {
       this.#client.cancel().catch(() => {});
       this.#forget();
     }
+    await IOUtils.remove(file, { ignoreAbsent: true });
     if (unlock) await this.#write(unlockFile, { value: unlock });
+    else await this.#forgetUnlock();
     await this.#write(file, { value });
     await this.#dropLeft(origin);
     ensureClient();

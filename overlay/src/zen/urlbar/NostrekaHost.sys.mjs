@@ -202,8 +202,7 @@ async function restoreSaved() {
   await broker("restoreSaved", { connect: await IOUtils.exists(fleetUnlock), signedOut, kept: callbacks.keptOperators() }).catch(() => {});
 }
 
-// Drafts and waiting messages for the computers of a server this profile left stay until it returns there.
-export const keepDrafts = server => callbacks?.keepDrafts(server);
+export const draftOperators = () => callbacks?.draftOperators() ?? [];
 
 async function saveRemotes(list) {
   if (managed) throw new Error();

@@ -339,7 +339,8 @@ if [[ -e $published ]]; then mv "$published" "$work/previous"; fi
 mv "$stage" "$published"
 stage=$published
 echo "Staged $stage"
-if [[ -z $mode ]]; then exit 0; fi
+if [[ $mode == --restage ]]; then echo 'Run ./build-seszat.sh --package to update the archive.'; fi
+if [[ -z $mode || $mode == --restage ]]; then exit 0; fi
 out=$root/build/archives
 mkdir -p "$out"
 file="$name-$key.tar.gz"

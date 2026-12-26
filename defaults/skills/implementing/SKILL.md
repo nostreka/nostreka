@@ -61,10 +61,10 @@ scope, and resolve the confirmed defects before delivery.
 The runtime and repository instructions own the delivery boundary. Continue
 through the authorized delivery path rather than stopping at an intermediate
 draft when delivery is in scope. Where full delivery authority is granted,
-continue through CI and merge; where confirmation is required before push,
-merge, or release, prepare the edits and checks and ask at that exact boundary.
-Limited requests, drafts and discardable experiments end at their stated
-boundary.
+continue through CI and merge, or hand over to the person's tool for that;
+where confirmation is required before push, merge, or release, prepare the
+edits and checks and ask at that exact boundary. Limited requests, drafts and
+discardable experiments end at their stated boundary.
 
 Track existing CI runs and pull requests by their run or revision identities,
 and fix failures caused by the change. When the person's rules name a tool that

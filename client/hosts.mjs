@@ -189,6 +189,9 @@ function projects(rows = []) {
   return rows.map(({ id, title, workspaceRoot, archivedAt }) => ({ id, title, workspaceRoot, archivedAt }));
 }
 
+// An expired session is no refusal. The same person can come back.
+export const refused = host => !!host.denied && !(Date.parse(host.person?.expiresAt) <= Date.now());
+
 export function draftAccount({ environmentId, url, person }) {
   return person && createHash("sha256").update(JSON.stringify([environmentId, url, person.subject])).digest("base64url");
 }
@@ -234,7 +237,7 @@ export function connections({ emit, native, changed, saved, openHost = connectHo
     const host = { ...spec, auth: {}, ready: false, denied: false, generation: null, restored: true, suspended: true,
       threads: new Map(), projects: [], close() {} };
     hosts.set(environmentId, host);
-    emit("registered", { environmentId, url, name, ownName, account, routeId });
+    emit("registered", { environmentId, url, name, ownName, account, routeId, operator: spec.browserOperator });
     showRestored(host);
   }
   function forgetRestored(routes) {
@@ -517,7 +520,7 @@ export function connections({ emit, native, changed, saved, openHost = connectHo
           host.onReady = null;
         }
         else keepLast(host, shellCurrent);
-        emit("disconnected", { environmentId, denied: current.denied, routeId });
+        emit("disconnected", { environmentId, denied: current.denied, lost: refused(current), routeId });
         changed(host);
         return;
       }
@@ -592,7 +595,7 @@ export function connections({ emit, native, changed, saved, openHost = connectHo
               host.onReady?.(false);
               host.controller.abort();
               void host.close();
-              emit("disconnected", { environmentId, denied: true, routeId });
+              emit("disconnected", { environmentId, denied: true, lost: refused(host), routeId });
               changed(host);
               return;
             }
@@ -626,7 +629,7 @@ export function connections({ emit, native, changed, saved, openHost = connectHo
     // Managed profiles have no local grant record. Keep their saved drafts
     // separate across people, even when they use the same host and thread.
     const account = host.account = spec.draftAccount ?? draftAccount(host);
-    emit("registered", { environmentId, url, name: host.name, ownName: name, account, routeId, loopback: spec.loopback });
+    emit("registered", { environmentId, url, name: host.name, ownName: name, account, routeId, operator: host.browserOperator, loopback: spec.loopback });
     if (saved) showRestored(host);
   }
 

@@ -57,8 +57,8 @@ freshness window or extra approval gate.
 
 Distinguish verified implementation from completed delivery. Follow the
 request's actual boundary and the runtime and repository instructions: where
-full delivery authority applies, verify through CI and merge; where explicit
-confirmation is required, stop at the prepared, verified change; analysis and
+full delivery authority applies, verify through CI and merge, or hand over to
+the person's tool for that; where explicit confirmation is required, stop at the prepared, verified change; analysis and
 experiments can have a narrower requested result.
 
 Report what passed, the relevant revision or artifact, and material limits.

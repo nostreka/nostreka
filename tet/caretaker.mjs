@@ -74,8 +74,8 @@ const purposes = {
     "outdated, with evidence. When you are not sure, leave it open. Rewrite only a title that would not tell the person what it is about three " +
     "months later. A title says what changes for people, without names from the code. Those belong in the description. " +
     "Correct a description that is no longer true, keeping the person's own words. Link tasks that belong together.",
-  release: "These changes are merged and wait for a release. When the project or the person leaves releases to a tool or a schedule, release nothing: " +
-    "check what is already out and set the rest to `waiting`. Otherwise release them together the way the project describes, once, then check each task in " +
+  release: "These changes are merged and wait for a release. What a tool or a schedule of the project or the person releases, leave to it: " +
+    "check what is already out and set the rest to `waiting`. Release everything else together the way the project describes, once, then check each task in " +
     "what you released. Look first whether a release already contains them or is under way. If a machine or an account you need is unavailable, " +
     "say so with `waiting`.",
 };

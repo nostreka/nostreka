@@ -20,4 +20,4 @@ People use Nostreka in the desktop browser, the web app and the [mobile app](htt
 
 # Releases
 
-A merged change does not need a release of its own. Nostreka AI, the fast browser channel and the nightly public browser are released on a schedule. Don't run `./updates/publish-channel.sh`, `./release.sh` or the release workflow after a merge unless you are asked to.
+A merged change does not need a release of its own. Nostreka AI, the fast browser channel and the nightly public browser are released on a schedule. Don't run `./updates/publish-channel.sh`, `./release.sh` or the **Release Nostreka AI** workflow after a merge unless you are asked to. A new worker for remote tabs is not on that schedule. [RELEASING.md](RELEASING.md#browser-runtime-for-remote-tabs) describes how to sign and publish it.

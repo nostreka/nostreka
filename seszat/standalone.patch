@@ -913,7 +913,7 @@ diff --git a/packages/provider-acp/src/server/adapter.ts b/packages/provider-acp
 index 07dfaba81f..6431316bb3 100644
 --- a/packages/provider-acp/src/server/adapter.ts
 +++ b/packages/provider-acp/src/server/adapter.ts
-@@ -2875,7 +2875,21 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
+@@ -2875,7 +2875,30 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
        function* (input: ProviderAdapter.ProviderAdapterOpenSessionInput) {
          // The workspace's own variables, such as the GitHub login for its repository, reach every
          // process the session starts: the agent, and the terminals it asks for.
@@ -925,10 +925,19 @@ index 07dfaba81f..6431316bb3 100644
 +        let runtimeOwnerEnvironment = ProviderAdapter.ownerTurnEnvironmentKey(input.runtimePolicy);
 +        const requireOwnerEnvironment = Effect.fnUntraced(function* (
 +          policy: ProviderAdapter.ProviderAdapterRuntimePolicy | undefined,
++          drainsOwedWake = false,
 +        ) {
 +          if (policy === undefined) return;
 +          const next = ProviderAdapter.ownerTurnEnvironmentKey(policy);
 +          if (next === runtimeOwnerEnvironment) return;
++          // The owner's own turn may run with older variables or none, so it never ends background
++          // work to get newer ones; a later turn restarts the runtime.
++          if (
++            Object.keys(ProviderAdapter.ownerTurnEnvironment(policy)).length > 0 &&
++            (drainsOwedWake || (yield* sessionHasPendingBackgroundWork))
++          ) {
++            return;
++          }
 +          workspaceEnvironment = ProviderAdapter.runtimePolicyEnvironment(policy);
 +          runtimeOwnerEnvironment = next;
 +          yield* Ref.set(runtimeRestartRequired, true);
@@ -936,15 +945,18 @@ index 07dfaba81f..6431316bb3 100644
          const readSessionMcpContext = (threadId: ThreadId | null) =>
            Object.keys(workspaceEnvironment).length === 0
              ? readMcpContext(threadId)
-@@ -12894,6 +12908,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
+@@ -12894,6 +12917,10 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                turnInput.runtimePolicy.ownerInstructions,
                Effect.succeed(acpIsProviderContinuationMessage(turnInput.message)),
              );
-+            yield* requireOwnerEnvironment(turnInput.runtimePolicy);
++            yield* requireOwnerEnvironment(
++              turnInput.runtimePolicy,
++              acpIsProviderContinuationMessage(turnInput.message),
++            );
              const restartedRuntime = yield* restartRuntimeAfterTeardownIfRequired(
                turnInput.threadId,
              );
-@@ -13992,6 +14007,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
+@@ -13992,6 +14019,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                        ),
                      ).pipe(Effect.tapError(() => restorePreviousItemIdentity));
                    }

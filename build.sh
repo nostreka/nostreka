@@ -133,11 +133,15 @@ cp client/view/{ui,integrations,sign-ins,usage,usage-data,computer-settings,mcp-
 read -r _ remote_tabs < client/remote-tabs.sha256
 {
   echo 'function pageScript() {'
+  # Desktop tabs have no worker watching paints. Agents see the whole page.
+  tar -xzOf "${SESZAT_INPUTS:-upstream}/$remote_tabs" "${remote_tabs%.tar.gz}/remote_tabs/play.js" |
+    sed 's/^const { remoteTabs: motion } = Cu.getGlobalForObject(Services)$/const motion = { moving: () => false }/'
   for file in map text login menu grab kept controls; do
     tar -xzOf "${SESZAT_INPUTS:-upstream}/$remote_tabs" "${remote_tabs%.tar.gz}/remote_tabs/$file.js"
   done
   echo '}'
 } > "$zen/src/zen/urlbar/NostrekaPageScript.js"
+grep -Fqx "const motion = { moving: () => false }" "$zen/src/zen/urlbar/NostrekaPageScript.js"
 cp docs/assets/fonts/{SchibstedGrotesk-Latin.woff2,OFL.txt} "$zen/src/zen/migration/"
 echo "Prepared $zen"
 if [[ "${1-}" == --prepare ]]; then

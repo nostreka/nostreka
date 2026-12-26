@@ -45,7 +45,7 @@ test("copy and re-verify the codec and Python closure including notices and the 
   const names = nativeLibraries(worker, sdk, read);
   assert.deepEqual(names, Object.keys(libraries).sort());
   for (const file of ["__init__.py", "home.py", "service.py", "browser.py", "gateway.py", "gecko.py",
-    "host.py", "pixels.py", "protocol.py", "tab.py", "capture.js", "changes.js", "controls.js", "dialogs.js", "downloads.js", "grab.js", "kept.js", "loads.js", "login.js", "map.js", "menu.js", "passkeys.js", "picker.js", "signins.js", "text.js", "uploads.py", "windows.js"]) {
+    "host.py", "pixels.py", "protocol.py", "tab.py", "capture.js", "changes.js", "controls.js", "dialogs.js", "downloads.js", "grab.js", "kept.js", "loads.js", "login.js", "map.js", "menu.js", "passkeys.js", "picker.js", "play.js", "signins.js", "text.js", "uploads.py", "windows.js"]) {
     writeFileSync(join(worker, "remote_tabs", file), "source");
   }
   writeFileSync(join(worker, "bench/fixture.html"), "fixture");
@@ -53,6 +53,10 @@ test("copy and re-verify the codec and Python closure including notices and the 
     "Native SHA256 " + "c".repeat(64), ...["Remote Tabs", "CPython", ...names].map(n => "=== " + n + " ===\nlicense")].join("\n");
   writeFileSync(join(worker, "NOTICES"), notices);
   verifyWorker(worker, read);
+  const play = join(worker, "remote_tabs/play.js");
+  rmSync(play);
+  assert.throws(() => verifyWorker(worker, read), /play\.js/);
+  writeFileSync(play, "source");
   writeFileSync(join(worker, "NOTICES"), notices.replace("=== libhwy.so.1 ===\nlicense", ""));
   assert.throws(() => verifyWorker(worker, read), /Missing notice for libhwy/);
   writeFileSync(join(worker, "NOTICES"), notices);

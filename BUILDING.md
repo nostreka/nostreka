@@ -37,7 +37,7 @@ export NOSTREKA_BUILD_CACHE="$HOME/.cache/nostreka/build"
 ./build-seszat.sh --upstream
 ```
 
-`SESZAT_INPUTS` shares pinned downloads. `NOSTREKA_BUILD_CACHE` shares a shallow Git repository for each pinned Zen commit and the three standalone Seszat packages for each set of [engine inputs](seszat/inputs.sh), builder, target and Node.js, npm and pnpm versions. Without it, engine packages stay in `build/packlab/cache` and Zen fetches directly from upstream. Each checkout owns its writable sources, dependencies, runtime and browser outputs. A warm package build still stages a fresh runtime. Run `python3 -B test/build-cache.py` to check reuse and recovery with local fixtures.
+`SESZAT_INPUTS` shares pinned downloads. `NOSTREKA_BUILD_CACHE` shares a shallow Git repository for each pinned Zen commit and the three standalone Seszat packages for each set of [engine inputs](seszat/inputs.sh), builder, target and Node.js, npm and pnpm versions. Without it, checkouts share engine packages in `~/.cache/nostreka/build` and Zen fetches directly from upstream. Each checkout owns its writable sources, dependencies, runtime and browser outputs. A warm package build still stages a fresh runtime. Run `python3 -B test/build-cache.py` to check reuse and recovery with local fixtures.
 
 ## Nostreka AI service
 

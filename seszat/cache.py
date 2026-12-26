@@ -13,7 +13,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 LAB = ROOT / "build/packlab"
-CACHE = Path(os.environ.get("NOSTREKA_BUILD_CACHE") or LAB / "cache").resolve()
+CACHE = Path(os.environ.get("NOSTREKA_BUILD_CACHE") or Path.home() / ".cache/nostreka/build").resolve()
 
 
 def digest(path, algorithm="sha256"):

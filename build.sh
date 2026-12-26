@@ -133,7 +133,7 @@ cp client/view/{ui,integrations,sign-ins,usage,usage-data,computer-settings,mcp-
 read -r _ remote_tabs < client/remote-tabs.sha256
 {
   echo 'function pageScript() {'
-  for file in map text login menu grab kept controls; do
+  for file in play map text login menu grab kept controls; do
     tar -xzOf "${SESZAT_INPUTS:-upstream}/$remote_tabs" "${remote_tabs%.tar.gz}/remote_tabs/$file.js"
   done
   echo '}'

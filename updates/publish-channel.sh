@@ -135,6 +135,9 @@ cd repo
 exec 8>../tree.lock
 python3 -c 'import fcntl; fcntl.flock(8, fcntl.LOCK_EX)'
 git checkout -q --detach "$sha"
+# Keep one Gecko tree, as releases do. One left from an earlier Zen pin takes over 10 GB.
+mkdir -p build
+find build -maxdepth 1 -name 'zen-*' ! -name "zen-$(cat zen.rev)" -exec rm -rf -- {} +
 updates/channel-host.sh </dev/null 8>&-
 REMOTE
     mkdir -p "$stage/browser/$target"

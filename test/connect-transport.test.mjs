@@ -626,3 +626,180 @@ test("a stream goes on without a round trip for each part", { timeout: 10_000 },
   assert.deepEqual(received.slice(0, -1), parts);
   assert.deepEqual(engine.acks.slice(parts.length), ['{"_tag":"Ack","requestId":"other"}']);
 });
+
+// A 222 KB response (such as getGuidance) must not hold up small replies or messages on a 1 Mbit/s, 600 ms link.
+test("a small reply overtakes a large response on a 1 Mbit/s 600 ms link while keeping per-id order", { timeout: 10_000 }, async t => {
+  const tick = await settledClock(t);
+  const { host, device } = await pair(t);
+  // Simulate a 1 Mbit/s (125 B/ms), 600 ms RTT (300 ms one-way) relay pipe with lane-0 priority.
+  function pipe(target) {
+    const queues = [[], []];
+    let busyUntil = 0, quick = 0, timer;
+    function pump() {
+      timer = null;
+      const now = Date.now();
+      if (now < busyUntil) { timer = setTimeout(pump, busyUntil - now); return; }
+      const priority = queues[0].length && (quick < 8 || !queues[1].length);
+      const queue = queues[priority ? 0 : 1];
+      if (!queue.length) return;
+      quick = priority ? quick + 1 : 0;
+      const packet = queue.shift();
+      const tx = Math.ceil(packet.length / 125);
+      busyUntil = now + tx;
+      setTimeout(() => target.receive(packet), tx + 300);
+      if (queues[0].length || queues[1].length) timer = setTimeout(pump, tx);
+    }
+    return packet => {
+      queues[packet[4] ? 1 : 0].push(packet);
+      if (!timer) pump();
+    };
+  }
+  host.forward = pipe(device);
+  device.forward = pipe(host);
+
+  const arrived = [];
+  const hostArrived = [];
+  device.channel.onmessage = msg => arrived.push({ id: msg.id, seq: msg.seq, at: Date.now(), len: msg.data?.length ?? 0 });
+  host.channel.onmessage = msg => hostArrived.push({ id: msg.id, at: Date.now() });
+
+  const start = Date.now();
+  const large = host.channel.send({ id: 1, seq: 1, data: "g".repeat(222_000) });
+  // Same request/socket after the large response must still arrive after it.
+  const sameSocket = host.channel.send({ id: 1, seq: 2, ok: true });
+  await tick(100);
+  // A small reply on another request and a message from the device both overtake the 222 KB response.
+  const smallReply = host.channel.send({ id: 2, seq: 1, ok: true });
+  const fromDevice = device.channel.send({ id: 3, text: "hello" });
+
+  for (let i = 0; i < 60 && (arrived.length < 3 || hostArrived.length < 1); i++) await tick(100);
+  await Promise.all([large, sameSocket, smallReply, fromDevice]);
+
+  assert.equal(arrived.length, 3);
+  assert.equal(hostArrived.length, 1);
+  // Small reply (id 2) overtakes the 222 KB response (id 1, seq 1).
+  assert.equal(arrived[0].id, 2);
+  assert.ok(arrived[0].at - start < 1000, `small reply took ${arrived[0].at - start} ms`);
+  // Same socket (id 1) preserves order: seq 1 (222 KB) before seq 2 (small).
+  assert.deepEqual(arrived.slice(1).map(m => [m.id, m.seq, m.len]), [[1, 1, 222_000], [1, 2, 0]]);
+  assert.ok(arrived[1].at > arrived[0].at);
+  assert.ok(hostArrived[0].at - start < 1000, `device message took ${hostArrived[0].at - start} ms`);
+});
+
+// Older phones, browsers and hosts do not advertise bulk JSON support and expect all JSON on lane 0.
+test("large JSON stays on lane 0 when the peer does not advertise bulk support", { timeout: 5000 }, async t => {
+  const grant = { id: random(), host: random(), device: random(), service: "host", secret: random() };
+  const host = {}, device = {};
+  const lanes = [];
+  function start(link, peer, side) {
+    const ready = Promise.withResolvers();
+    Object.assign(link, {
+      id: 1, nonce: random(), alive: () => !link.closed, useRelay() {},
+      signal: data => queueMicrotask(() => peer.signaled(data)),
+      forward: packet => {
+        if (side === "host" && packet[4] !== 0) lanes.push(packet[4]);
+        peer.receive(packet);
+      },
+      stop(code, reason) { link.closed = true; link.finish(code, reason); },
+    });
+    t.after(() => link.stop());
+    link.channel = encryptedChannel({ ...grant, side }, link, { Peer: null, onopen: ready.resolve });
+    return ready.promise;
+  }
+  const origStringify = JSON.stringify;
+  let stripped = false;
+  JSON.stringify = (value, ...rest) => {
+    if (!stripped && value && typeof value === "object" && value.hello === "device" && value.bulk === true) {
+      stripped = true;
+      const { bulk: _, ...legacy } = value;
+      return origStringify(legacy, ...rest);
+    }
+    return origStringify(value, ...rest);
+  };
+  try {
+    const both = Promise.all([start(host, device, "host"), start(device, host, "device")]);
+    host.connected(device.nonce);
+    device.connected(host.nonce);
+    await both;
+  } finally {
+    JSON.stringify = origStringify;
+  }
+  assert.equal(stripped, true);
+  host.relayed(true);
+  device.relayed(true);
+
+  const received = Promise.withResolvers();
+  device.channel.onmessage = msg => received.resolve(msg);
+  const payload = "z".repeat(40_000);
+  await host.channel.send({ id: 1, data: payload });
+  const msg = await received.promise;
+  assert.equal(msg.data, payload);
+  assert.deepEqual(lanes, []);
+});
+
+// Device commands (such as browser paste + key across IDs, or a large request + abort) must keep
+// lane-0 order, while a blocked binary reader must not stall large host JSON replies and alternating
+// sizes on one WebSocket must not pay a round trip on every switch.
+test("device order, active binary fallback and alternating socket sizes stay sound", { timeout: 10_000 }, async t => {
+  const tick = await settledClock(t);
+  const { host, device } = await pair(t);
+  // Plain FIFO 1 Mbit/s, 600 ms RTT pipe (no relay lane priority).
+  function fifo(target) {
+    const queue = [];
+    let busyUntil = 0, timer;
+    function pump() {
+      timer = null;
+      const now = Date.now();
+      if (now < busyUntil) { timer = setTimeout(pump, busyUntil - now); return; }
+      if (!queue.length) return;
+      const packet = queue.shift();
+      const tx = Math.ceil(packet.length / 125);
+      busyUntil = now + tx;
+      setTimeout(() => target.receive(packet), tx + 300);
+      if (queue.length) timer = setTimeout(pump, tx);
+    }
+    return packet => { queue.push(packet); if (!timer) pump(); };
+  }
+  host.forward = fifo(device);
+  device.forward = fifo(host);
+
+  // 1. Device large request + abort and large paste + next key across IDs arrive in exact order.
+  const hostSeen = [];
+  host.channel.onmessage = msg => hostSeen.push(msg.abort ? `abort:${msg.id}` : `${msg.kind}:${msg.id}`);
+  const req = device.channel.send({ id: 1, kind: "call", data: "a".repeat(30_000) });
+  const cancel = device.channel.send({ id: 1, abort: true });
+  const paste = device.channel.send({ id: 2, kind: "paste", data: "b".repeat(30_000) });
+  const key = device.channel.send({ id: 3, kind: "key" });
+  for (let i = 0; i < 30 && hostSeen.length < 4; i++) await tick(100);
+  await Promise.all([req, cancel, paste, key]);
+  assert.deepEqual(hostSeen, ["call:1", "abort:1", "paste:2", "key:3"]);
+
+  // 2. While a binary reader is blocked on lane 1, a large host JSON reply falls back to lane 0.
+  const releaseReader = Promise.withResolvers();
+  const deviceSeen = [];
+  device.channel.onbinary = async () => { await releaseReader.promise; };
+  device.channel.onmessage = msg => deviceSeen.push({ id: msg.id, seq: msg.seq, at: Date.now() });
+  const binStart = Date.now();
+  const bin = host.channel.sendBinary(99, new Uint8Array(1000).fill(1));
+  const jsonDuringBin = host.channel.send({ id: 10, seq: 1, data: "c".repeat(20_000) });
+  for (let i = 0; i < 15 && deviceSeen.length < 1; i++) await tick(100);
+  await jsonDuringBin;
+  assert.equal(deviceSeen.length, 1);
+  assert.equal(deviceSeen[0].id, 10);
+  assert.ok(deviceSeen[0].at - binStart < 1500, `JSON behind binary took ${deviceSeen[0].at - binStart} ms`);
+  releaseReader.resolve();
+  for (let i = 0; i < 15; i++) await tick(100);
+  await bin;
+
+  // 3. Alternating small and 20 KB messages on one socket stay in order without per-message RTT stalls.
+  deviceSeen.length = 0;
+  const altStart = Date.now();
+  const sends = [];
+  for (let i = 1; i <= 8; i++) {
+    sends.push(host.channel.send(i % 2 ? { id: 20, seq: i, ok: true } : { id: 20, seq: i, data: "d".repeat(20_000) }));
+  }
+  for (let i = 0; i < 40 && deviceSeen.length < 8; i++) await tick(100);
+  await Promise.all(sends);
+  assert.deepEqual(deviceSeen.map(m => m.seq), [1, 2, 3, 4, 5, 6, 7, 8]);
+  const altElapsed = deviceSeen.at(-1).at - altStart;
+  assert.ok(altElapsed < 3000, `alternating socket messages took ${altElapsed} ms`);
+});

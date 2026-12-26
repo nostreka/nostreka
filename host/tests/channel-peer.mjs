@@ -9,6 +9,18 @@ import { createInterface } from "node:readline";
 const { encryptedChannel } = await import(new URL("../../shared/channel.mjs", import.meta.url));
 const route = JSON.parse(process.argv[2]);
 const side = process.argv[3] ?? "device";
+if (process.argv.includes("--legacy-hello")) {
+  const stringify = JSON.stringify;
+  let stripped = false;
+  JSON.stringify = (value, ...rest) => {
+    if (!stripped && value && typeof value === "object" && value.hello === side && value.bulk === true) {
+      stripped = true;
+      const { bulk: _, ...legacy } = value;
+      return stringify(legacy, ...rest);
+    }
+    return stringify(value, ...rest);
+  };
+}
 const out = value => process.stdout.write(JSON.stringify(value) + "\n");
 const b64 = bytes => Buffer.from(bytes).toString("base64");
 let closed = false;

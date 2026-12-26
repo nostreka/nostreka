@@ -324,8 +324,6 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     return ref && placement.get(threadKey(ref)) || v.spaceId || "personal";
   }
 
-  const openSpace = id => id === "personal" || (knownSpaces.has(id) && isOpen(knownSpaces.get(id)));
-
   // A thread follows the Rules & Skills of Personal in every Space. The switches limit only what its agents find.
   const guided = id => id === "personal" || knownSpaces.has(id);
   const guidanceSpace = v => v.mode === "thread" ? "personal" : currentSpace(v);
@@ -471,10 +469,10 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     return rows;
   }
   // A chat continued on a work host only gets its older messages from the home.
-  // Only the home can put a new thread in a Space other than Personal.
+  // Only the home can put a new thread in a Space other than Personal. One that is there goes on without it, since
+  // its agent reaches other Spaces only through the home, which checks the switches itself.
   function needsHome(v) {
-    const space = currentSpace(v);
-    return v.mode !== "thread" || !(v.ref ? openSpace(space) : space === "personal") || (v.originRef && !(v.ref && pairedArchive(v)));
+    return v.mode !== "thread" || (!v.ref && currentSpace(v) !== "personal") || (v.originRef && !(v.ref && pairedArchive(v)));
   }
   function pairedArchive(v) {
     return imported(v) && (homeConfig?.remote || catalog?.tetOnly);
@@ -1551,7 +1549,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       }
       knownSpaces.clear();
       for (const v of views.values()) {
-        if (v.originRef || needsHome(v)) close(v.id, true, true);
+        if (v.originRef || needsHome(v) || currentSpace(v) !== "personal") close(v.id, true, true);
         else push(v);
       }
       emit("catalog", { catalog: null, lost });

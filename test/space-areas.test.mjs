@@ -307,16 +307,19 @@ test("a computer reports the repositories an agent works in until the home has p
   assert.equal(refusals, 1);
 });
 
-// Catches an open Space that stops working with the Tet home away, and a closed one that goes on without its check.
-test("only a thread in an open Space works without the Tet home", async t => {
+// Catches a thread that stops working with the Tet home away because of its Space, and a draft that starts outside its own.
+test("a thread in any Space works without the Tet home, and only a new one waits for it", async t => {
   const spaces = [["personal", true, true], ["open", true, true], ["hidden", true, false], ["closed", false, true], ["filed", true, true, true]]
     .map(([id, seesOthers, visibleToOthers, archived = false]) => ({ id, name: id, seesOthers, visibleToOthers, archived }));
   const ids = spaces.map(space => space.id);
   const host = { environmentId: "work", name: "Work", ready: true, generation: 1, projects: [],
     threads: new Map(ids.map(id => [id, { id, title: id }])), config: { environment: { capabilities: {} }, providers: [], settings: {} } };
   const ready = Promise.withResolvers();
-  const app = workspace({ hosts: new Map([["work", host]]), native() {}, emit: event => { if (event === "catalog") ready.resolve(); },
-    followThread: () => ({ stop() {}, focus() {}, promptSuggestion() {}, projection() {} }) });
+  const cleared = [];
+  const app = workspace({ hosts: new Map([["work", host]]), native() {}, emit(event, data) {
+    if (event === "catalog") ready.resolve();
+    if (data?.update?.type === "clear") cleared.push(data.id);
+  }, followThread: () => ({ stop() {}, focus() {}, promptSuggestion() {}, projection() {} }) });
   t.after(() => app.dispose());
   let away = false;
   const home = () => ({ owner: "me", homeEnvironmentId: "home", remote: true, async request({ method, params }) {
@@ -337,9 +340,13 @@ test("only a thread in an open Space works without the Tet home", async t => {
   assert.deepEqual(await blocked(), []);
   away = true;
   app.suspendHome();
-  assert.deepEqual(await blocked(), ["hidden", "closed", "draft"]);
+  assert.deepEqual(await blocked(), ["draft"]);
   // A new route to the same home, still without an answer.
   app.setHome(home());
   app.suspendHome();
-  assert.deepEqual(await blocked(), ["hidden", "closed", "draft"]);
+  assert.deepEqual(await blocked(), ["draft"]);
+  // Once access to the home ends, nothing says which Space a thread is in.
+  cleared.length = 0;
+  app.setHome(null);
+  assert.deepEqual(cleared, ["open", "hidden", "closed", "filed", "draft"]);
 });

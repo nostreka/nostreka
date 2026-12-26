@@ -8,7 +8,7 @@ set -euo pipefail
 unset CDPATH
 cd "$(dirname "$0")"
 root=$PWD
-release=1.2.78
+release=1.2.79
 tasks_release=0.2.2
 lab=$root/build/packlab
 mode=${1-}

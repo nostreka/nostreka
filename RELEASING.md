@@ -164,8 +164,10 @@ systemd-run --user --collect --unit=nostreka-release --same-dir -E PATH \
 ```
 
 If it stops, fix the cause and run it again. It keeps the build ID and skips finished work. Logs are
-in `build/release/<tag>/logs/`. Before step 3 nothing is public. A commit that needs a fix after that
-gets a new version.
+in `build/release/<tag>/logs/`. Before step 3 nothing is public. After it, the script only finishes the
+public version, even from a newer commit or after the build trees changed: it makes the missing
+installers from the published updates and builds nothing. Run it once more to release the newer commit.
+To leave a public version without installers, raise `displayVersion` instead.
 
 A build that changes only JavaScript, styles or assets reuses compiled code through ccache. A new Zen
 or Firefox version compiles everything once.

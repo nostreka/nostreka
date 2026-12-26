@@ -31,7 +31,7 @@ cd repo
 # Wait for them. Only this shell keeps the lock, not the background processes of a build.
 if [[ $1 == sources ]]; then exec 8>../sources.lock; else exec 8>../tree.lock; fi
 python3 -c 'import fcntl; fcntl.flock(8, fcntl.LOCK_EX)'
-if [[ $1 == build || $1 == test ]]; then
+if [[ $1 == build || $1 == installer || $1 == test ]]; then
   git fetch -q origin main
   git checkout -q --detach "$NOSTREKA_REVISION"
 fi
@@ -58,13 +58,33 @@ mkdir -p "$HOME/.cache"
 exec 9>"$HOME/.cache/nostreka-release.lock"
 flock -n 9 || die "Another browser release is running."
 
+# Once browsers can install this version, only its installers can be missing. Finish that release
+# from its own commit, even when main has moved on.
+published=$(gh api "repos/$repo/releases?per_page=60" \
+  --jq ".[] | select(.tag_name == \"$tag\" and (.draft | not)) | .target_commitish")
+sha=${published:-$sha}
+
+# Get back what an earlier run published, in case its files are gone.
+restore() {
+  local pair target
+  gh release download "$tag" --repo "$repo" --dir "$archives" \
+    --pattern "nostreka-$sha-source.tar.sha256" --pattern "*.tar.gz*" --pattern "*.dmg*"
+  for pair in Linux_x86_64-gcc3:linux-x64 Darwin_aarch64-gcc3:darwin-arm64; do
+    target="updates/browser/${pair%%:*}/nostreka"
+    gh release download "$tag" --repo "$repo" --dir "$archives/$target" --pattern "*-${pair#*:}-*.mar*"
+    gh api "repos/$repo/contents/$target/update.xml?ref=browser-updates" \
+      -H "Accept: application/vnd.github.raw+json" > "$archives/$target/update.xml"
+  done
+  build_id=$(sed -nE 's/.* buildID="([0-9]{14})".*/\1/p' "$archives/$target/update.xml")
+}
+
 # Both platforms share one build ID. An interrupted release keeps its own.
 built_sha=
 [[ ! -f $work/build ]] || read -r built_sha build_id < "$work/build"
 if [[ $built_sha != "$sha" ]]; then
   rm -rf -- "$work"
   mkdir -p "$archives" "$logs"
-  build_id=$(date -u +%Y%m%d%H%M%S)
+  if [[ -n $published ]]; then restore; else build_id=$(date -u +%Y%m%d%H%M%S); fi
   echo "$sha $build_id" > "$work/build"
 fi
 export NOSTREKA_REVISION=$sha
@@ -145,19 +165,24 @@ export NOSTREKA_GIT_REMOTE HOMEBREW_TAP_REMOTE
 
 say "$tag from ${sha:0:10}, build $build_id, updating from $previous"
 publish draft
-platform linux-x64 "$NOSTREKA_LINUX_HOST" Linux_x86_64-gcc3 & linux=$!
-platform darwin-arm64 "$NOSTREKA_MAC_HOST" Darwin_aarch64-gcc3 & mac=$!
-finish "$linux" "$mac"
+if [[ -z $published ]]; then
+  platform linux-x64 "$NOSTREKA_LINUX_HOST" Linux_x86_64-gcc3 & linux=$!
+  platform darwin-arm64 "$NOSTREKA_MAC_HOST" Darwin_aarch64-gcc3 & mac=$!
+  finish "$linux" "$mac"
+fi
 publish update
 say "live: browsers can install $version"
 
-installer() { # host, file
-  on "$1" installer > "$logs/$2.log" 2>&1
+installer() { # host, file, update target
+  local mar
+  ! (cd "$archives" && sha256sum --quiet -c "$2.sha256") 2>/dev/null || return 0
+  mar=$(basename "$archives/updates/browser/$3/nostreka/"*.mar)
+  on "$1" installer "$2" "$mar" > "$logs/$2.log" 2>&1
   collect "$1" "$2" ""
   collect "$1" "$2.sha256" ""
 }
-installer "$NOSTREKA_LINUX_HOST" "nostreka-$version-linux-x64.tar.gz" & linux=$!
-installer "$NOSTREKA_MAC_HOST" "nostreka-$version-darwin-arm64.dmg" & mac=$!
+installer "$NOSTREKA_LINUX_HOST" "nostreka-$version-linux-x64.tar.gz" Linux_x86_64-gcc3 & linux=$!
+installer "$NOSTREKA_MAC_HOST" "nostreka-$version-darwin-arm64.dmg" Darwin_aarch64-gcc3 & mac=$!
 finish "$linux" "$mac"
 say "installers ready"
 
@@ -179,7 +204,8 @@ if [[ -n $(git -C "$next" status --porcelain) ]]; then
   git -C "$next" checkout -q -b "after-$tag"
   git -C "$next" commit -q -S -a -m "Link browser $version and start the next version"
   git -C "$next" push -q --force origin "after-$tag"
-  url=$(gh pr create --repo "$repo" --head "after-$tag" --base main \
+  url=$(gh pr list --repo "$repo" --head "after-$tag" --json url --jq '.[].url')
+  [[ -n $url ]] || url=$(gh pr create --repo "$repo" --head "after-$tag" --base main \
     --title "Link browser $version and start the next version" \
     --body "Points the downloads and sources to [$tag](https://github.com/$repo/releases/tag/$tag) and raises the version, so the next release can start from \`main\`.")
   echo "$url"

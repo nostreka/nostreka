@@ -7,6 +7,14 @@ const file = process.env.NOSTREKA_UPDATE_CERT;
 const channel = process.env.NOSTREKA_UPDATE_CHANNEL || "nostreka";
 const target = "engine/toolkit/mozapps/update/updater/nostreka.der";
 const mozconfig = "engine/mozconfig";
+const brandingSource = "nostreka/firefox-branding.js";
+const brandingTarget = "engine/browser/branding/nostreka/pref/firefox-branding.js";
+const defaultIntervalPref = 'pref("app.update.interval", 3600);';
+const customChannelPrefs = [
+  'pref("app.update.interval", 300);',
+  'pref("app.update.badgeWaitTime", 0);',
+  'pref("app.update.backgroundMaxErrors", 20);',
+].join("\n");
 
 function validateChannel(value) {
   if (!/^[a-z0-9][a-z0-9._-]{0,63}$/.test(value) || value === "default") {
@@ -52,3 +60,12 @@ if (base || file) {
   }
   await rm(target, { force: true });
 }
+
+let branding = await readFile(brandingSource, "utf8");
+if (channel !== "nostreka") {
+  if (!branding.includes(defaultIntervalPref)) {
+    throw new Error(`Expected ${defaultIntervalPref} in ${brandingSource}.`);
+  }
+  branding = branding.replace(defaultIntervalPref, customChannelPrefs);
+}
+await writeFile(brandingTarget, branding);

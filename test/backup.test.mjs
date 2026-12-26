@@ -347,3 +347,213 @@ test("imported files are sent once, survive an interrupted export and return on 
   assert.equal(restore("old").status, 0);
   assert.deepEqual(restored("old"), expected);
 });
+
+// Catches orphaned files left in `files/` after messages are deleted, premature deletion of files still
+// referenced by either the home snapshot or any exported thread, and regressions on older storage hosts.
+test("unused backup files are removed only when neither home snapshot nor exported threads refer to them", async t => {
+  const dir = fs.mkdtempSync(join(tmpdir(), "home-prune-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  for (const name of ["tasks", "Backup", "Spaces", "fresh/tasks"]) fs.mkdirSync(join(dir, name), { recursive: true });
+  const root = join(dir, "Backup");
+  const store = createStorageStore({ home: join(dir, "storage"), hostId: "nas", storageRoots: [
+    { id: "data", path: join(dir, "Spaces") },
+  ], backupRoots: [{ id: "backup", path: root, stagingDir: join(dir, "staging") }] });
+  t.after(() => store.close());
+  const storage = channel(t, server => serveStorage(server, store, { hostId: "nas", backupWriter: true }), storageClient);
+  await storage.hello();
+
+  using ledger = new DatabaseSync(join(dir, "tasks/tasks.db"));
+  ledger.exec("CREATE TABLE issues(title)");
+  using db = new DatabaseSync(join(dir, "tet.sqlite"));
+  db.exec("PRAGMA journal_mode=WAL");
+  const lib = createLibrary(db, undefined, { storage: { tetDir: dir, localHostId: "home" } });
+  t.after(() => lib.spaceFiles.close());
+
+  const digest = bytes => hash("sha256", bytes);
+  const sharedBytes = randomBytes(1200);
+  const homeOnlyBytes = randomBytes(1300);
+  const threadOnlyBytes = randomBytes(1400);
+  const keepBytes = randomBytes(1500);
+  const sharedSha = digest(sharedBytes);
+  const homeOnlySha = digest(homeOnlyBytes);
+  const threadOnlySha = digest(threadOnlyBytes);
+  const keepSha = digest(keepBytes);
+
+  const addImported = (threadId, entries) => lib.importConversation({
+    source: "chatgpt", environmentId: "archive", threadId, title: threadId,
+    messages: entries.map(([id, text, bytes]) => ({
+      id, role: "user", author: "Test", createdAt: "2026-12-01T10:00:00Z", text,
+      files: bytes ? [{ id: `${id}-0`, name: `${id}.bin`, mime: "application/octet-stream", base64: bytes.toString("base64") }] : [],
+    })),
+  });
+  addImported("hist-keep", [["k1", "Keep home", keepBytes]]);
+  addImported("hist-drop", [["d1", "Drop home", homeOnlyBytes], ["s1", "Shared home", sharedBytes]]);
+
+  const attachments = new Map([
+    ["att-shared", sharedBytes],
+    ["att-thread", threadOnlyBytes],
+    ["att-keep", keepBytes],
+  ]);
+  let threadUpdatedAt = "2026-12-01T10:00:00.000Z";
+  let threadMessages = [
+    { id: "m1", threadId: "t1", role: "user", text: "Thread with files", createdAt: threadUpdatedAt, attachments: [
+      { id: "att-shared", name: "shared.bin", mimeType: "application/octet-stream" },
+      { id: "att-thread", name: "thread.bin", mimeType: "application/octet-stream" },
+      { id: "att-keep", name: "keep.bin", mimeType: "application/octet-stream" },
+    ] },
+  ];
+  const makeHost = () => {
+    const url = "https://synthetic.invalid";
+    return {
+      environmentId: "work", ready: true, name: "work", url,
+      fetch: async path => {
+        for (const [id, bytes] of attachments) if (path.includes(id)) return new Response(bytes);
+        return new Response("missing", { status: 404 });
+      },
+      client: {
+        httpBaseUrl: url,
+        getState: () => ({ phase: "connected", environmentId: "work", generation: 1 }),
+        getSessionState: () => ({ authenticated: true, scopes: ["orchestration:read"] }),
+        getDescriptor: () => ({ environmentId: "work" }),
+        rpc: (_, { resource }) => ({ relativeUrl: "/api/assets/a.b/" + resource.attachmentId + ".bin" }),
+        threads: {
+          list: () => [{ id: "t1", title: "Work", createdAt: "2026-12-01T10:00:00.000Z", updatedAt: threadUpdatedAt, modelSelection: {}, archivedAt: null }],
+          getSnapshot: () => ({
+            projection: {
+              thread: { id: "t1", title: "Work", createdAt: "2026-12-01T10:00:00.000Z", updatedAt: threadUpdatedAt, modelSelection: {}, archivedAt: null },
+              turnItems: [], visibleTurnItems: [], runs: [], runtimeRequests: [], providerSessions: [],
+              messages: threadMessages,
+            },
+          }),
+        },
+      },
+    };
+  };
+  const host = makeHost();
+  const call = channel(t, server => serveWork(server, ":memory:", "grant", host), workClient);
+  const client = { ...storage };
+  const work = { list: () => [host], call: (_, ...args) => call(...args), storage: { list: () => [], call: (_, fn) => fn(client) } };
+  const run = async () => {
+    const backup = createBackup(dir, { storageHostId: "nas", rootId: "backup" }, { hosts: new Map(), work, lib, changed() {} });
+    await backup.start();
+    await backup.close();
+    return backup.status();
+  };
+  const nextDay = () => {
+    const file = join(dir, "backup.json");
+    fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, "utf8")), snapshotAt: 1 }));
+  };
+  const storedFiles = () => fs.readdirSync(join(root, "files")).sort();
+
+  assert.equal((await run()).error, null);
+  assert.deepEqual(storedFiles(), [sharedSha, homeOnlySha, threadOnlySha, keepSha].sort());
+
+  // Removing both `threadOnly` and `shared` from the exported thread removes `threadOnly` immediately,
+  // while `shared` stays because `home/tet.sqlite` still refers to it.
+  threadUpdatedAt = "2026-12-01T11:00:00.000Z";
+  threadMessages = [
+    { id: "m1", threadId: "t1", role: "user", text: "Thread trimmed", createdAt: threadUpdatedAt, attachments: [
+      { id: "att-keep", name: "keep.bin", mimeType: "application/octet-stream" },
+    ] },
+  ];
+  assert.equal((await run()).error, null);
+  assert.deepEqual(storedFiles(), [sharedSha, homeOnlySha, keepSha].sort());
+
+  // Removing the imported conversation drops both `homeOnly` and `shared` on the next daily snapshot.
+  lib.remove({ source: "chatgpt", environmentId: "archive", threadId: "hist-drop" });
+  nextDay();
+  assert.equal((await run()).error, null);
+  assert.deepEqual(storedFiles(), [keepSha]);
+
+  // Even if `backup.json` is lost and the work host is offline, pruning preserves files referenced on disk.
+  fs.unlinkSync(join(dir, "backup.json"));
+  host.ready = false;
+  assert.equal((await run()).error, null);
+  assert.deepEqual(storedFiles(), [keepSha]);
+
+  // Re-attaching a previously pruned file uploads it again cleanly.
+  host.ready = true;
+  threadUpdatedAt = "2026-12-01T12:00:00.000Z";
+  threadMessages = [
+    { id: "m1", threadId: "t1", role: "user", text: "Thread re-added", createdAt: threadUpdatedAt, attachments: [
+      { id: "att-keep", name: "keep.bin", mimeType: "application/octet-stream" },
+      { id: "att-thread", name: "thread.bin", mimeType: "application/octet-stream" },
+    ] },
+  ];
+  assert.equal((await run()).error, null);
+  assert.deepEqual(storedFiles(), [keepSha, threadOnlySha].sort());
+
+  // Older storage hosts without `pruneBackup` do not break backups.
+  threadUpdatedAt = "2026-12-01T13:00:00.000Z";
+  threadMessages = [
+    { id: "m1", threadId: "t1", role: "user", text: "Thread trimmed again", createdAt: threadUpdatedAt, attachments: [
+      { id: "att-keep", name: "keep.bin", mimeType: "application/octet-stream" },
+    ] },
+  ];
+  client.pruneBackup = async () => { throw Object.assign(new Error("Unsupported storage action."), { status: 400 }); };
+  assert.equal((await run()).error, null);
+  assert.deepEqual(storedFiles(), [keepSha, threadOnlySha].sort());
+
+  // Once the storage host is updated, the pending prune runs on the next cycle.
+  client.pruneBackup = storage.pruneBackup;
+  assert.equal((await run()).error, null);
+  assert.deepEqual(storedFiles(), [keepSha]);
+
+  // If the storage host deletes a file during prune but the reply is lost, the next export refreshes its file list
+  // before trusting `sent`, so re-attaching that file uploads it again instead of leaving a broken reference.
+  threadUpdatedAt = "2026-12-01T14:00:00.000Z";
+  threadMessages = [
+    { id: "m1", threadId: "t1", role: "user", text: "Thread re-added before lost prune reply", createdAt: threadUpdatedAt, attachments: [
+      { id: "att-keep", name: "keep.bin", mimeType: "application/octet-stream" },
+      { id: "att-thread", name: "thread.bin", mimeType: "application/octet-stream" },
+    ] },
+  ];
+  assert.equal((await run()).error, null);
+  assert.deepEqual(storedFiles(), [keepSha, threadOnlySha].sort());
+  threadUpdatedAt = "2026-12-01T15:00:00.000Z";
+  threadMessages = [
+    { id: "m1", threadId: "t1", role: "user", text: "Thread trimmed before lost prune reply", createdAt: threadUpdatedAt, attachments: [
+      { id: "att-keep", name: "keep.bin", mimeType: "application/octet-stream" },
+    ] },
+  ];
+  client.pruneBackup = async (rootId, signal) => {
+    await storage.pruneBackup(rootId, signal);
+    throw Object.assign(new Error("Connection lost."), { status: 503 });
+  };
+  assert.equal((await run()).error, "Backup unavailable.");
+  assert.deepEqual(storedFiles(), [keepSha]);
+  client.pruneBackup = storage.pruneBackup;
+  threadUpdatedAt = "2026-12-01T16:00:00.000Z";
+  threadMessages = [
+    { id: "m1", threadId: "t1", role: "user", text: "Thread trimmed again", createdAt: threadUpdatedAt, attachments: [
+      { id: "att-keep", name: "keep.bin", mimeType: "application/octet-stream" },
+      { id: "att-thread", name: "thread.bin", mimeType: "application/octet-stream" },
+    ] },
+  ];
+  assert.equal((await run()).error, null);
+  assert.deepEqual(storedFiles(), [keepSha, threadOnlySha].sort());
+  threadUpdatedAt = "2026-12-01T17:00:00.000Z";
+  threadMessages = [
+    { id: "m1", threadId: "t1", role: "user", text: "Thread trimmed again", createdAt: threadUpdatedAt, attachments: [
+      { id: "att-keep", name: "keep.bin", mimeType: "application/octet-stream" },
+    ] },
+  ];
+  assert.equal((await run()).error, null);
+  assert.deepEqual(storedFiles(), [keepSha]);
+
+  // Restoring after pruning yields the remaining imported history and exported thread with intact hashes.
+  const fresh = join(dir, "fresh");
+  fs.copyFileSync(join(root, "home/tet.sqlite"), join(fresh, "tet.sqlite"));
+  fs.copyFileSync(join(root, "home/tasks.db"), join(fresh, "tasks/tasks.db"));
+  const res = spawnSync(process.execPath, ["--preserve-symlinks", "--preserve-symlinks-main",
+    "build/seszat/tet/restore.mjs", root, fresh], { encoding: "utf8" });
+  assert.equal(res.status, 0, res.stderr);
+  using restored = new DatabaseSync(join(fresh, "tet.sqlite"));
+  const restoredLib = createLibrary(restored);
+  const hist = restoredLib.open("personal", { source: "chatgpt", environmentId: "archive", threadId: "hist-keep" });
+  assert.equal(hist.messages[0].text, "Keep home");
+  assert.equal(digest(Buffer.from(restoredLib.file("personal", hist.messages[0].files[0].ref).base64, "base64")), keepSha);
+  const exported = restoredLib.open("personal", { source: "backup", environmentId: "work", threadId: "t1" });
+  assert.equal(exported.messages[0].text, "Thread trimmed again");
+  assert.equal(digest(Buffer.from(restoredLib.file("personal", exported.messages[0].files[0].ref).base64, "base64")), keepSha);
+});

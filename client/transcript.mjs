@@ -774,10 +774,11 @@ export async function findFile(client, ref) {
     if (!historyCursor || visited.has(historyCursor)) return;
     visited.add(historyCursor);
     const page = await client.threads.getHistoryPage(threadId, { cursor: historyCursor, throughEntryId: messageId });
-    if (page.detached) return;
+    // A targeted jump can land directly on an old attachment. Check that page
+    // for the exact message and source, without following a disconnected cursor.
     projection = { ...projection, messages: page.messages ?? [], visibleTurnItems: page.items,
       turnItems: page.items.map(row => row.item) };
-    historyCursor = page.hasMoreHistory ? page.nextCursor : null;
+    historyCursor = !page.detached && page.hasMoreHistory ? page.nextCursor : null;
   }
 }
 

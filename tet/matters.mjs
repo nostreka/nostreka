@@ -441,13 +441,15 @@ export function createMatters(db, {
         fail(400, "Add the thread separately from sending a message.");
       // Visibility belongs to the thread, independently of any run or pending question.
       // Keep the command receipt without waking a sleeping matter or touching its log.
-      return serial(id, () => {
+      return serial(id, async () => {
         const currentRow = matterRow(spaceId, id);
         if (!visible(spaceId)) fail(403, "Open the matter’s Space first.");
         const data = JSON.parse(currentRow.data);
         if (!["active", "delivered", "cancelled"].includes(currentRow.status) ||
             data.changes?.some(change => change.commandId === commandId)) fail(409, "This matter changed.");
         signal.throwIfAborted();
+        // A closed thread would not show among the person's open ones.
+        if (!added(data) && data.closed !== undefined) await control(spaceId, "settle", { ref: data.work.ref, settled: false }, signal);
         if (!added(data)) {
           note(id, "$.addCommandId", commandId);
           changed();
@@ -1921,8 +1923,42 @@ export function createMatters(db, {
         if (await sweep(row, signal)) mutated = true;
       } finally { checking.delete(row.id); }
     }
+    await closeFinished(signal);
     if (!signal.aborted) await events.check(signal);
     return mutated;
+  }
+
+  // A helper's thread closes once its work is over, and writing to it opens it again. An hour leaves time for a follow-up.
+  // A thread the person wrote in or added to their chats is theirs to close, and a question keeps it open.
+  // Tet answers a consultation's question within its own turn or never.
+  const closing = new Map(), closes = 20; // In one round, so that a long backlog holds nothing up.
+  function finished(row) {
+    const data = JSON.parse(row.data);
+    // Rows saved before matters had runs are over once they are no longer active.
+    if ((row.status === "active" || data.runs) && running(data)) return;
+    const run = data.runs?.find(run => run.runId === data.runId);
+    return data.work && !added(data) && !data.intervened && !JSON.parse(row.checkpoint)?.card && !openChanges(data) &&
+      (data.state !== "question" || data.consultation) && (!run || run.delivered) && now() - (data.endedAt?.at ?? 0) >= 60 * minute;
+  }
+  async function closeFinished(signal) {
+    let left = closes;
+    for (const row of sql.all`SELECT * FROM tet_matters WHERE kind='job' AND status IN ('active','delivered','cancelled')
+      AND data->>'$.closed' IS NOT COALESCE(data->>'$.runId','')`) {
+      if (signal.aborted) return;
+      if (queues.has(row.id) || closing.get(row.id) > now() || !finished(row)) continue;
+      if (!left--) return;
+      await serial(row.id, async () => {
+        const latest = get(row.id);
+        if (!latest || !finished(latest)) return;
+        const data = JSON.parse(latest.data);
+        closing.set(row.id, now() + 60 * minute);
+        const known = [data.work.messageId, ...(data.changes ?? []).filter(change => !change.returned && !change.stop)
+          .map(change => change.messageId ?? change.commandId)].filter(Boolean);
+        const result = await control(latest.spaceId, "settle", { ref: data.work.ref, known }, signal);
+        if (result?.settled) note(row.id, "$.closed", data.runId ?? "");
+        else if (result?.person) note(row.id, "$.intervened", true);
+      }).catch(() => {}); // A computer that is away or a thread that still has work is asked again later.
+    }
   }
 
   function nextDue(timed) {

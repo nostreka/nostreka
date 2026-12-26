@@ -46,11 +46,22 @@ async function openSpace(t, titles) {
       return threads.get(ref.threadId).result;
     },
     async adopt(s, { ref }) { world.adopted = ref.threadId; },
+    // The computer closes a thread unless the person wrote in it, pinned it or something still runs there.
+    async settle(s, { ref, known }) {
+      const { shell, wrote = [], pinned } = threads.get(ref.threadId);
+      world.asked = (world.asked ?? 0) + 1;
+      if (shell.activeRunId) throw Object.assign(new Error("Busy"), { status: 503 });
+      if (wrote.some(id => !known.includes(id))) return { settled: false, person: true };
+      if (pinned) return { settled: false };
+      shell.settledAt = new Date(clock.now).toISOString();
+      return { settled: true };
+    },
     async write(s, { ref, text, commandId }) {
       if (world.closed) throw Object.assign(new Error("Closed"), { status: 403 });
       sent.push({ id: ref.threadId, text, nudge: true });
       Object.assign(threads.get(ref.threadId), { result: { status: "working", runId: commandId } });
-      threads.get(ref.threadId).shell.activeRunId = commandId;
+      Object.assign(threads.get(ref.threadId).shell, { activeRunId: commandId, settledAt: null, latestUserAuthoredMessageAt: new Date(clock.now).toISOString() });
+      if (world.lose) throw Object.assign(new Error("Lost"), { status: 503 });
     },
   });
   let caretaker = open();
@@ -89,6 +100,8 @@ async function openSpace(t, titles) {
       caretaker.hide([item]);
       return item.hiddenHelper;
     },
+    closed: id => !!threads.get(id).shell.settledAt,
+    end: ref => tasks.request("POST", `${issues}/${ref}/actions/close`, { body: { actor: "agent", reason: "done", message: "Everything works and was checked on production.", evidence: [{ type: "external", account: "Checked by hand on production." }] } }),
     // The person writes in a thread.
     write: id => { threads.get(id).shell.latestUserAuthoredMessageAt = new Date(clock.now).toISOString(); },
     host: () => caretaker.read(space).host,
@@ -389,4 +402,87 @@ test("finished work goes in one go and busy threads keep theirs", () => {
   assert.deepEqual(plan({ mode: "act" }).at(-1), ["next", "k"]);
   assert.deepEqual(plan({ left: () => false }), [["answered", "j"], ["release", "ab"]]);
   assert.deepEqual(plan({ taken: new Set(["a", "b", "j"]) })[0], ["resume", "f"]);
+});
+
+// Catches finished threads that pile up on the computer, and a thread closed while it waits with its task or belongs to the person.
+test("a thread closes once its work is over and stays open while its task waits", { timeout: 30000 }, async t => {
+  const { refs, sent, threads, world, set, say, stop, answer, end, closed, hidden, mode, most, pass, restart } =
+    await openSpace(t, ["Done", "Waits", "Person's", "Pinned"]);
+  for (const ref of refs) await set(ref, { priority: 0 });
+  await most(4);
+  await mode("care");
+  const [done, waits, theirs, pinned] = refs.map(ref => sent.find(row => row.text.includes("#" + ref)).id);
+  await end(refs[0]);
+  await say(refs[1], { state: "decide", next: "Which one?" });
+  await end(refs[2]);
+  await end(refs[3]);
+  threads.get(theirs).wrote = ["first", "the person's"];
+  threads.get(done).wrote = ["first"];
+  threads.get(pinned).pinned = true;
+  await pass(minute);
+  assert.deepEqual([done, waits, theirs, pinned].map(closed), [false, false, false, false], "a thread at work stays open");
+  for (const id of [done, waits, theirs, pinned]) stop(id, "completed");
+  await pass(minute);
+  await pass(minute);
+  assert.deepEqual([done, waits, theirs, pinned].map(closed), [true, false, false, false]);
+  assert.deepEqual([hidden(done), hidden(theirs)], ["caretaker", undefined]);
+  // It asks about the pinned one again only later, and never about the others.
+  const { asked } = world;
+  await pass(minute);
+  assert.equal(world.asked, asked);
+  await pass(hour);
+  assert.equal(world.asked, asked + 1);
+  // What the person opens again stays open.
+  threads.get(done).shell.settledAt = null;
+  await restart();
+  await pass(hour);
+  assert.equal(closed(done), false);
+  // The answer goes to the thread that waited, and that one closes with its task, also after the caretaker is switched off.
+  await answer(refs[1], "The blue one.");
+  await pass(minute);
+  assert.deepEqual([sent.at(-1).id, sent.at(-1).nudge], [waits, true]);
+  await end(refs[1]);
+  stop(waits, "completed");
+  await mode("off");
+  await pass(minute);
+  await pass(minute);
+  assert.equal(closed(waits), true);
+});
+
+// Catches a thread that waits for a release for ever although another one has released the change.
+test("a thread closes when another one takes its task up", { timeout: 30000 }, async t => {
+  const { refs, sent, set, say, stop, closed, mode, pass } = await openSpace(t, ["Merged"]);
+  await set(refs[0], { priority: 0 });
+  await mode("care");
+  await say(refs[0], { state: "release", text: "Merged." });
+  stop(sent[0].id, "completed");
+  await pass(minute);
+  await pass(minute);
+  assert.equal(closed(sent[0].id), false);
+  await pass(3 * hour);
+  assert.equal(sent.length, 2);
+  await pass(minute);
+  assert.deepEqual(sent.map(row => closed(row.id)), [true, false]);
+});
+
+// Catches the caretaker's own message, whose receipt was lost, passing for the person's and keeping the thread open for ever.
+test("a message with a lost receipt stays the caretaker's", { timeout: 30000 }, async t => {
+  const { refs, sent, world, set, say, stop, answer, end, closed, hidden, mode, pass } = await openSpace(t, ["Asked"]);
+  await set(refs[0], { priority: 0 });
+  await mode("care");
+  await say(refs[0], { state: "decide", next: "Which one?" });
+  stop(sent[0].id, "completed");
+  await pass(minute);
+  await pass(10 * minute);
+  await answer(refs[0], "The blue one.");
+  world.lose = true;
+  await pass(minute);
+  world.lose = false;
+  await pass(minute);
+  assert.equal(hidden(sent[0].id), "caretaker");
+  await end(refs[0]);
+  stop(sent[0].id, "completed");
+  await pass(minute);
+  await pass(minute);
+  assert.equal(closed(sent[0].id), true);
 });

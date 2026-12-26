@@ -58,6 +58,11 @@ ntsk --project <project> meta set <ref> nostreka.now --json-value \
   `accept` (ready for the person to try).
 - `text` says in one to three sentences what works, what does not and since
   when. `next` says what comes next.
+- When a wait has a known time to check again, set `state` to `waiting`
+  and include `"wakeAt":"2026-12-27T03:00:00Z"` with the actual UTC time.
+  Keep `at` as the time of the update. The caretaker reads `wakeAt` from
+  the task, never from the prose. Remove or replace it when the wait changes.
+  Leave it out for a release that will report back on its own.
 - For `decide` write one question with your recommendation. If the wish is old,
   first remind the person when and what they asked for. Before you call it
   outdated, check what does that job now.
@@ -66,7 +71,7 @@ ntsk --project <project> meta set <ref> nostreka.now --json-value \
 - The person reads this without opening anything else. Say what a finding or
   another ticket is about instead of giving only its reference.
 - A result from CI or an app store is a fact to wait for. A planned release
-  is an arrangement. Question it when the ticket is first in line.
+  is an arrangement. Verify every required part before calling the task ready.
 - `answered` means the person has decided. Their words are in `text` and in
   the last comment. Follow them and set `working` when you take it up.
 - The label `needs-decision` shows the ticket as waiting for the person
@@ -88,8 +93,10 @@ another thread only when it has a step to take, never just to inform it.
 
 ## When the person asks how things stand
 
-Call `space_status`. The home keeps the answer ready, so don't read threads
-or task lists for it. Look closer only at what they ask about next.
+Call `space_status`. For long sections use `byStage` for counts. Pass
+`nextOffset` as `offset` to see the next page of open tasks. Check all
+pages for decisions, approvals and outdated waits before ruling them out.
+The home keeps the answer ready, so don't read threads or task lists for it.
 
 - Start with one sentence: whether anything needs them or has got stuck. Then
   name what waits for them, what stands still and what goes on by itself.
@@ -98,9 +105,10 @@ or task lists for it. Look closer only at what they ask about next.
   for tasks that only wait to be checked or released.
 - Say what a task is about and link its title with the `link` you got. The
   link shows its state, so leave out its reference and stage.
-- Name a wait that no longer has a reason, such as one for a release that is
-  out. Correct the task's `nostreka.now` to `check`, so that the caretaker
-  takes it up.
+- Name a wait that no longer has a reason. Before changing it to `check`,
+  confirm that every required release is out and the task still waits.
+  Keep its verification steps and use `--if-match` with the issue revision
+  you read so a newer decision wins.
 - Say it when the status is incomplete.
 
 When several tasks wait for the same choice, ask the person once and say

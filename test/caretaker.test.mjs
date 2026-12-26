@@ -72,7 +72,7 @@ async function openSpace(t, titles) {
     fs.rmSync(dir, { recursive: true, force: true });
   });
   return {
-    refs, sent, threads, world,
+    refs, sent, threads, world, clock,
     say: (ref, now) => tasks.request("POST", `${issues}/${ref}/metadata`, { body: { actor: "agent", patch: { "nostreka.now": { at: new Date(clock.now).toISOString(), ...now } } } }),
     set: (ref, set) => kata.change([studio], [{ project: studio.id, ref, set }], t.signal),
     answer: (ref, text) => kata.answer(studio, { ref, action: "answer", text }, t.signal),
@@ -395,7 +395,6 @@ test("a lot of finished work is checked side by side", { timeout: 30000 }, async
   await most(5);
   for (const ref of refs.slice(0, 12)) await say(ref, { state: "check" });
   await mode("care");
-  await pass(61 * minute);
   const seen = i => refs.filter(ref => sent[i].text.includes("#" + ref + ":"));
   assert.deepEqual(sent.map((_, i) => seen(i).length), [5, 5]);
   await say(refs[12], { state: "check" });
@@ -415,10 +414,51 @@ test("finished work goes in one go and busy threads keep theirs", () => {
     task("j", "answered", 0), task("k", "ready", 9), task("l", "ready", 9, { priority: 0, children: { open: 1, total: 2 } }), task("m", "decide", 90)];
   const plan = more => planWork(tasks, { mode: "care", now, active: row => !!row.busy, left: () => true, ...more })
     .map(({ reason, tasks }) => [reason, tasks.map(row => row.uid).join("")]);
-  assert.deepEqual(plan(), [["answered", "j"], ["release", "ab"], ["resume", "f"], ["check", "cdi"]]);
+  assert.deepEqual(plan(), [["answered", "j"], ["release", "ab"], ["resume", "f"], ["check", "icde"]]);
   assert.deepEqual(plan({ mode: "act" }).at(-1), ["next", "k"]);
   assert.deepEqual(plan({ left: () => false }), [["answered", "j"], ["release", "ab"]]);
   assert.deepEqual(plan({ taken: new Set(["a", "b", "j"]) })[0], ["resume", "f"]);
+});
+
+test("a dated wait survives a restart and only becomes eligible at its deadline", { timeout: 30000 }, async t => {
+  const { refs, clock, say, set, join, mode, restart, pass, stage, work } =
+    await openSpace(t, ["Soon", "Later", "Paused", "Busy", "Bad date", "Stopped"]);
+  const wakeAt = new Date(clock.now + 5 * minute).toISOString();
+  for (const ref of refs) await say(ref, { state: "waiting", wakeAt });
+  await say(refs[1], { state: "waiting", wakeAt: new Date(clock.now + 48 * hour).toISOString() });
+  await set(refs[2], { paused: true });
+  await join(refs[3], "busy", { activeRunId: "active" });
+  await say(refs[4], { state: "waiting", wakeAt: "tomorrow" });
+  await join(refs[5], "stopped", { status: "cancelled" });
+  assert.equal((await stage(refs[0])).wakeAt, wakeAt);
+  assert.equal((await stage(refs[4])).wakeAt, undefined);
+  await mode("care");
+  await restart();
+  await pass(5 * minute - 1);
+  assert.deepEqual(work(), []);
+  await pass(1);
+  assert.deepEqual(work(), [[refs[0]]]);
+  await pass(25 * hour);
+  assert.deepEqual(work(), [[refs[0]], [refs[4]]]);
+});
+
+test("ready checks share the Space limit, oldest first, without starting any twice", { timeout: 30000 }, async t => {
+  const { refs, clock, say, most, mode, pass, sent, work, stop, end, restart } =
+    await openSpace(t, Array.from({ length: 12 }, (_, i) => "Ready " + i));
+  for (const [i, ref] of refs.slice(0, 11).entries()) await say(ref, { state: "check", at: new Date(clock.now - (12 - i) * minute).toISOString() });
+  await say(refs[11], { state: "waiting", wakeAt: new Date(clock.now + minute).toISOString() });
+  await most(2);
+  await mode("care");
+  assert.deepEqual(work(), [refs.slice(0, 5), refs.slice(5, 10)]);
+  await restart();
+  await pass(minute);
+  assert.equal(sent.length, 2);
+  for (const ref of refs.slice(0, 5)) await end(ref);
+  stop(sent[0].id, "completed");
+  await pass(minute);
+  await pass(minute);
+  assert.deepEqual(work(), [refs.slice(5, 10), refs.slice(10)]);
+  assert.equal(sent.length, 3);
 });
 
 // Catches finished threads that pile up on the computer, and a thread closed while it waits with its task or belongs to the person.

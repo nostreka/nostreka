@@ -605,7 +605,8 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
   }
 
   // Without a name it is the Space of the conversation that asks. A project answers for itself.
-  async function agentSpaceStatus(caller, { space: query }, signal) {
+  async function agentSpaceStatus(caller, { space: query, offset = 0 }, signal) {
+    if (!Number.isSafeInteger(offset) || offset < 0) fail(400, "Invalid task offset.");
     const row = query === undefined ? caller : findAgentSpace(caller, query);
     const holder = row.parentId ?? row.id;
     const projects = row.kataProject ? [row] : projectsIn(row.id).filter(agentSees(caller));
@@ -627,7 +628,7 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
       .sort((a, b) => Date.parse(b.thread.updatedAt) - Date.parse(a.thread.updatedAt)).map(({ thread, hiddenHelper }) => ({ threadId: thread.id, title: thread.title,
       status: thread.pendingRuntimeRequest ? "asks the person" : busy(thread) ? "running" : "ended its turn", ...(hiddenHelper && { caretaker: true }) }));
     const setting = caretaker && !row.kataProject && !row.archived && projects.length ? caretaker.read(row) : undefined;
-    return { space: row.name, ...spaceStatus({ projects, board, threads, away, now: (config.now ?? Date.now)(),
+    return { space: row.name, ...spaceStatus({ projects, board, threads, away, offset, now: (config.now ?? Date.now)(),
       caretaker: setting && { mode: setting.mode, threads: setting.threads, rest: setting.rest, ...(setting.host === false && { cannotStart: true }),
         work: setting.work.map(({ reason, tasks }) => ({ reason, tasks: tasks.map(task => task.title) })) } }) };
   }

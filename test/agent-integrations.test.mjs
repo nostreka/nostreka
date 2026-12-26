@@ -106,6 +106,35 @@ async function setup(t, tasks) {
 
 const parsed = result => JSON.parse(result.content[0].text);
 
+// Exercise the stdio tool, paired host and home together. Losing offset at any hop repeats page one.
+test("the Space report counts and reaches approvals and checks beyond the first page", { timeout: 20000 }, async t => {
+  const project = { id: 1, uid: "01H00000000000000000000001", name: "studio" };
+  const wakeAt = "2026-12-27T03:00:00.000Z";
+  const issues = Array.from({ length: 62 }, (_, i) => {
+    const state = i < 30 ? "waiting" : i === 30 ? "check" : i < 61 ? "decide" : "accept";
+    return { uid: String(i).padStart(26, "0"), short_id: String(i).padStart(4, "0"), title: "Task " + i,
+      status: "open", updated_at: "2026-12-26T00:00:00Z", metadata: { "nostreka.now": { state, wakeAt } } };
+  });
+  const { home, descriptor, connect } = await setup(t, { async request(method, path) {
+    if (path.startsWith("/api/v1/projects/1/issues?status=open")) return { status: 200, data: { issues } };
+    return { status: 200, data: { projects: [project], issues: [] } };
+  } });
+  home.start();
+  while (!home.getSpace("kata-" + project.uid.toLowerCase())) await new Promise(resolve => setTimeout(resolve, 10));
+  const call = await connect({ NTSK_SERVER: descriptor.url, NTSK_AUTH_TOKEN: descriptor.token });
+  const page = async args => parsed(await call("space_status", { space: "studio", ...args }));
+  const first = await page();
+  assert.deepEqual(first.waiting.byStage, { waiting: 30, check: 1 });
+  assert.deepEqual(first.waitsForPerson.byStage, { decide: 30, accept: 1 });
+  assert.equal(first.waiting.tasks[0].wakeAt, wakeAt);
+  assert.equal(first.waiting.nextOffset, 30);
+  const last = await page({ offset: first.waiting.nextOffset });
+  assert.deepEqual(last.waiting.tasks.map(task => task.stage), ["check"]);
+  assert.deepEqual(last.waitsForPerson.tasks.map(task => task.stage), ["accept"]);
+  assert.equal(last.waiting.nextOffset, undefined);
+  assert.equal((await call("space_status", { offset: -1 })).isError, true);
+});
+
 // Catches an owner conversation that cannot reach its Space's integrations, sees another Space's integration, runs a
 // confirm tool without approval, loses the calling thread from the pending action or receives the credential.
 test("an owner turn on a paired host finds and calls its Space's integrations through the nostreka server", { timeout: 20000 }, async t => {

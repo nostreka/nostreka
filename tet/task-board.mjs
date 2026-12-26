@@ -17,7 +17,11 @@ const line = value => typeof value === "string" && value.trim() ? value.trim().s
 function now(value) {
   if (typeof value === "string") return { text: line(value) };
   if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  // An unzoned time would move the check when the home runs in a different time zone.
+  const wake = value.state === "waiting" && typeof value.wakeAt === "string" && /T.*(Z|[+-]\d\d:\d\d)$/.test(value.wakeAt)
+    ? Date.parse(value.wakeAt) : NaN;
   return { stage: reported.has(value.state) ? value.state : undefined, text: line(value.text), next: line(value.next),
+    ...(Number.isFinite(wake) && { wakeAt: new Date(wake).toISOString() }),
     at: Number.isNaN(Date.parse(value.at)) ? undefined : new Date(value.at).toISOString() };
 }
 

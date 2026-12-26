@@ -197,7 +197,9 @@ async function savedCopy({ folder, name, value }) {
 // Locking Fleet or losing access removes this file. Without it a restarted browser has no right to the other computers.
 const fleetUnlock = PathUtils.join(PathUtils.profileDir, "nostreka-fleet-unlock.json");
 async function restoreSaved() {
-  await broker("restoreSaved", { connect: await IOUtils.exists(fleetUnlock), signedOut: callbacks.signedOut() }).catch(() => {});
+  const signedOut = callbacks.signedOut();
+  if (signedOut && !managed) callbacks.endAccess([]);
+  await broker("restoreSaved", { connect: await IOUtils.exists(fleetUnlock), signedOut }).catch(() => {});
 }
 
 async function saveRemotes(list) {
@@ -459,7 +461,7 @@ export async function connectRoutes(args) {
       // A restarted broker cannot report removal of its predecessor’s hosts.
       for (const owner of remotes.values()) {
         if (owner.routeId && !args.routes.some(route => route.id === owner.routeId)) {
-          disconnected(owner, true);
+          disconnected(owner, true, false);
           remotes.delete(owner.environmentId);
         }
       }
@@ -468,7 +470,9 @@ export async function connectRoutes(args) {
   }
   const languages = Services.locale.acceptLanguages.split(",").map(s => s.trim()).filter(Boolean);
   // Locking Fleet empties the list too. Only a directory or a sign-out says that access is gone.
-  const payload = { ...args, languages, signedOut: callbacks.signedOut() };
+  const signedOut = callbacks.signedOut();
+  if (signedOut || args.directory) callbacks.endAccess(args.routes);
+  const payload = { ...args, languages, signedOut };
   return broker("routes", args.local && localAvailable ? { ...payload, root, personalHome: host.enabled ? home : undefined } : payload);
 }
 
@@ -506,7 +510,8 @@ function cancelOffline(target) {
   delete target.offlineTimer;
 }
 
-function disconnected(owner, denied = false) {
+// Without access nothing stays on the screen. Only `lost` access also ends the drafts, unlike a locked Fleet.
+function disconnected(owner, denied = false, lost = denied) {
   if (!owner) return;
   if (denied) cancelOffline(owner);
   else if (owner.ready && owner.routeId) deferOffline(owner);
@@ -521,7 +526,7 @@ function disconnected(owner, denied = false) {
     owner.projects.clear();
     Object.assign(owner, documents());
   }
-  callbacks.disconnected(owner);
+  callbacks.disconnected(owner, lost);
   notify();
 }
 
@@ -631,6 +636,7 @@ function receive(frame) {
           ...documents(), ready: false, projects: new Map(), threads: new Map() };
         remotes.set(environmentId, owner);
       }
+      if (managed || routeId) callbacks.registered("host", frame);
       if (owner) {
         owner.loopback = !!frame.loopback;
         owner.name = frame.name;
@@ -732,11 +738,11 @@ function receive(frame) {
         // Keep the binding so a pairing cannot replace a rejected person.
         saveRemotes([...remotes.values()]).catch(() => console.warn("Nostreka: could not clear host access"));
       }
-      disconnected(owner, frame.denied);
+      disconnected(owner, frame.denied, frame.lost);
       break;
     case "removed":
       hostRoutes?.delete(routeId);
-      disconnected(owner, true);
+      disconnected(owner, true, managed || !routeId);
       if (managed || routeId) remotes.delete(environmentId);
       notify();
       break;
@@ -750,7 +756,8 @@ function receive(frame) {
       const previous = catalog;
       cancelOffline(previous);
       catalog = frame.catalog;
-      if (!catalog) callbacks.homeRemoved(previous);
+      if (catalog) callbacks.registered("tet", { ...catalog, environmentId: catalog.homeEnvironmentId });
+      else callbacks.homeRemoved(previous, frame.lost);
       catalogChanged(previous);
       break;
     }

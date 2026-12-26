@@ -28,10 +28,12 @@ function sidebar(restored = new Promise(() => {})) {
   const remotes = new Map([["host", owner]]);
   const catalog = { account: "home", threadSpaces: { [key]: "personal" }, assignments: [],
     spaces: [{ id: "personal", name: "Personal", visibleToOthers: true }] };
+  const prefs = new Map();
   // This computer's own local AI, which is not set up here.
   const context = { host: { environmentId: "" }, catalog, catalogPending: false, homeOffline: false, sees, spaceLabel, tetOfflineMoveNote, hostFor: id => remotes.get(id), hostRoutes: new Set(["route"]),
     viewOrigin: "local", sync: { computerNames: {} }, updateNotifications() {}, browserStopped() {}, browserParent() {}, detachBrowserTabs() {}, locale: "en", pl: false, t: en => en,
-    Services: { locale: { acceptLanguages: "en-US, en" }, obs: { addObserver() {}, notifyObservers() {} }, prefs: { deleteBranch() {} } }, PathUtils: { join() {} },
+    Services: { locale: { acceptLanguages: "en-US, en" }, obs: { addObserver() {}, notifyObservers() {} }, prefs: { getStringPref: (name, otherwise) => prefs.get(name) ?? otherwise,
+      setStringPref: (name, value) => prefs.set(name, value), deleteBranch(name) { for (const key of prefs.keys()) if (key.startsWith(name)) prefs.delete(key); } } }, PathUtils: { join() {} },
     settingsURL: "about:preferences", isSettings: () => false, isScreen: () => false, wantsTab: () => false, hideScreen() {},
     catalogTopic: "", hostsTopic: "", statusTopic: "", guidanceRevokedTopic: "", SessionStore: { promiseAllWindowsRestored: restored,
       setCustomTabValue(tab, key, value) { tab.saved = value; }, getCustomTabValue: tab => tab.saved,
@@ -39,11 +41,11 @@ function sidebar(restored = new Promise(() => {})) {
   context.allHosts = () => [...remotes.values()];
   context.createTetBrowser = runInNewContext(chrome("Tet") + "\ncreateTetBrowser", { pl: false });
   const api = runInNewContext(chrome("") + "\n({ windows, remember, restore, forget, viewFor, mark, tabSpaceId, topLevelSpaces, moveTabToSpace, browserReason, status, activeBrowserRun, threadParent, closeThreadTabs," +
-    " tabLabelChanged, disconnected, homeRemoved, adoptThread, keepVisible, holdClose, canStopOnSettle, canClearThread, clearThread, closeSettled, showWork, refreshWork, tetView, persist, sessions," +
+    " tabLabelChanged, disconnected, registered, endAccess, homeRemoved, adoptThread, keepVisible, holdClose, canStopOnSettle, canClearThread, clearThread, closeSettled, showWork, refreshWork, tetView, persist, sessions," +
     " handle, bound, page, release, hostLabel, threadTabDescriptor, decorateState, receive, openNotice, openWaitingThread, listen(next) { bridge = next; }," +
     " sharedReference, sharedDestination, bindReference, canAutoOpenThread, remoteTabsFor, publicAddress, pickInvite, newRemoteTab })", context);
   const host = { ...context, setTimeout, clearTimeout, remotes, managed: false, documents: () => ({}), notify() {},
-    callbacks: { signedOut: () => false, ...api, connected: layout, refreshAvailability: layout, catalog() { context.hostRoutes = host.hostRoutes; layout(); } },
+    callbacks: { signedOut: () => !!context.signedOut, ...api, connected: layout, refreshAvailability: layout, catalog() { context.hostRoutes = host.hostRoutes; layout(); } },
     loaded: true, usingConnect: false, verified: null, selectedHome: null, broker() {} };
   const { receive, connectRoutes } = runInNewContext(chrome("Host").match(/^async function connectRoutes\([\s\S]*?^function receive\([\s\S]*?^}/m)[0] +
     "\n({ receive, connectRoutes })", host);
@@ -92,7 +94,7 @@ function sidebar(restored = new Promise(() => {})) {
   }
   const event = (event, denied) => receive({ event, denied, environmentId: "host", routeId: "route",
     projects: [...owner.projects.values()], threads: [...owner.threads.values()] });
-  return { api, owner, catalog, context, key, ref, parent, child, add, layout, parentOf, toggle, restart, event, connectRoutes, node };
+  return { api, owner, catalog, context, prefs, receive, key, ref, parent, child, add, layout, parentOf, toggle, restart, event, connectRoutes, node };
 }
 
 test("the sidebar opens just the named subagent page and rejects an old worker or missing route", async () => {
@@ -1072,6 +1074,7 @@ test("a hidden Space keeps its titles for the owner, while an unverified placeme
 test("a confirmed empty directory masks the retained host and clears its saved placement", async () => {
   const { context, parent, child, event, toggle, connectRoutes, api } = sidebar();
   api.viewFor(child).sealedDraft = "saved";
+  api.registered("host", { ...context.hostFor("host"), operator: "operator" });
   event("disconnected", false);
   await connectRoutes({ directory: {}, routes: [] });
   assert.equal(context.hostFor("host"), undefined);
@@ -1323,7 +1326,37 @@ test("disconnect and revocation have distinct sidebar lifetimes", t => {
     layout();
     assert.deepEqual([parent.label, child.label, parent.marker], ["Unavailable", "Unavailable", undefined]);
     assert.equal(toggle.getAttribute("aria-label"), "Threads");
-    assert.equal(JSON.parse(child.saved).sealedDraft, undefined);
+    // The computer can be gone only from here, as when Fleet is locked. Only a refusal ends the draft.
+    assert.equal(JSON.parse(child.saved).sealedDraft, revoke === "removed" ? "saved" : undefined);
+  }
+});
+
+// Locking Fleet once deleted every unsent text. It has to wait for the unlock, and still go with the grant or the person.
+test("a draft waits out a locked Fleet and goes only with the access to its computer", async () => {
+  const thread = [{ side: "device", service: "host", host: "operator", id: "route" }], home = [{ ...thread[0], service: "tet", host: "tet-operator" }];
+  for (const [end, kept] of [
+    [s => s.connectRoutes({ directory: {}, routes: [...thread, ...home] }), [true, true]],
+    [s => s.connectRoutes({ directory: {}, routes: home }), [false, true]],
+    [s => s.connectRoutes({ directory: {}, routes: thread }), [true, false]],
+    [s => s.connectRoutes({ routes: [] }), [true, true]],
+    [s => { s.context.signedOut = true; return s.connectRoutes({ routes: [] }); }, [false, false]],
+    [s => s.receive({ event: "registered", environmentId: "host", routeId: "route", account: "another", operator: "operator" }), [false, true]],
+    [s => s.api.homeRemoved(null, "home-host"), [true, false]],
+  ]) {
+    const s = sidebar(), { api, context, prefs, catalog, add } = s, tetDraft = "nostreka.tetDraft.home.home-host.personal";
+    const draft = add({ threadId: "parent", account: "user", sealedDraft: "saved" });
+    s.receive({ event: "registered", environmentId: "host", routeId: "route", account: "user", operator: "operator" });
+    api.registered("tet", { environmentId: "home-host", account: "home", operator: "tet-operator" });
+    prefs.set(tetDraft, "{}");
+    context.catalog = null;
+    api.homeRemoved(catalog);
+    await s.connectRoutes({ routes: [] });
+    s.event("removed");
+    assert.equal(context.hostFor("host"), undefined);
+    assert.equal(draft.label, "Unavailable");
+    assert.deepEqual([JSON.parse(draft.saved).sealedDraft, prefs.has(tetDraft)], ["saved", true]);
+    await end(s);
+    assert.deepEqual([!!JSON.parse(draft.saved).sealedDraft, prefs.has(tetDraft)], kept);
   }
 });
 

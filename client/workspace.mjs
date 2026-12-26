@@ -12,7 +12,7 @@ import { answerError } from "../shared/answer.mjs";
 import { maxRecording } from "../shared/dictation.mjs";
 import { parallel } from "../shared/parallel.mjs";
 import { isOpen, sees } from "../shared/spaces.mjs";
-import { handoffStatus, viewer } from "./hosts.mjs";
+import { handoffStatus, refused, viewer } from "./hosts.mjs";
 import { answerCard, cardChoices, cardReads } from "./cards.mjs";
 import { chunkSize } from "./space-download.mjs";
 import { connectHome, followContact, spaceFileMethods, spaceFileReads, tetRequest } from "./home.mjs";
@@ -982,7 +982,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
   }
   // An approval is drawn from the catalog, so its card has no message to ask the home for.
   const isCard = id => !!id?.startsWith("integration/");
-  function close(id, clear = false) {
+  function close(id, clear = false, keepDraft = false) {
     const v = views.get(id) ?? browserViews.get(id);
     if (!v) return;
     browserViews.delete(id);
@@ -993,7 +993,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     v.pendingRun?.abort();
     v.cancel.abort();
     for (const abort of v.uploads?.values() ?? []) void abort().catch(() => {});
-    if (clear) emit("view", { id, update: { type: "clear" } });
+    if (clear) emit("view", { id, update: { type: "clear", ...(keepDraft && { keepDraft }) } });
   }
   async function panel(v) {
     if (!catalog || v.mode === "guidance" || v.mode === "thread" || v.mode === "space") return;
@@ -1333,7 +1333,8 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       for (const c of space.id) hue = (hue * 31 + c.charCodeAt(0)) % 360;
       return { ...space, hue: space.id === "personal" ? 215 : hue, open: isOpen(space) };
     });
-    emit("catalog", { catalog: { ...metadata, unread: unreadEvents.length, remote: homeConfig.remote, guidance: !!homeConfig.guidance, spaces,
+    emit("catalog", { catalog: { ...metadata, unread: unreadEvents.length, remote: homeConfig.remote, guidance: !!homeConfig.guidance,
+      operator: native ? homeConfig.operator : undefined, spaces,
       threadSpaces: listed, hiddenHelpers, account: hash([owner, next.homeEnvironmentId]) } });
   }
   function restoreHome({ owner, homeEnvironmentId, routeId, operator, catalog: next, threads, contact }) {
@@ -1534,7 +1535,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     }
     return { ...base, remoteHosts: [...byId.values()] };
   }
-  function setHome(spec) {
+  function setHome(spec, lost) {
     if (spec && home && homeConfig === spec) return;
     const previous = homeConfig;
     if (home) suspendHome();
@@ -1550,10 +1551,10 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       }
       knownSpaces.clear();
       for (const v of views.values()) {
-        if (v.originRef || needsHome(v)) close(v.id, true);
+        if (v.originRef || needsHome(v)) close(v.id, true, true);
         else push(v);
       }
-      emit("catalog", { catalog: null });
+      emit("catalog", { catalog: null, lost });
       placement.clear();
       listed = {};
     }
@@ -1565,7 +1566,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       if (spec !== homeConfig) return;
       if (status.denied) {
         dropMessages(entry => entry.mode === "tet" && entry.environmentId === spec.homeEnvironmentId);
-        return setHome(null);
+        return setHome(null, spec.homeEnvironmentId);
       }
       if (status.ready) {
         libraryRevision++;
@@ -1623,10 +1624,10 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     const gone = !hosts.has(host.environmentId) || host.denied;
     if (gone || !host.ready) dropWarmForHost(host.environmentId);
     else if (removed.length) dropWarmForHost(host.environmentId, removed);
-    // The computer may be gone only from here, as when Fleet is locked. An expired session is no refusal either.
-    const refused = host.denied && !(Date.parse(host.person?.expiresAt) <= Date.now());
+    // The computer may be gone only from here, as when Fleet is locked.
+    const lost = refused(host);
     dropMessages(entry => entry.mode === "thread" && entry.environmentId === host.environmentId &&
-      (refused || removed.includes(entry.threadId) || (host.ready && !updates && entry.addressee !== addressee(entry))));
+      (lost || removed.includes(entry.threadId) || (host.ready && !updates && entry.addressee !== addressee(entry))));
     const resumed = host.paused && !host.interrupted?.();
     host.paused = !!host.interrupted?.();
     for (const id of gone ? [] : removed) saved?.forget(host.environmentId, id);
@@ -1644,7 +1645,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       }
       if (gone || removed.includes(v.ref?.threadId) ||
           (v.parentThreadId && host.ready && agentParent(host, v.ref.threadId) !== v.parentThreadId)) {
-        close(v.id, true);
+        close(v.id, true, gone && !lost);
         continue;
       }
       if (v.fork && (!host.ready || host.threads.has(v.fork.threadId))) v.fork.resolve();

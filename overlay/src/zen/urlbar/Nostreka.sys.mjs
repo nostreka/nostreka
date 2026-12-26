@@ -1236,7 +1236,7 @@ function event(frame) {
   const entry = sessions.get(frame.id);
   if (!entry) return;
   if (frame.event === "view") {
-    if (frame.update.type === "clear") clearView(entry.view, entry.tab);
+    if (frame.update.type === "clear") clearView(entry.view, entry.tab, frame.update.keepDraft);
     else push(entry, frame.update);
   }
   if (frame.event === "finished") {
@@ -2404,7 +2404,8 @@ function connected(owner) {
   for (const thread of owner.threads.values()) if (hasWork(thread)) showWork(owner, thread);
 }
 
-function clearView(view, tab) {
+// `keepDraft` takes the draft off the screen and leaves it sealed in the profile.
+function clearView(view, tab, keepDraft = false) {
   if (view.tetParent) return closeHelper(view.tetParent.view);
   const entry = sessions.get(view.id);
   if (entry) bridge?.send({ event: { type: "clear" } }, entry.context);
@@ -2425,9 +2426,14 @@ function clearView(view, tab) {
     delete view.helpers;
     view.spaceId = "personal";
   }
-  try { discardFiles(draft(view).files); } catch { /* Clear access even if the draft cannot be decrypted. */ }
-  delete view.sealedDraft;
-  delete view.sealedPending;
+  if (!keepDraft) {
+    try { discardFiles(draft(view).files); } catch { /* Clear access even if the draft cannot be decrypted. */ }
+  }
+  // A shared draft has its own place and comes back from there.
+  if (!keepDraft || sharedDraft(view)) {
+    delete view.sealedDraft;
+    delete view.sealedPending;
+  }
   delete view.sending;
   if (tab) {
     remember(tab, view);
@@ -2437,7 +2443,7 @@ function clearView(view, tab) {
     entry.win.dispatchEvent(new entry.win.CustomEvent("NostrekaFilesChanged"));
 }
 
-function clearViews(matches) {
+function clearViews(matches, keepDraft) {
   for (const { view } of sessions.values()) {
     const helper = panelViews.get(view.helperBrowser);
     if (helper && matches(helper)) closeHelper(view);
@@ -2445,30 +2451,62 @@ function clearViews(matches) {
   for (const win of windows) {
     for (const tab of tabs(win)) {
       const view = viewFor(tab);
-      if (view && matches(view)) clearView(view, tab);
+      if (view && matches(view)) clearView(view, tab, keepDraft);
     }
     const panel = panels.get(win);
     const view = panelViews.get(panel?.browser);
     if (view && matches(view)) {
-      clearView(view);
+      clearView(view, undefined, keepDraft);
       panelViews.delete(panel.browser);
       panel.dismiss();
     }
   }
 }
 
-function homeRemoved(previous) {
-  clearViews(view => needsHome(view, previous));
-  Services.prefs.deleteBranch("nostreka.tetDraft.");
+function dropDrafts({ environmentId, account }) {
+  // A tab that nobody opened since the restart still has its draft.
+  for (const win of windows) for (const tab of tabs(win)) if (!viewFor(tab)) restore(tab);
+  clearViews(view => !view.shared && view.environmentId === environmentId && view.account === account);
+  Services.prefs.deleteBranch("nostreka.tetDraft." + encodeURIComponent(account || "local") + "." +
+    encodeURIComponent(environmentId) + ".");
 }
 
-function disconnected(owner) {
+// Whose drafts wait for which computer. A grant can end while Fleet is locked and nothing here knows the computer.
+const accessPref = "nostreka.draftAccess";
+const draftAccess = () => JSON.parse(Services.prefs.getStringPref(accessPref, "{}"));
+
+function registered(service, { environmentId, account, operator }) {
+  const access = draftAccess(), name = service + " " + environmentId, previous = access[name];
+  if (previous && previous.account !== account) dropDrafts({ environmentId, account: previous.account });
+  else if (previous && previous.operator === operator) return;
+  access[name] = { environmentId, account, operator };
+  Services.prefs.setStringPref(accessPref, JSON.stringify(access));
+}
+
+// `routes` are all the grants this computer has left. The conversation client does the same with waiting messages.
+function endAccess(routes) {
+  const access = draftAccess();
+  for (const [name, entry] of Object.entries(access)) {
+    const [service] = name.split(" ");
+    if (!entry.operator || routes.some(route => route.side === "device" && route.host === entry.operator && route.service === service)) continue;
+    dropDrafts(entry);
+    delete access[name];
+    Services.prefs.setStringPref(accessPref, JSON.stringify(access));
+  }
+}
+
+function homeRemoved(previous, lost) {
+  clearViews(view => needsHome(view, previous), true);
+  const entry = lost && draftAccess()["tet " + lost];
+  if (entry) dropDrafts(entry);
+}
+
+function disconnected(owner, lost) {
   browserStopped({ environmentId: owner.environmentId });
   cancelBrowserPrompts();
   if (owner.denied) {
-    clearViews(view => ownerOf(view) === owner);
-    Services.prefs.deleteBranch("nostreka.tetDraft." + encodeURIComponent(owner.account || "local") + "." +
-      encodeURIComponent(owner.environmentId) + ".");
+    clearViews(view => ownerOf(view) === owner, true);
+    if (lost) dropDrafts(owner);
   }
   refreshAvailability();
 }
@@ -5111,6 +5149,8 @@ export function initWindow(win) {
       directory: lost => sync.directoryChanged(lost),
       connected,
       disconnected,
+      registered,
+      endAccess,
       refreshAvailability,
       listening,
       event,

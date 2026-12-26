@@ -233,7 +233,11 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
         lib.continuation(origin)?.threadId === threadId);
     }
     check();
-    const { thread, target } = await home.client.threads.readMessageContext({ threadId, messageId, before: 0, after: 0 });
+    const { thread, target } = await home.client.threads.readMessageContext({ threadId, messageId, before: 0, after: 0 })
+      .catch(error => {
+        if (error?._tag === "SeszatMessageNotFoundError") return {};
+        throw error;
+      });
     check();
     if (thread?.id !== threadId || thread.deletedAt || target?.role !== "user" || target.messageId !== messageId) return null;
     return { ref, messageId };
@@ -523,5 +527,5 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
     await stopWork(host, ref.threadId, current, commandId);
     changed();
   }
-  return { contact, personPost, storeFile, storeNotice, jobFiles, jobFile, forgetFiles, isContact, history, prior, prepare, outcome, submit, answer, withdraw, deliver, adopt, job, jobs, control };
+  return { contact, hasPost, personPost, storeFile, storeNotice, jobFiles, jobFile, forgetFiles, isContact, history, prior, prepare, outcome, submit, answer, withdraw, deliver, adopt, job, jobs, control };
 }

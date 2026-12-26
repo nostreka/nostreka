@@ -459,3 +459,204 @@ test("a question and its answer are announced at once, also during a stream of c
   for (let i = 0; i < 50 && seen.length < 2; i++) await new Promise(resolve => setTimeout(resolve, 10));
   assert.deepEqual(seen, [true, false]);
 });
+
+// Interruption during the first message must never leave Tet permanently unreachable, and retries must deliver once.
+test("interrupted first message leaves Tet reachable and handles restart, late commit, notices and edits", async t => {
+  using db = new DatabaseSync(":memory:");
+  const signal = AbortSignal.timeout(5000);
+  const threads = new Map();
+  const messages = new Map();
+  const created = [];
+  const accepted = new Set();
+  const notifications = [];
+  let blockRegister = null;
+  let failCreateBeforeEngine = false;
+  let delayCreateCommit = null;
+  const home = {
+    environmentId: "home", ready: true, generation: 1,
+    model: { async current() {} }, usage: { add() {} },
+    config: { environment: { capabilities: { ephemeralGeneration: true, threadModelRouting: true } } },
+    client: {
+      applicationAgents: {
+        async register() {
+          if (blockRegister) await blockRegister();
+          return { bind() {}, notify(threadId, event) { notifications.push({ threadId, ...event }); }, close() {} };
+        },
+      },
+      threads: {
+        list: async () => [...threads.values()],
+        get: async threadId => ({ thread: threads.get(threadId), runs: [] }),
+        getSnapshot: async threadId => {
+          const thread = threads.get(threadId);
+          if (!thread) throw new Error("Thread not found.");
+          return { projection: { thread, messages: [], runs: [], runtimeRequests: [] } };
+        },
+        async create(input) {
+          if (failCreateBeforeEngine) throw new Error("Socket closed before engine received launch.");
+          const commit = () => {
+            const { threadId, commandId, title, initialMessage } = input;
+            if (!accepted.has(commandId)) {
+              accepted.add(commandId);
+              created.push(input);
+              threads.set(threadId, { id: threadId, title, modelSelection: { model: "test" } });
+              if (initialMessage) {
+                messages.set(initialMessage.messageId, { threadId, messageId: initialMessage.messageId,
+                  runId: initialMessage.messageId, role: "user", text: initialMessage.text, createdAt: new Date().toISOString() });
+              }
+            }
+          };
+          if (delayCreateCommit) {
+            delayCreateCommit(commit);
+            throw new Error("Connection closed while engine was committing launch.");
+          }
+          commit();
+        },
+        async send(threadId, input) {
+          if (!accepted.has(input.commandId)) {
+            accepted.add(input.commandId);
+            messages.set(input.messageId, { threadId, messageId: input.messageId,
+              runId: input.messageId, role: "user", text: input.text, createdAt: new Date().toISOString() });
+          }
+        },
+        async readMessageContext({ threadId, messageId }) {
+          const thread = threads.get(threadId);
+          const target = messages.get(messageId);
+          if (!thread || !target) throw Object.assign(new Error("Not found"), { _tag: "SeszatMessageNotFoundError" });
+          return { thread, target, before: [] };
+        },
+        async *subscribe(threadId) {
+          const thread = threads.get(threadId);
+          if (!thread) throw new Error("Thread not found.");
+          const list = [...messages.values()].filter(m => m.threadId === threadId).map(m => ({ ...m, id: m.messageId }));
+          yield { state: { projection: { thread, runs: [], messages: list, visibleTurnItems: [],
+            runtimeRequests: [], turnItems: [] } } };
+        },
+      },
+    },
+  };
+  const hosts = new Map([["home", home]]);
+  const lib = createLibrary(db);
+  const catalog = createCatalog(lib, hosts);
+  const start = () => {
+    const conversation = createConversations(db, { lib, catalog, hosts, home, memory: {}, changed() {} });
+    const assistant = createAssistant(db, { home, hosts, lib, catalog, conversation, memory: {}, work: { list: () => [] },
+      config: {}, changed() {}, call: () => {}, control: () => {} });
+    assistant.attach({ feeds: [], list: async () => [], updateWake: async () => new Date(Date.now() + 60_000).toISOString() });
+    const read = createContactReader({ home, lib, conversation, assistant });
+    return { conversation, assistant, read };
+  };
+  const { conversation, assistant, read } = start();
+  t.after(() => assistant.close());
+
+  // 1. Sleep/abort while preparing the very first message (tet_contact saved, delivered=0, engine has no thread).
+  const firstCommand = randomUUID();
+  const prepared = conversation.prepare("personal", { kind: "tet", commandId: firstCommand });
+  const aborted = new AbortController();
+  blockRegister = () => { aborted.abort(); };
+  await assert.rejects(
+    conversation.submit("personal", "tet", { commandId: firstCommand, text: "Hej Tet" }, aborted.signal, assistant),
+    { name: "AbortError" },
+  );
+  blockRegister = null;
+  assert.equal(conversation.contact()?.threadId, prepared.ref.threadId);
+  assert.equal(await conversation.outcome("personal", { kind: "tet", commandId: firstCommand }, signal), null);
+  const emptyView = await read("contact", { id: "personal" }, {}, signal);
+  assert.equal(emptyView.ref, null);
+  assert.equal(emptyView.version, "empty");
+
+  // 2. Failure at threads.create before the engine creates the thread still leaves Tet reachable after restart.
+  const restarted = start();
+  t.after(() => restarted.assistant.close());
+  failCreateBeforeEngine = true;
+  await assert.rejects(
+    restarted.conversation.submit("personal", "tet", { commandId: firstCommand, text: "Hej Tet" }, signal, restarted.assistant),
+    /Tet could not confirm/,
+  );
+  failCreateBeforeEngine = false;
+  assert.equal(await restarted.conversation.outcome("personal", { kind: "tet", commandId: firstCommand }, signal), null);
+  const afterRestartEmpty = await restarted.read("contact", { id: "personal" }, {}, signal);
+  assert.equal(afterRestartEmpty.ref, null);
+  assert.equal(afterRestartEmpty.version, "empty");
+
+  // 3. A late commit by the engine after contact returned empty appears automatically, confirms outcome, and never opens a second thread.
+  let finishLateCommit;
+  delayCreateCommit = commit => { finishLateCommit = commit; };
+  await assert.rejects(
+    restarted.conversation.submit("personal", "tet", { commandId: firstCommand, text: "Hej Tet" }, signal, restarted.assistant),
+    /Tet could not confirm/,
+  );
+  delayCreateCommit = null;
+  assert.equal((await restarted.read("contact", { id: "personal" }, {}, signal)).ref, null);
+  finishLateCommit();
+  const confirmed = await restarted.conversation.outcome("personal", { kind: "tet", commandId: firstCommand }, signal);
+  assert.deepEqual(confirmed, { ref: prepared.ref, messageId: prepared.messageId });
+  const liveView = await restarted.read("contact", { id: "personal" }, {}, signal);
+  assert.equal(liveView.ref.threadId, prepared.ref.threadId);
+  assert.equal(liveView.messages.length, 1);
+  assert.equal(liveView.messages[0].text, "Hej Tet");
+  // Retrying the same commandId delivers nothing extra; an edited retry reuses the same contact thread.
+  const retried = await restarted.conversation.submit("personal", "tet", { commandId: firstCommand, text: "Hej Tet" }, signal, restarted.assistant);
+  assert.equal(retried.ref.threadId, prepared.ref.threadId);
+  assert.equal(created.length, 1);
+  assert.equal(messages.size, 1);
+  const edited = await restarted.conversation.submit("personal", "tet", { commandId: randomUUID(), text: "Hej Tet (poprawione)" }, signal, restarted.assistant);
+  assert.equal(edited.ref.threadId, prepared.ref.threadId);
+  assert.equal(created.length, 1);
+  assert.equal(messages.size, 2);
+
+  // 4. A background notice delivered before the first message is retried reuses the reserved thread so the retry succeeds.
+  using db2 = new DatabaseSync(":memory:");
+  const threads2 = new Map();
+  const messages2 = new Map();
+  const home2 = {
+    ...home,
+    client: {
+      ...home.client,
+      threads: {
+        ...home.client.threads,
+        list: async () => [...threads2.values()],
+        get: async threadId => ({ thread: threads2.get(threadId), runs: [] }),
+        getSnapshot: async threadId => ({ projection: { thread: threads2.get(threadId), messages: [], runs: [], runtimeRequests: [] } }),
+        async create({ threadId, title, initialMessage }) {
+          threads2.set(threadId, { id: threadId, title, modelSelection: { model: "test" } });
+          if (initialMessage) {
+            messages2.set(initialMessage.messageId, { threadId, messageId: initialMessage.messageId,
+              runId: initialMessage.messageId, role: "user", text: initialMessage.text, createdAt: new Date().toISOString() });
+          }
+        },
+        async send(threadId, { messageId, text }) {
+          messages2.set(messageId, { threadId, messageId, runId: messageId, role: "user", text, createdAt: new Date().toISOString() });
+        },
+        async readMessageContext({ threadId, messageId }) {
+          const thread = threads2.get(threadId);
+          const target = messages2.get(messageId);
+          if (!thread || !target) throw Object.assign(new Error("Not found"), { _tag: "SeszatMessageNotFoundError" });
+          return { thread, target, before: [] };
+        },
+      },
+    },
+  };
+  const lib2 = createLibrary(db2);
+  const hosts2 = new Map([["home", home2]]);
+  const conversation2 = createConversations(db2, { lib: lib2, catalog: createCatalog(lib2, hosts2), hosts: hosts2, home: home2, memory: {}, changed() {} });
+  const assistant2 = createAssistant(db2, { home: home2, hosts: hosts2, lib: lib2, catalog: createCatalog(lib2, hosts2), conversation: conversation2,
+    memory: {}, work: { list: () => [] }, config: {}, changed() {}, call: () => {}, control: () => {} });
+  assistant2.attach({ feeds: [], list: async () => [], updateWake: async () => new Date(Date.now() + 60_000).toISOString() });
+  t.after(() => assistant2.close());
+  const cmd2 = randomUUID();
+  const prep2 = conversation2.prepare("personal", { kind: "tet", commandId: cmd2 });
+  const abort2 = new AbortController();
+  blockRegister = () => { abort2.abort(); };
+  await assert.rejects(
+    conversation2.submit("personal", "tet", { commandId: cmd2, text: "Pierwsza wiadomość" }, abort2.signal, assistant2),
+    { name: "AbortError" },
+  );
+  blockRegister = null;
+  await assistant2.deliver("personal", "update/1", "Nostreka AI updated.", signal);
+  assert.equal(threads2.size, 1);
+  assert.ok(threads2.has(prep2.ref.threadId));
+  const delivered = await conversation2.submit("personal", "tet", { commandId: cmd2, text: "Pierwsza wiadomość" }, signal, assistant2);
+  assert.equal(delivered.ref.threadId, prep2.ref.threadId);
+  assert.equal(delivered.messageId, prep2.messageId);
+  assert.equal(messages2.size, 1);
+});

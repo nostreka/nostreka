@@ -14,6 +14,23 @@ import { contactPresence } from "./presence.mjs";
 export function createContactReader({ home, lib, conversation, assistant }) {
   const { client, environmentId } = home;
   const answering = new Set();
+  let seenContact = null;
+  const emptyContact = () => ({ ref: null, version: "empty", title: "Tet", messages: [], workLog: [], requests: [],
+    running: false, readOnly: false, hasOlder: false });
+
+  // A first send or notice reserves the contact ID before the engine creates the thread.
+  // Until the thread appears on the engine, treat the conversation as empty instead of failing.
+  async function contactExists(ref, generation) {
+    if (conversation.hasPost?.(ref.threadId) ||
+        (seenContact?.threadId === ref.threadId && seenContact.generation === generation)) {
+      return true;
+    }
+    if (!client.threads.list) return true;
+    const list = await client.threads.list({ includeArchived: true, includeOlderSettled: true });
+    const exists = list.some(row => row.id === ref.threadId && !row.deletedAt);
+    if (exists) seenContact = { threadId: ref.threadId, generation };
+    return exists;
+  }
 
   // Only a question asked in this contact can be answered with its grant.
   // An approval in the same projection is never a contact operation.
@@ -154,10 +171,7 @@ export function createContactReader({ home, lib, conversation, assistant }) {
       const truncated = hits.length > 50;
       return { hits: hits.slice(0, 50), partial: partial || truncated, ...(truncated && !partial && { truncated: true }) };
     }
-    if (method === "contact" && !ref) {
-      return { ref: null, version: "empty", title: "Tet", messages: [], workLog: [], requests: [],
-        running: false, readOnly: false, hasOlder: false };
-    }
+    if (method === "contact" && !ref) return emptyContact();
     check();
     const { threadId } = ref;
     if (method === "respondTet") {
@@ -251,6 +265,11 @@ export function createContactReader({ home, lib, conversation, assistant }) {
     const { after, through, older } = params;
     if ((through !== undefined && (typeof through !== "string" || !through || through.length > 512)) ||
         (older && !through)) fail(400, "Invalid conversation position.");
+    if (!await contactExists(ref, generation)) {
+      check();
+      return emptyContact();
+    }
+    check();
     const deadline = AbortSignal.timeout(20000);
     const sub = AbortSignal.any([signal, deadline]);
     try {
@@ -264,7 +283,16 @@ export function createContactReader({ home, lib, conversation, assistant }) {
         if (version !== after || older) return { ...data, version };
       }
     } catch (error) {
-      if (!deadline.aborted) throw error;
+      if (!deadline.aborted) {
+        if (!signal.aborted && home.ready && granted(home) && home.generation === generation) {
+          seenContact = null;
+          if (!await contactExists(ref, generation)) {
+            check();
+            return emptyContact();
+          }
+        }
+        throw error;
+      }
     }
     check();
     if (deadline.aborted && after) return { version: after };

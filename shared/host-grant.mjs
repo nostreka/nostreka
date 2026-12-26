@@ -13,6 +13,8 @@ const cli = fileURLToPath(import.meta.resolve("@seszat/server/dist/bin.mjs"));
 const run = promisify(execFile);
 const scopes = ["orchestration:read", "orchestration:operate"];
 const viewScopes = [...scopes, "preview:operate"];
+// `environmentOwnerSubject` is fixed for a running Seszat process (`ownerId`).
+const ownerSubjects = new Map();
 
 // A dedicated home exposes Tet only, including when a caller selected the
 // underlying directory as an existing Seszat installation.
@@ -99,7 +101,7 @@ async function host(home, tag, revoking = false) {
 // An existing Seszat installation owns its server and identity. Check the
 // same local lock and descriptor as pairing, without starting another server.
 export async function inspectSeszat(home) {
-  const { local, environmentId } = await host(home, "0".repeat(32));
+  const { local, environmentId, ownerId } = await host(home, "0".repeat(32));
   const probe = await auth(home, "session", "issue", "--scope", scopes[0], "--ttl", "30s");
   try {
     await using client = createSeszatClient({ url: local, expectedEnvironmentId: environmentId,
@@ -107,6 +109,7 @@ export async function inspectSeszat(home) {
     await client.connect();
     const { people, environmentOwnerSubject } = await client.rpc("people.get", {});
     if (!environmentOwnerSubject) await requirePersonal(client);
+    else ownerSubjects.set(home, { ownerId, subject: environmentOwnerSubject });
     return { environmentId, people, environmentOwnerSubject };
   } finally { await auth(home, "session", "revoke", probe.sessionId); }
 }
@@ -212,11 +215,42 @@ export async function issuePerson({ home, origin, name, tag, person }, verifiedA
 
   const label = "Connect person " + tag;
   // A grant to another household member never inherits the owner's browser.
-  const owner = browser && (await inspectSeszat(home)).environmentOwnerSubject === subject;
+  let owner = false;
+  let revokeProbe;
+  if (browser) {
+    const cached = ownerSubjects.get(home);
+    if (cached?.ownerId === ownerId) {
+      owner = cached.subject === subject;
+    } else {
+      const probe = await auth(home, "session", "issue", "--scope", scopes[0], "--ttl", "30s");
+      try {
+        await using client = createSeszatClient({ url: local, expectedEnvironmentId: environmentId,
+          auth: { type: "bearer", token: probe.token }, reconnect: { enabled: false } });
+        await client.connect();
+        const { environmentOwnerSubject } = await client.rpc("people.get", {});
+        if (!environmentOwnerSubject) await requirePersonal(client);
+        else ownerSubjects.set(home, { ownerId, subject: environmentOwnerSubject });
+        owner = environmentOwnerSubject === subject;
+      } catch (error) {
+        await auth(home, "session", "revoke", probe.sessionId);
+        throw error;
+      }
+      // Revoke the short-lived probe while issuing the session instead of running 3 CLI starts in series.
+      revokeProbe = auth(home, "session", "revoke", probe.sessionId);
+    }
+  }
   const expected = owner ? viewScopes : scopes;
   const start = Date.now();
-  const grant = await auth(home, "session", "issue", "--subject", prefix + subject, "--label", label,
+  let grant;
+  const issuePromise = auth(home, "session", "issue", "--subject", prefix + subject, "--label", label,
     ...expected.flatMap(s => ["--scope", s]), "--ttl", "30d");
+  try {
+    [grant] = await Promise.all([issuePromise, revokeProbe ?? Promise.resolve()]);
+  } catch (error) {
+    const issued = await issuePromise.catch(() => null);
+    if (issued?.sessionId) await auth(home, "session", "revoke", issued.sessionId).catch(() => {});
+    throw error;
+  }
   try {
     const { token, expiresAt, sessionId } = grant;
     const issuedAt = Date.parse(expiresAt) - 30 * 86400000;
@@ -242,6 +276,7 @@ export async function issuePerson({ home, origin, name, tag, person }, verifiedA
     if (!environmentOwnerSubject || selfSubject !== subject || (owner && selfSubject !== environmentOwnerSubject) ||
         !people.some(p => p.subject === subject) ||
         (await host(home, tag)).ownerId !== ownerId) throw new Error();
+    ownerSubjects.set(home, { ownerId, subject: environmentOwnerSubject });
     return { origin, name, environmentId, tag, session: { token, subject, expiresAt, sessionId } };
   } catch {
     await auth(home, "session", "revoke", grant.sessionId);

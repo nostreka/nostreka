@@ -4789,7 +4789,8 @@ function installThreadMenu(win) {
       !view.sending && !view.resuming && !closing.has(view);
     const writable = () => canOrganize() && !owner.threads.get(threadId).recipient;
     // An older home ties an imported chat to this thread for good. Without it here, nobody could reply to that chat again.
-    const tied = !!view.originRef && !catalog?.continuationsFollow;
+    const tied = !catalog?.continuationsFollow && (!!view.originRef || !!catalog?.history?.some(row =>
+      row.live?.threadId === threadId && row.live.environmentId === owner.environmentId));
     function organize(type, fields) {
       if (!canOrganize()) throw new Error("Conversation changed");
       return dispatch(owner, { type, threadId, ...fields });

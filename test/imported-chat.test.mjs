@@ -1011,3 +1011,23 @@ test("a tab that names only the thread shows the older messages of its imported 
   const left = await work.app.open({ id: "left", environmentId: "laptop", threadId: "one", originRef: archive });
   assert.equal(left.threadId, "one");
 });
+
+// Catches a reply sent to the home's own computer after the thread had moved away from it.
+test("a chat that moved away from the home's computer is answered where it is now", { timeout: 20_000 }, async t => {
+  const { tet, lib } = importedHome(t);
+  const work = workHost(t, async () => {});
+  work.host.threads.set("one", { id: "one" });
+  lib.linkContinuation(archive, { source: "seszat", environmentId: "laptop", threadId: "one" });
+  // A home that also runs threads, on the same computer as the browser.
+  const { request } = tet;
+  work.app.setHome({ ...homeGrant({ ...tet, async request(input, signal) {
+    const answer = await request(input, signal);
+    if (input.method === "catalog") answer.data.value.tetOnly = false;
+    return answer;
+  } }), remote: false });
+  await work.app.refresh();
+  await work.app.open({ id: "desktop", environmentId: "laptop", originRef: archive });
+  while (!work.latest.get("desktop")?.currentModel) await delay(5);
+  await work.app.call("desktop", "send", { text: "Halo?" });
+  assert.deepEqual(work.sent.map(([id]) => id), ["one"]);
+});

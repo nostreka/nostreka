@@ -475,7 +475,8 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     return v.mode !== "thread" || (!v.ref && currentSpace(v) !== "personal") || (v.originRef && !(v.ref && pairedArchive(v)));
   }
   function pairedArchive(v) {
-    return imported(v) && (homeConfig?.remote || catalog?.tetOnly);
+    // A thread that moved away from the home's own computer is answered where it is now.
+    return imported(v) && (homeConfig?.remote || catalog?.tetOnly || (!!v.ref && !!catalog && v.environmentId !== catalog.homeEnvironmentId));
   }
   // An older home sends no context for a ChatGPT conversation and refuses to continue it.
   function canContinue(v) {
@@ -1006,14 +1007,14 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
   }
   // A synced tab or a thread that just arrived here names only the thread. The home knows which imported chat it continues.
   async function joinArchive(v) {
-    if (!direct(v) || !v.ref || v.parentThreadId || v.threadTab || v.joining || v.outbox.sending || v.outbox.pending || homeOffline) return;
+    if (!direct(v) || !v.ref || v.parentThreadId || v.threadTab || v.joining || v.prepared || v.outbox.sending || v.outbox.pending || homeOffline) return;
     const row = catalog?.history?.find(row => same(row.live, v.ref) && ["chatgpt", "backup"].includes(row.ref.source));
     if (!row) return;
     v.joining = true;
     try {
       const page = await library("history", currentSpace(v), { ref: row.ref }, v.cancel.signal);
       ensure(v);
-      if (!same(page.live, v.ref) || v.outbox.sending || v.outbox.pending) return;
+      if (!same(page.live, v.ref) || v.prepared || v.outbox.sending || v.outbox.pending) return;
       historical(page);
       v.originRef = row.ref;
       v.prefix = page;
@@ -1866,6 +1867,9 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
   function continueIn(v, ref, spaceId) {
     ensure(v);
     Object.assign(v, { ref, spaceId, asked: undefined, live: empty() });
+    // Another window may have started this thread already.
+    subscribe(v);
+    push(v);
   }
 
   async function reserveThread(v, spaceId, signal, { fork = false, reservedThreadId, repeat, continues } = {}) {

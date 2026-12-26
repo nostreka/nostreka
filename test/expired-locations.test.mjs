@@ -11,7 +11,7 @@ const thread = {
 
 const projection = { thread, visibleTurnItems: [], subagents: [] };
 
-const hostWith = (attached, scopes = ["filesystem:write"]) => ({
+const hostWith = (attached, scopes = ["orchestration:read", "orchestration:operate"]) => ({
   config: { providers: [] },
   client: {
     threads: { getFamily: async () => ({ threads: [] }) },
@@ -79,7 +79,7 @@ test("inspect separates active locations from expired working locations and pref
   ]);
   assert.equal(result.canPrepareLocations, true);
 
-  const readOnly = await inspect(hostWith(attached, []), projection, true, AbortSignal.timeout(1000));
+  const readOnly = await inspect(hostWith(attached, ["orchestration:read"]), projection, true, AbortSignal.timeout(1000));
   assert.equal(readOnly.canPrepareLocations, false);
 });
 

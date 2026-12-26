@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-import { AuthFilesystemWriteScope, AuthOrchestrationOperateScope, sessionGrantsScope, WS_METHODS } from "@seszat/contracts";
+import { AuthOrchestrationOperateScope, sessionGrantsScope, WS_METHODS } from "@seszat/contracts";
 import { controls, fail } from "../shared/seszat.mjs";
 import { offeredModes } from "./models.mjs";
 
@@ -138,7 +138,7 @@ export async function inspect(host, projection, writable, signal) {
       }))
     : [];
   const canPrepareLocations = Boolean(writable && attached?.threadId === thread.id &&
-    session && sessionGrantsScope(session, AuthFilesystemWriteScope));
+    session && sessionGrantsScope(session, AuthOrchestrationOperateScope));
   const { cpuUtilization, cpuCount, availableMemoryBytes, totalMemoryBytes, diskFreeBytes } = resources ?? {};
   return { agents: agents(host, projection, children), locations, expiredLocations, locationOperations,
     canPrepareLocations, modes, partial: !family,

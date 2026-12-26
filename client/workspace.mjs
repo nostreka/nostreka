@@ -3,7 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { aborted } from "node:util";
 import { open as openFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
-import { AuthFilesystemWriteScope, managedCapabilityDenial, PROVIDER_SEND_TURN_MAX_FILE_BYTES, RuntimeMode, sessionGrantsScope, WS_METHODS } from "@seszat/contracts";
+import { AuthOrchestrationOperateScope, managedCapabilityDenial, PROVIDER_SEND_TURN_MAX_FILE_BYTES, RuntimeMode, sessionGrantsScope, WS_METHODS } from "@seszat/contracts";
 import { isEnvironmentAuthorizationError, isRpcClientError, isSeszatConnectionError, isSeszatHttpError } from "@seszat/sdk";
 import { readHosts, storageRoute, reconcileHandoffs } from "../shared/transport.mjs";
 import { busy, checkReplyModel, contextMessage, fail, granted, liveRef, online, refreshLimits, refreshModelRoutingPreview, routingPreviewKey, send } from "../shared/seszat.mjs";
@@ -2906,7 +2906,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
           return panel;
         }
         if (method === "prepareLocation" || method === "retryLocation") {
-          if (!writable() || !sessionGrantsScope(await host.client.getSessionState(), AuthFilesystemWriteScope))
+          if (!writable() || !sessionGrantsScope(await host.client.getSessionState(), AuthOrchestrationOperateScope))
             fail(403, "Workspace preparation unavailable.");
           current();
           if (method === "prepareLocation") {

@@ -6,7 +6,7 @@ import { busy, fail } from "../shared/seszat.mjs";
 import { listThreads } from "./lineage.mjs";
 
 const minute = 60_000, hour = 60 * minute, day = 24 * hour;
-// Threads at work in one Space, unless the person chose another number. One of them at most goes through finished work.
+// Threads at work in one Space, unless the person chose another number.
 const SLOTS = 3;
 const MOST = 10;
 const BATCH = 5;
@@ -316,7 +316,10 @@ export function createCaretaker(db, { kata, spaces, projectsIn, readers, taskHos
       const current = settings(space.id);
       if (signal.aborted || off(space.id)) break;
       const visit = visits.includes(reason);
-      if (visit && running.some(job => job.reason === reason && (reason !== "release" || job.tasks[0].project === project))) continue;
+      // One thread at a time releases a project or looks through old tasks. Checks run side by side. Only a few tasks
+      // wait up to an hour after the last start, so that they gather and don't get a thread each.
+      if (visit && running.some(job => job.reason === reason && (reason === "review" || job.tasks[0].project === project) &&
+        (reason !== "check" || (tasks.length < BATCH && now() - job.startedAt < hour)))) continue;
       const owner = projects.find(row => row.id === project), [first] = tasks;
       const answer = first.at ?? first.updatedAt;
       let lead = reason === "answered" && leading(first, states);

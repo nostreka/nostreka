@@ -193,11 +193,13 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       const id = assigned ? assigned.spaceId : placed?.get(key) ?? known?.threads.find(row => threadKey(row) === key)?.spaceId;
       const space = id && (known?.spaces.find(space => space.id === id) ?? (id === "personal" && { id }));
       if (space) return space;
+      // The home put it in a Space that this page doesn't know.
+      if (id && placing(home)) return null;
     }
   }
 
-  // Without the home, a message goes only to Personal or an open Space, and a fork only to Personal.
-  // A home that is still connecting gets a moment to say where the thread is.
+  // While the home is offline, messages still leave, but only a thread in Personal can fork. Once access to the home ended,
+  // threads it kept in a closed Space take neither. A home that is still connecting gets a moment to say where the thread is.
   async function requireSpace(view, fork, signal) {
     const closed = space => !space || (space.id !== "personal" && (fork || !space.open));
     function blocked() {
@@ -206,14 +208,15 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       // Without any home there are no Spaces, unless one had this thread before its grant ended. If several did, the strictest counts.
       if (!home) return [...formerHomes.values()].map(former => lastSpace(view, [former])).some(space => space !== undefined && closed(space));
       const last = lastSpace(view);
-      return closed(last === undefined ? view.space : last);
+      const space = last === undefined ? view.space : last;
+      return fork ? closed(space) : !space;
     }
     for (const until = Date.now() + 5000; blocked() && Date.now() < until &&
         grants("tet").some(home => home.request && !home.nav?.home);) {
       await new Promise(resolve => setTimeout(resolve, 100));
       signal?.throwIfAborted();
     }
-    if (blocked()) throw fork ? keepSpace() : failure(503, t("Tet is offline.", "Tet jest offline.") + draftStays());
+    if (blocked() && (fork || !grants("tet").length)) throw fork ? keepSpace() : failure(503, t("Tet is offline.", "Tet jest offline.") + draftStays());
   }
 
   function executor(environmentId) {
@@ -420,12 +423,10 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     const id = nav.home && historyRow(view.archive)?.spaceId;
     const fromHistory = id && nav.spaces.find(space => space.id === id);
     const key = view.threadId && threadKey({ environmentId: view.environmentId, threadId: view.parentThreadId ?? view.threadId });
-    const movedOrAssigned = key && (grants("tet").some(h => h.moves?.has(key)) ||
+    const placed = key && (!nav.home || grants("tet").some(h => h.moves?.has(key)) ||
       nav.assignments.some(({ ref }) => threadKey(ref) === key));
-    const resolved = movedOrAssigned ? lastSpace(view) : fromHistory;
-    view.space = resolved === null ? null : (resolved ?? view.space);
-    if (!view.space) throw failure(503, t("Tet is offline.", "Tet jest offline.") + draftStays());
-    return view.space;
+    const resolved = placed ? lastSpace(view) : fromHistory;
+    return view.space = resolved === null ? null : (resolved ?? view.space);
   }
 
   // The work host that answers an imported chat: where it already continues, the chosen computer or the only one.
@@ -473,7 +474,8 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
 
   async function prepareReply(view, { repeat, bytes = 0, ...params }, signal) {
     const { host: home, archive } = view;
-    const spaceId = chatSpace(view).id;
+    const spaceId = chatSpace(view)?.id;
+    if (!spaceId) throw failure(503, t("Tet is offline.", "Tet jest offline.") + draftStays());
     const environmentId = replyHost(archive);
     if (params.method !== "send" || !environmentId) throw failure(409, "Cannot prepare this send.");
     closeReply(view);
@@ -959,7 +961,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     }
     if (action === "call" && host.route.service === "host" && view.archive && messages.includes(body.method)) {
       const space = chatSpace(view);
-      if (body.method !== "prepareSend" && excludesPersonalGuidance({ home: true, spaces: [space] }, { spaceId: space.id })) {
+      if (body.method !== "prepareSend" && (!space || excludesPersonalGuidance({ home: true, spaces: [space] }, { spaceId: space.id }))) {
         body.params = { ...body.params, excludePersonalGuidance: true };
       }
     } else if (action === "call" && host.route.service === "host" && grants("tet").length &&
@@ -1013,8 +1015,8 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
         starts: starts ? { environmentId: data.environmentId, spaceId: data.spaceId } : undefined,
         archive: archive ?? (["chatgpt", "backup"].includes(data.originRef?.source) ? data.originRef : undefined) });
       value.id = id;
-      // Later sends keep these rules even if the home goes away first. A missing Space is reported then.
-      if (archive) try { chatSpace(views.get(id)); } catch {}
+      // Later sends keep these rules even if the home goes away first.
+      if (archive) chatSpace(views.get(id));
     }
     if (action === "open" || action === "poll") {
       const fields = value.state ?? value.delta?.set;

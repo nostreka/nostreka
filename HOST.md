@@ -581,6 +581,8 @@ Open **Helpers** from Tet to see active and finished work, the messages sent fro
 
 The home wakes Tet to check failed runs and corrections until you write directly in the helper’s thread or add it to your chats. Results you asked about and reports requested by other agents in the thread can still wake Tet. Other results reach Tet with your next message. A matter resting after a quiet week checks its thread again whenever a turn there settles.
 
+A helper’s thread closes on the work host an hour after its work ends, and a follow-up opens it again. A thread of the caretaker closes once its task ends or another thread takes the task up. A thread stays open while it waits for an answer. One you wrote in, pinned or added to your threads is yours to close. The work host needs a Connect listener that can close threads.
+
 Ask Tet which of your agents are working or waiting for you on a work host, or ask it to read an existing thread. Tet can link that thread to a matter in its own Space without moving it or sending a message. Helpers lists the agent and host. Ask Tet to pass on a message, notify you when the agent finishes or stop a running turn. A shared computer only exposes threads you own. Update the work host if Tet says it lacks support.
 
 When you clarify an ongoing request or answer a question in the helper’s thread, the result still arrives in Tet’s conversation. New conversations you start in the thread after the work ends stay there. You can also ask Tet to open a separate thread for you. A missing report alone never prompts a follow-up. If the helper provided a plain answer or a file, that is the result.

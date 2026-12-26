@@ -497,9 +497,9 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
       return conversation.control(s, action, p, signal);
     }
     if (p.ref?.source !== "seszat" || !lib.canRead(s, p.ref)) fail(403, "Work unavailable in this Space.");
-    const { text, files, runId, commandId, lookup, report } = p;
+    const { text, files, runId, commandId, lookup, report, known, settled } = p;
     return modified(await work.call(p.ref.environmentId, action,
-      { space: s, threadId: p.ref.threadId, text, files, runId, commandId, lookup, report }, signal));
+      { space: s, threadId: p.ref.threadId, text, files, runId, commandId, lookup, report, known, settled }, signal));
   }
 
   caretaker = assistant.kata && createCaretaker(db, {
@@ -508,6 +508,7 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
     start: (s, { environmentId, title, text, commandId, onReserved }, signal) =>
       call("startWork", s, { targetEnvironmentId: environmentId, title, text, files: [], commandId, onReserved }, signal),
     write: (s, p, signal) => control(s, "write", p, signal),
+    settle: (s, p, signal) => control(s, "settle", p, signal),
     async adopt(s, { ref, commandId }, signal) {
       if (lib.spaceOf(ref) !== s) fail(403, "Work unavailable in this Space.");
       await (ref.environmentId === homeEnvironmentId ? conversation.adopt(s, ref, commandId, signal) :

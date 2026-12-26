@@ -15,6 +15,8 @@ const STARTS = 5;
 const FAILURES = 4;
 // A task nobody works on is looked at again after this long, in case the product has moved on.
 const REVIEW = 30 * day;
+// Threads closed in one round, so that a long backlog does not hold the work up.
+const CLOSES = 20;
 const modes = ["off", "care", "act"];
 const reasons = ["answered", "first", "release", "resume", "check", "review", "next"];
 // Visits to several tasks at once.
@@ -113,7 +115,7 @@ const stuck = tasks => tasks.some(task => /[ąćęłńśźż]/i.test(task.text ?
   ? { text: "Opiekun próbował doprowadzić to do końca, ale praca za każdym razem stawała.", last: "Ostatni zapis: ", next: "Co z tym zrobić? Napisz, jak podejść do tego inaczej, albo zamknij zadanie." }
   : { text: "The caretaker tried to see this through, but the work kept stopping.", last: "Last note: ", next: "What should happen with it? Say how to approach it differently, or close the task." };
 
-export function createCaretaker(db, { kata, spaces, projectsIn, readers, taskHost, start, adopt, result, write, changed, now = Date.now, every = minute }) {
+export function createCaretaker(db, { kata, spaces, projectsIn, readers, taskHost, start, adopt, result, write, settle, changed, now = Date.now, every = minute }) {
   db.exec(`CREATE TABLE IF NOT EXISTS tet_care (spaceId TEXT PRIMARY KEY, mode TEXT NOT NULL, rest INTEGER NOT NULL DEFAULT 0);
     CREATE TABLE IF NOT EXISTS tet_care_starts (uid TEXT PRIMARY KEY, starts INTEGER NOT NULL, answer TEXT);
     CREATE TABLE IF NOT EXISTS tet_care_reviews (uid TEXT PRIMARY KEY, at INTEGER NOT NULL);
@@ -122,6 +124,7 @@ export function createCaretaker(db, { kata, spaces, projectsIn, readers, taskHos
     CREATE TABLE IF NOT EXISTS tet_care_work (id TEXT PRIMARY KEY, spaceId TEXT NOT NULL, ended INTEGER, data TEXT NOT NULL)`);
   const sql = db.createTagStore();
   if (!sql.get`SELECT 1 FROM pragma_table_info('tet_care') WHERE name='threads'`) db.exec("ALTER TABLE tet_care ADD COLUMN threads INTEGER");
+  if (!sql.get`SELECT 1 FROM pragma_table_info('tet_care_threads') WHERE name='closed'`) db.exec("ALTER TABLE tet_care_threads ADD COLUMN closed INTEGER NOT NULL DEFAULT 0");
   const controller = new AbortController();
   const { signal } = controller;
   const settings = id => sql.get`SELECT * FROM tet_care WHERE spaceId=${id}` ?? { mode: "off", rest: 0 };
@@ -164,7 +167,7 @@ export function createCaretaker(db, { kata, spaces, projectsIn, readers, taskHos
 
   // Remembers a thread as the caretaker's, and when the caretaker last wrote in it.
   const own = ({ environmentId, threadId }) => sql.run`INSERT INTO tet_care_threads (environmentId,threadId,wrote) VALUES (${environmentId},${threadId},${now()})
-    ON CONFLICT DO UPDATE SET wrote=excluded.wrote`;
+    ON CONFLICT DO UPDATE SET wrote=excluded.wrote,closed=0`;
   // The threads it started before it remembered them.
   for (const { ref } of sql.all`SELECT data->'$.ref' AS ref FROM tet_care_work WHERE data->'$.ref' IS NOT NULL AND data->'$.answer' IS NULL`) {
     const { environmentId, threadId } = JSON.parse(ref);
@@ -290,13 +293,60 @@ export function createCaretaker(db, { kata, spaces, projectsIn, readers, taskHos
     return { states, complete };
   }
 
+  // The caretaker's threads that are still open, with everything it did in each and the tasks each one worked on last.
+  function openThreads(spaceId) {
+    const found = new Map(), last = new Map();
+    for (const { threadId, environmentId } of sql.all`SELECT threadId,environmentId FROM tet_care_threads WHERE theirs=0 AND closed=0`)
+      found.set(threadId, { ref: { source: "seszat", environmentId, threadId }, jobs: [] });
+    if (!found.size) return [];
+    for (const { data, ended } of sql.all`SELECT data,ended FROM tet_care_work WHERE spaceId=${spaceId} AND data->'$.ref' IS NOT NULL ORDER BY rowid`) {
+      const job = JSON.parse(data), { threadId } = job.ref;
+      // A look through old tasks takes none of them up.
+      if (job.reason !== "review") for (const { uid } of job.tasks) last.set(uid, threadId);
+      found.get(threadId)?.jobs.push({ ...job, ended });
+    }
+    return [...found.values()].filter(({ jobs }) => jobs.length).map(({ ref, jobs }) => ({ ref, jobs,
+      tasks: new Set([...last].filter(([, threadId]) => threadId === ref.threadId).map(([uid]) => uid)) }));
+  }
+
+  // Closes the threads whose work is over. One that waits with its task for an answer, a release or anything else stays
+  // open until the task ends or another thread takes it up. A thread the person wrote in is theirs to close.
+  const asked = new Map();
+  async function close(spaceId, board, { states, complete }) {
+    if (board.partial) return;
+    const waits = new Set(board.tasks.filter(task => !["ready", "blocked", "done"].includes(task.stage)).map(task => task.uid));
+    let left = CLOSES;
+    for (const { ref, jobs, tasks } of openThreads(spaceId)) {
+      const { threadId } = ref, state = states.get(threadId);
+      if (signal.aborted) return;
+      if (jobs.some(job => !job.ended) || [...tasks].some(uid => waits.has(uid)) || state?.active) continue;
+      if (state?.closed || (!state && complete)) {
+        sql.run`UPDATE tet_care_threads SET closed=1 WHERE threadId=${threadId}`;
+        continue;
+      }
+      if (!state || asked.get(threadId) > now()) continue;
+      if (!left--) return;
+      // A computer that is away, or a thread that still has something to do, is asked again later.
+      asked.set(threadId, now() + hour);
+      const known = [...new Set(jobs.flatMap(job => [job.messageId, ...job.sent ?? [], job.message?.id]).filter(Boolean))];
+      const { settled, person } = await settle(spaceId, { ref, known }, signal).catch(() => ({}));
+      if (settled) sql.run`UPDATE tet_care_threads SET closed=1 WHERE threadId=${threadId}`;
+      else if (person) {
+        sql.run`UPDATE tet_care_threads SET theirs=1 WHERE threadId=${threadId}`;
+        changed();
+      }
+    }
+  }
+
   async function care(space) {
     const jobs = atWork(space.id);
-    if (settings(space.id).mode === "off" && !jobs.length) return;
+    if (settings(space.id).mode === "off" && !jobs.length && !openThreads(space.id).length) return;
     const projects = projectsIn(space.id);
     const board = await kata.board(projects, signal);
     const threads = await threadStates(), { states } = threads;
     let used = 0;
+    // Before the rest of the round, which goes on from what the board says now.
+    await close(space.id, board, threads);
     for (const job of jobs) if (await follow(job, board, projects, threads)) used++;
     const setting = settings(space.id);
     if (off(space.id) || setting.rest > now()) return;
@@ -382,7 +432,8 @@ export function createCaretaker(db, { kata, spaces, projectsIn, readers, taskHos
         // The ledger or a computer is away. The next round reads everything again.
         const failed = error => { if (!signal.aborted) console.warn("The caretaker's round failed:", error.status ?? error.name); };
         try {
-          sql.run`DELETE FROM tet_care_work WHERE ended<${now() - 30 * day}`;
+          sql.run`DELETE FROM tet_care_work WHERE ended<${now() - 30 * day} AND NOT EXISTS
+            (SELECT 1 FROM tet_care_threads t WHERE t.threadId=tet_care_work.data->>'$.ref.threadId' AND t.theirs=0 AND t.closed=0)`;
           looked = false;
           for (const space of spaces()) {
             await care(space).catch(failed);

@@ -5,7 +5,7 @@ import { readHosts } from "../shared/transport.mjs";
 import { belongsToThread, outgoing, replySelection } from "../client/transcript.mjs";
 import { listThreads } from "./lineage.mjs";
 import { available } from "./catalog.mjs";
-import { adoptWork, jobRows, jobSummary, reportSchema, settledJob, stopWork, workBrief, workResult, writeWork, writtenMessage } from "./jobs.mjs";
+import { adoptWork, jobRows, jobSummary, reportSchema, settledJob, settleWork, stopWork, workBrief, workResult, writeWork, writtenMessage } from "./jobs.mjs";
 
 export function memoryContext({ answer, citations, gaps }) {
   // The investigation and adjacent excerpts never become a second transcript.
@@ -501,7 +501,7 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
   }
 
   // The same protocol as a work host: stop the current run, or write by command ID.
-  async function control(s, action, { ref, text, files = [], commandId, runId, lookup, report }, signal) {
+  async function control(s, action, { ref, text, files = [], commandId, runId, lookup, report, known = [], settled }, signal) {
     if (commandId != null && (typeof commandId !== "string" || !/^[\da-f-]{36}$/i.test(commandId))) fail(400, "Invalid command ID.");
     const host = catalog.requireAccess(s, ref);
     available(sql.get`SELECT 1 FROM tet_work WHERE environmentId=${ref.environmentId} AND threadId=${ref.threadId}`);
@@ -515,6 +515,7 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
       changed();
       return result;
     }
+    if (action === "settle") return settleWork(host, ref.threadId, { known, settled }, signal);
     const { messageId } = available(sql.get`SELECT p.messageId FROM tet_work w JOIN tet_posts p USING(threadId)
       WHERE w.environmentId=${ref.environmentId} AND w.threadId=${ref.threadId} AND p.kind='work' AND p.spaceId=${s}`);
     const current = await workResult(host, { ...ref, messageId, statusOnly: true }, signal);

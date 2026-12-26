@@ -11,7 +11,7 @@ import { listed, listThreads, ownsThread } from "../tet/lineage.mjs";
 import { followed } from "../shared/followed.mjs";
 import { followThreads } from "../tet/thread-states.mjs";
 import {
-  adoptWork, answerWork, jobRows, jobSummary, personMessage, reportSchema, settledJob, stopWork, validId, validRequestId, verifyAccess, workBrief, workDocument, workFile,
+  adoptWork, answerWork, jobRows, jobSummary, personMessage, reportSchema, settledJob, settleWork, stopWork, validId, validRequestId, verifyAccess, workBrief, workDocument, workFile,
   workReport, workResult, writeWork, writtenMessage,
 } from "../tet/jobs.mjs";
 
@@ -125,11 +125,11 @@ async function readHistory(host, action, { threadId, messageId, query, threadIds
   let result;
   if (action === "historyThreads") {
     result = (await listThreads(host)).map(({ id, title, createdAt, updatedAt, archivedAt, itemCount, lineage, delegatedFrom,
-      applicationAgent, activeRunId, status, pendingRuntimeRequest, pendingBackgroundTasks, handoff, linkOrigin }) => ({
+      applicationAgent, activeRunId, status, pendingRuntimeRequest, pendingBackgroundTasks, handoff, linkOrigin, settledAt, latestUserAuthoredMessageAt }) => ({
       // Tet can settle a reserved move from its regular owner history read. Never send the continuation prompt.
       handoff: handoff ? { state: handoff.state, environmentId: handoff.environmentId, handoffId: handoff.handoffId, threadId: handoff.threadId } : null,
       ...(linkOrigin && id.startsWith("thread:import:") && { arrived: true }),
-      id, title, createdAt, updatedAt, archivedAt, itemCount, applicationAgent: !!applicationAgent,
+      id, title, createdAt, updatedAt, archivedAt, settledAt, latestUserAuthoredMessageAt, itemCount, applicationAgent: !!applicationAgent,
       activeRunId, status, pendingRuntimeRequest: !!pendingRuntimeRequest,
       busy: busy({ activeRunId, pendingRuntimeRequest, pendingBackgroundTasks }),
       lineage: lineage && { relationshipToParent: lineage.relationshipToParent, parentThreadId: lineage.parentThreadId,
@@ -285,7 +285,7 @@ export function serveWork(channel, path, grant, host) {
     // Result 3 stays compatible with homes that predate thread adoption.
     // History 1: the read-only history actions below for Tet's memory.
     if (action === "hello") return { name, environmentId, result: 3, adopt: true, prepare: true, guidanceSync: true,
-      modelRouting: routing, gitSources: typeof host.gitSources === "function", history: 1, threadStates: true,
+      modelRouting: routing, gitSources: typeof host.gitSources === "function", history: 1, threadStates: true, settle: true,
       // What kind of computer this is, so the home can prefer one that stays on.
       machine: (await client.getConfig().catch(() => null))?.environment.platform?.machine };
     if (action === "routingCatalog" && routing) {
@@ -443,6 +443,14 @@ export function serveWork(channel, path, grant, host) {
       }
       await stopWork(host, record.threadId, result, commandId);
       return;
+    }
+    if (action === "settle") {
+      const { known = [], settled } = rest;
+      if (!validId(threadId) || !Array.isArray(known) || known.length > 10_000 || !known.every(id => validId(id, 1024))) fail(400, "Invalid work.");
+      if (!db.prepare("SELECT 1 FROM jobs WHERE grantId=? AND space=? AND threadId=?").get(grant, space, threadId)) {
+        fail(403, "Work unavailable.");
+      }
+      return settleWork(host, threadId, { known, settled }, signal);
     }
     // An older home still steers. Writes replaced it, and the home is updated first.
     if (action === "steer") fail(426, "Update Tet's home to write to this work.");

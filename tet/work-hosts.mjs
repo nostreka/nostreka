@@ -49,6 +49,7 @@ export function workHosts(file, home, changed, tet, people, onImportGrants, onSt
       if (!target.request || targets.get(target.id) !== target) fail(503, "Reconnect to the selected host.");
       if (action === "adopt" && !target.adopt) fail(503, "Update the work host to adopt agent threads.");
       if (action === "prepare" && !target.prepare) fail(503, "Update the work host before starting work here.");
+      if (action === "settle" && !target.settle) fail(503, "Update the work host to close finished threads.");
       if ((action === "result" || action === "write" || fields.requireResult) && !target.result) {
         fail(503, "Update the work host to run matters.");
       }
@@ -242,7 +243,7 @@ export function workHosts(file, home, changed, tet, people, onImportGrants, onSt
       const target = targets.get(route.id);
       if (current() && target?.request === request) jobSettled?.(space, liveRef(target.environmentId, threadId));
     });
-    const { environmentId, name, result, adopt, prepare, guidanceSync, gitSources, modelRouting, history, threadStates, machine } = await request("hello");
+    const { environmentId, name, result, adopt, prepare, guidanceSync, gitSources, modelRouting, history, threadStates, settle, machine } = await request("hello");
     if (!current()) return;
     if (!environmentId || environmentId === home.environmentId ||
         [...targets].some(([id, t]) => id !== route.id && t.environmentId === environmentId)) return channel.close();
@@ -256,7 +257,7 @@ export function workHosts(file, home, changed, tet, people, onImportGrants, onSt
       target.modelRouting !== (modelRouting === true) || target.history !== (history === 1) || target.threadStates !== (threadStates === true) || target.machine !== machine;
     Object.assign(target, { name, machine, request, ready: true, lazy: route.mode === "control", result: result >= 3, adopt: adopt === true, prepare,
       modelRouting: modelRouting === true, guidanceSync: guidanceSync === true, gitSources: gitSources === true,
-      history: history === 1, threadStates: threadStates === true });
+      history: history === 1, threadStates: threadStates === true, settle: settle === true });
     connectReader(target, route.id);
     if (reconnect && target.modelRouting && home.ready) {
       void pushRouting(target).catch(() => {}).then(() => {

@@ -232,7 +232,7 @@ export function connect({ hosts, tet, storageHosts, standaloneLibrary, remote = 
       taskLinks: catalog?.taskLinks, decisions: catalog?.decisions, decisionsPartial: catalog?.decisionsPartial,
       contactWaiting: waiting ?? catalog?.contactWaiting, contactPresence: catalog?.contactPresence };
     if (homeOnly) return { environments: [], threads: [], home: !!catalog, homeId: catalog?.homeEnvironmentId, ...inbox,
-      spaces: catalog?.spaces, handoffs: catalog?.handoffs, assignments: catalog?.assignments, hiddenHelpers: catalog?.hiddenHelpers,
+      spaces: catalog?.spaces, handoffs: catalog?.handoffs, continuationsFollow: catalog?.continuationsFollow, assignments: catalog?.assignments, hiddenHelpers: catalog?.hiddenHelpers,
       history: catalog?.history, files: catalog?.files, feeds: catalog?.feeds };
     return { ...threadNavigation(pool.hosts, primary, catalog, !!tet), ...inbox };
   }

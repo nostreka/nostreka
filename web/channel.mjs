@@ -116,7 +116,7 @@ function servePage(channel, device, host, tet, current, hostClient, guidance) {
         return reply.value;
       };
       const { archive } = data;
-      const ref = await ask("reserve", { environmentId: data.environmentId, archive, handoffFrom: data.handoffFrom });
+      const ref = await ask("reserve", { environmentId: data.environmentId, archive, replaces: data.replaces, handoffFrom: data.handoffFrom });
       if (!archive) return ref;
       const { context, contextFiles } = await ask("history", { ref: archive });
       return { ...ref, context, contextFiles };

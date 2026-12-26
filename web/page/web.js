@@ -2850,7 +2850,7 @@ bind(async (method, params) => {
     case "openHandoff": {
       if (current.handoff?.state !== "departed") throw uncertain();
       const { environmentId, threadId } = current.handoff;
-      const route = { environmentId, threadId };
+      const route = { environmentId, threadId, archive: active.route.archive };
       portal?.target(route);
       const key = draftKey(route);
       const content = draft();

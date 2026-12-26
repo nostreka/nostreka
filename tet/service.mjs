@@ -127,6 +127,13 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
       if (!row || (host.connect && row.handoff === undefined)) return;
       return { handoff: row.handoff, arrived: row.arrived || (!!row.linkOrigin && row.id.startsWith("thread:import:")) };
     }, async params => { if (lib.finishHandoff(params)) changed(); }, pendingMoves);
+    // A move in Personal needs no reservation, so an imported chat follows the thread itself.
+    let moved = false;
+    for (const { id, handoff } of threads) {
+      if (handoff?.state !== "departed" || !handoff.environmentId || !handoff.threadId) continue;
+      if (lib.moveContinuation({ environmentId: host.environmentId, threadId: id }, handoff)) moved = true;
+    }
+    if (moved) changed();
   }
   for (const host of hosts.values()) host.observeHandoffs = observeHandoffs;
   let lib, embeddings, backup;
@@ -1308,7 +1315,7 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
           return [{ spaceId, issue: ref, title: shown(spaceId) ? title : undefined, ...(threadIds && { threadIds }),
             ...(closed && { closed }), ...(accept && { accept }) }];
         };
-        return { owner, homeEnvironmentId, tetOnly: home.tetOnly, postCheckpoints: true, tetQuestions: true, spaces, handoffs, assignments, history, files,
+        return { owner, homeEnvironmentId, tetOnly: home.tetOnly, postCheckpoints: true, tetQuestions: true, continuationsFollow: true, spaces, handoffs, assignments, history, files,
           defaultStorageHostId: lib.spaceFiles?.getDefaultBinding().storageHostId,
           canManageStorage: ownerRequest, guidanceSync: ownerRequest && work.syncOptions()
             ? { ...work.syncOptions(), synced: assistant.hostSyncs() } : undefined,
@@ -1457,7 +1464,7 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
         const ref = liveRef(p.environmentId, randomUUID());
         if (p.archive) {
           available(imported(p.archive) && lib.spaceOf(p.archive) === s);
-          const live = lib.linkContinuation(p.archive, ref);
+          const live = lib.linkContinuation(p.archive, ref, p.replaces);
           if (live.environmentId !== p.environmentId) fail(409, "Open the continuation on its work host.");
           return modified(live);
         }

@@ -238,7 +238,7 @@ export function homeGrant(tet, native = false, guidance) {
       params = { ref: { source: "seszat", environmentId, threadId }, to, preview };
     }
     // A caller cannot nominate live threads for the home's own SDK sessions.
-    if (method === "reserve") params = { environmentId: params.environmentId, archive: params.archive, handoffFrom: params.handoffFrom };
+    if (method === "reserve") params = { environmentId: params.environmentId, archive: params.archive, replaces: params.replaces, handoffFrom: params.handoffFrom };
     if (method === "search" || method === "sendTet") params = { ...params, visibleThreads: [] };
     if ((method === "writeMatter" || (!tet.request && (method === "sendTet" || method === "respondTet"))) &&
         params.files?.some(file => file.stream instanceof ReadableStream)) {

@@ -19,9 +19,9 @@ async function settle(promise, signal) {
 /**
  * Every file and folder below `path`, on whichever computer keeps the Space. Reads names only, never contents,
  * so cloud-only files stay in the cloud. `incomplete` says that a folder could not be read, or not in time.
- * Throws when `path` itself is wrong or the caller aborts.
+ * Throws when `path` itself is wrong or the caller aborts. With `optional`, a Space without that folder has no entries.
  */
-export async function searchFolders(lib, storage, space, path, signal) {
+export async function searchFolders(lib, storage, space, path, signal, { optional = false } = {}) {
   const files = lib.spaceFiles;
   if (!files?.enabled) return { entries: [], incomplete: true };
   const root = normalizeRelPath(path, { allowEmpty: true });
@@ -52,7 +52,13 @@ export async function searchFolders(lib, storage, space, path, signal) {
         if (folder === root) {
           // A new Space has no folder until something is saved there.
           if (!root && error.status === 404) return;
-          if (root && [400, 404].includes(error.status)) throw error;
+          if (root && [400, 404].includes(error.status)) {
+            if (optional) {
+              if (error.code === "storage_root_missing") incomplete = true;
+              return;
+            }
+            throw error;
+          }
         }
         incomplete = true;
         return;

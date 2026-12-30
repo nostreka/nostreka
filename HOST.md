@@ -1127,7 +1127,7 @@ Update the storage host first. Then name the library root in the home's `backup`
 
 - Nothing in these folders is ever overwritten, so sync can deliver files in any order. The home writes a point once a day, after the storage host has read back everything it names. Changed conversations follow every 15 minutes. A restore uses them too.
 - The first run takes over all conversations of the earlier format, also of computers that are off. The folders `home/`, `threads/` and `files/` stay untouched and no longer change.
-- A conversation that its computer no longer has leaves the next point. Its files stay as long as the library keeps them. A document in the trash stays there, and one deleted for good stays deleted.
+- A conversation that its computer no longer has leaves the next point. Its files stay as long as the library keeps them. A document in the trash stays there, and one deleted for good stays deleted. New points record the revision IDs of deleted documents so these deletions also apply to points from before a split or merge. Earlier manifests identify deletions by document ID alone.
 - A lost or damaged version doesn't stop the backup. The point names what it lacks, and storage settings show it.
 - **From the storage host** and **From OneDrive alone** in storage settings are two dates. The second one is the newest point whose every file is in OneDrive with the right size and hash. The home checks this at most once an hour until the newest point has arrived, and then once a day.
 - The home keeps the last point that is whole in OneDrive, the one after it and the newest. Without `oneDrive` it can't know what arrived and keeps three days. It removes at most 200 files per run, because sync clients stop at large deletions.

@@ -78,6 +78,35 @@ test("search combines folders and saved evidence, while only separately kept wor
   await assert.rejects(find("", { limit: 101 }), { status: 400 });
 });
 
+test("a folder search covers a Space and its projects when only one of them has the folder", async t => {
+  const { db, lib, space, folder } = home(t);
+  lib.linkProjects([{ id: "kata-garden", name: "Garden" }]);
+  const project = lib.space("kata-garden");
+  const projectFolder = join(folder, "..", project.folderName);
+  const search = createFileSearch(db, { lib, readers: new Map(), storage: offline });
+  const find = (path, spaces = [space, project]) =>
+    search(() => ({ reader: space.id, spaces, visible: () => true }), { path }, t.signal);
+  const found = page => page.items.map(row => [row.spaceId, row.path]);
+  put(projectFolder, "Plans/beds.md");
+  put(folder, "Trips/rome.md");
+
+  // Missing in the Space, then missing in the project.
+  const plans = await find("Plans");
+  assert.deepEqual(found(plans), [[project.id, "Plans/beds.md"]]);
+  assert.equal(plans.incomplete, false);
+  assert.deepEqual(found(await find("Trips")), [[space.id, "Trips/rome.md"]]);
+
+  // A plain file at the path, or above it, is not a folder either.
+  put(folder, "Plans");
+  put(projectFolder, "Plans/2026/may.md");
+  assert.deepEqual(found(await find("Plans/2026")), [[project.id, "Plans/2026/may.md"]]);
+  assert.deepEqual(found(await find("Plans")).map(([id]) => id), Array(3).fill(project.id));
+
+  await assert.rejects(find("../x"), { status: 400 });
+  await assert.rejects(find("Plans", [space]), { status: 400 });
+  await assert.rejects(find("Trips", [project]), { status: 404 });
+});
+
 test("a search lists every folder and keeps the names from before a move", async t => {
   const { lib, space, folder } = home(t);
   put(folder, "Trips/Rome/plan.md");
@@ -150,6 +179,12 @@ test("a remote search keeps earlier names and leaves cloud-only files in the clo
   put(folder, "a/b/here.md");
   await client.move(space, "a", "moved", { baseRevisionId: (await client.stat(space, "a")).revisionId });
   const result = await searchFolders(lib, storage, space, "");
+  const optional = { optional: true };
+  for (const path of ["missing", "moved/b/here.md"]) {
+    assert.deepEqual(await searchFolders(lib, storage, space, path, t.signal, optional), { entries: [], incomplete: false });
+  }
+  fs.renameSync(join(folder, ".."), join(folder, "../../offline"));
+  assert.deepEqual(await searchFolders(lib, storage, space, "moved", t.signal, optional), { entries: [], incomplete: true });
   assert.equal(result.incomplete, false);
   assert.deepEqual(paths(result), ["moved", "moved/b", "moved/b/cloud.md", "moved/b/here.md"]);
   assert.deepEqual(named(result, "moved/b/cloud.md"), ["a/b/cloud.md"]);

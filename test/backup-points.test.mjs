@@ -283,6 +283,88 @@ test("a point counts for OneDrive only once all of it arrived, in whatever order
   for (const name of content.slice(0, 2)) assert.ok(clean.stderr.includes("files/" + basename(name)), clean.stderr);
 });
 
+test("an older point respects later deletions across splits and merges, including after purge", async t => {
+  const w = world(t);
+  const addPair = async () => {
+    const first = await w.deliver(Buffer.from("keep"), { name: "One.pdf" });
+    const second = await w.deliver(Buffer.from("second"), { name: "Two.pdf",
+      itemId: first.fileRef.itemId, baseRevisionId: first.fileRef.revisionId });
+    return [first.fileRef, second.fileRef];
+  };
+  const [one, two] = await addPair(), [deleted, survivor] = await addPair();
+  const a = (await w.deliver(Buffer.from("a"))).fileRef, b = (await w.deliver(Buffer.from("b"))).fileRef;
+  const c = (await w.deliver(Buffer.from("c"), { name: "C.pdf" })).fileRef;
+  const d = (await w.deliver(Buffer.from("d"), { name: "D.pdf" })).fileRef;
+  assert.equal((await w.run()).error, null);
+  w.sync();
+  const original = walk(join(w.synced, "Backup/points"))[0];
+  const { history, trash } = w.deliveries;
+  const split = ref => history.separate("personal", { id: ref.itemId, revisionId: ref.revisionId, operationId: randomUUID() }).files[0].fileRef;
+  const remove = ref => trash.remove("personal", { id: ref.itemId, revisionId: ref.revisionId });
+  const separated = split(two);
+  remove(separated);
+  const live = split(survivor);
+  remove(deleted);
+  const merged = history.merge("personal", { id: a.itemId, revisionId: a.revisionId,
+    intoId: b.itemId, intoRevisionId: b.revisionId, operationId: randomUUID() }).files[0].fileRef;
+  remove(merged);
+  trash.purge("personal", { id: merged.itemId });
+  await trash.sweep();
+  const combined = history.merge("personal", { id: c.itemId, revisionId: c.revisionId,
+    intoId: d.itemId, intoRevisionId: d.revisionId, operationId: randomUUID() }).files[0].fileRef;
+  remove(combined);
+  w.pass();
+  assert.equal((await w.run()).error, null);
+  w.sync();
+  const early = new Map(w.cloud);
+  early.delete("Backup/databases/" + w.points().at(-1).databases["tet.sqlite"]);
+  for (const options of [{ point: original }, { cloud: early }]) {
+    const restored = rebuild(t, w, options);
+    assert.equal(restored.status, 0, restored.stderr);
+    const { lib, deliveries, version } = restored.open();
+    assert.equal(await version(two), null);
+    assert.deepEqual(await version(one), Buffer.from("keep"));
+    assert.equal(await version(deleted), null);
+    assert.deepEqual(await version(survivor), Buffer.from("second"));
+    assert.deepEqual(await version(live), Buffer.from("second"));
+    for (const ref of [a, b]) assert.equal(await version(ref), null);
+    for (const ref of [c, d]) assert.equal(await version(ref), null);
+    assert.deepEqual(deliveries.trash.list("personal").map(row => row.name).sort(), ["D.pdf", "One.pdf", "Two.pdf"]);
+    deliveries.trash.restore("personal", { id: combined.itemId });
+    assert.deepEqual(await version(c), Buffer.from("c"));
+    assert.deepEqual(await version(d), Buffer.from("d"));
+    assert.deepEqual(deliveries.history.list("personal", { id: combined.itemId }).versions.map(v => v.version), [2, 1]);
+    deliveries.trash.restore("personal", { id: separated.itemId });
+    assert.deepEqual(await version(two), Buffer.from("second"));
+    assert.deepEqual(await version(separated), Buffer.from("second"));
+    assert.equal(lib.versions("personal", one.itemId).length, 1);
+    assert.equal(await version(deleted), null);
+  }
+});
+
+test("an older deletion manifest with only the item ID still keeps the file in the trash", async t => {
+  const w = world(t);
+  const { fileRef } = await w.deliver(Buffer.from("older"));
+  await w.run();
+  const point = walk(join(w.synced, "Backup/points"))[0];
+  w.deliveries.trash.remove("personal", { id: fileRef.itemId, revisionId: fileRef.revisionId });
+  w.pass();
+  await w.run();
+  w.sync();
+  const latest = [...w.cloud.keys()].filter(name => name.startsWith("Backup/points/")).sort().at(-1);
+  const manifest = JSON.parse(w.cloud.get(latest));
+  for (const entry of manifest.deleted) delete entry.revisions;
+  const bytes = Buffer.from(JSON.stringify(manifest));
+  w.cloud.delete(latest);
+  w.cloud.set(latest.replace(/[a-f0-9]{16}\.json$/, sha(bytes).slice(0, 16) + ".json"), bytes);
+  const old = rebuild(t, w, { point });
+  assert.equal(old.status, 0, old.stderr);
+  const { version, deliveries } = old.open();
+  assert.equal(await version(fileRef), null);
+  deliveries.trash.restore("personal", { id: fileRef.itemId });
+  assert.deepEqual(await version(fileRef), Buffer.from("older"));
+});
+
 // Catches one lost version that stops every later backup, or that a restore passes over in silence.
 test("a lost version makes later points incomplete, and restoring the last whole one keeps later deletions", async t => {
   const w = world(t);

@@ -5,6 +5,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { CONTENT_KEYS, neededBy } from "./backup-points.mjs";
 import { createLibrary } from "./library.mjs";
+import { putRevision } from "./file-history.mjs";
 
 function readFile(files, sha256) {
   if (!/^[a-f0-9]{64}$/.test(sha256) || !lstatSync(files).isDirectory())
@@ -126,11 +127,30 @@ function readPoints(root) {
 }
 
 // What the person deleted or hid after the restored point stays deleted and hidden.
-function applyLater(db, { deleted, removed, spaces }) {
+function applyLater(db, { deleted, removed, spaces, documents }) {
   const has = db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='lib_deleted_items'").get();
+  // A split can leave either half in the trash. Regroup only the versions affected
+  // by a deletion before applying it. Older manifests have only the document ID.
+  if (has && deleted.some(item => item.revisions)) {
+    const sql = db.createTagStore();
+    const targets = new Map(documents.map(doc => [doc.revisionId, doc]));
+    const deletedIds = new Set(deleted.map(item => item.id));
+    for (const { id, revisions } of deleted) {
+      for (const { revisionId, version } of revisions ?? []) targets.set(revisionId, { id, version });
+    }
+    for (const { id, revisionId } of sql.all`SELECT id, revisionId FROM lib_revisions WHERE data->'stored' IS NOT NULL`) {
+      const target = targets.get(revisionId);
+      if (target && id !== target.id && (deletedIds.has(id) || deletedIds.has(target.id))) {
+        putRevision(sql, revisionId, { id: target.id, version: target.version });
+      }
+    }
+    sql.run`DELETE FROM lib_deleted_items WHERE state='trash' AND NOT EXISTS
+      (SELECT 1 FROM lib_revisions WHERE id=lib_deleted_items.id)`;
+  }
   for (const { id, spaceId, state, deletedAt } of has ? deleted : []) {
-    const name = db.prepare("SELECT data->>'name' name FROM lib_revisions WHERE id=? ORDER BY seq DESC").get(id)?.name ?? "";
-    db.prepare("INSERT OR REPLACE INTO lib_deleted_items(id,spaceId,name,state,deletedAt) VALUES (?,?,?,?,?)").run(id, spaceId, name, state, deletedAt);
+    const name = db.prepare("SELECT data->>'name' name FROM lib_revisions WHERE id=? ORDER BY seq DESC").get(id)?.name;
+    if (!name && state === "trash") continue;
+    db.prepare("INSERT OR REPLACE INTO lib_deleted_items(id,spaceId,name,state,deletedAt) VALUES (?,?,?,?,?)").run(id, spaceId, name ?? "", state, deletedAt);
     if (state === "trash") db.prepare("UPDATE lib_revisions SET spaceId=NULL WHERE id=?").run(id);
     else db.prepare("DELETE FROM lib_revisions WHERE id=?").run(id);
   }

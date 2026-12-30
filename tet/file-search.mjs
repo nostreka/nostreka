@@ -165,7 +165,8 @@ export function createFileSearch(db, { lib, readers, storage, contact, deliverie
         fold(name).includes(q) ? { kind: "name", text: name } :
         path && fold(path).includes(q) ? { kind: "path", text: path } : null;
       if (!thread) {
-        const { entries, incomplete } = await searchFolders(lib, storage, space, path ?? "", signal);
+        // A Space and its projects rarely share a folder, so only a search in one place requires it.
+        const { entries, incomplete } = await searchFolders(lib, storage, space, path ?? "", signal, { optional: spaces.length > 1 });
         if (incomplete) gaps.push({ spaceId, source: "folder" });
         for (const entry of entries) {
           const { name, path, itemId, revisionId, fileRef, mime, size, dataless, mtimeMs } = entry;

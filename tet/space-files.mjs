@@ -1173,7 +1173,7 @@ export function createSpaceFiles(db, options = {}) {
   }
 
   function verifyApprovedRoot(root, { requireWritable = false, createBuiltIn = false } = {}) {
-    if (!root) throw fail(404, "Storage root not found.");
+    if (!root) throw fail(404, "Storage root not found.", { code: "storage_root_missing" });
     const rootId = root.id;
     if (requireWritable && root.readOnly) throw fail(403, "Storage root is read-only.");
     if (createBuiltIn && root.builtIn && !fs.existsSync(root.path)) {
@@ -1182,7 +1182,7 @@ export function createSpaceFiles(db, options = {}) {
     let st;
     try { st = fs.lstatSync(root.path, { bigint: true }); }
     catch (error) {
-      if (error.code === "ENOENT") throw fail(404, "Storage root not found.");
+      if (error.code === "ENOENT") throw fail(404, "Storage root not found.", { code: "storage_root_missing" });
       throw fail(503, "Storage root unavailable.");
     }
     check(!st.isSymbolicLink() && st.isDirectory(), 403, "Storage root must be a real directory.");

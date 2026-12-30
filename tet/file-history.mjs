@@ -7,6 +7,24 @@ import { fail } from "../shared/seszat.mjs";
 const conflict = message => fail(409, message);
 const missing = () => fail(404, "This file is unavailable here.");
 
+// The highest `seq` is the current version, in this and earlier releases. Writing the row again also drops what was
+// indexed for it under its previous document.
+export function putRevision(sql, revisionId, { id, version, seq, whole = false }) {
+  const row = sql.get`SELECT * FROM lib_revisions WHERE revisionId=${revisionId}`, data = JSON.parse(row.data);
+  if (id !== undefined) {
+    sql.run`INSERT INTO lib_moved_revisions(revisionId, itemId, version, whole) VALUES (${revisionId}, ${row.id}, ${data.version}, ${Number(whole)})
+      ON CONFLICT DO UPDATE SET version=excluded.version, whole=excluded.whole`;
+    // Nobody recorded which version a conversation opened, so it counts for both documents.
+    sql.run`INSERT OR IGNORE INTO lib_item_uses SELECT ${id}, root FROM lib_item_uses WHERE itemId=${row.id}`;
+    sql.run`UPDATE lib_deliveries SET itemId=${id}, version=${version} WHERE revisionId=${revisionId}`;
+    Object.assign(data, { id, version });
+  }
+  sql.run`DELETE FROM lib_revisions WHERE seq=${row.seq}`;
+  sql.run`INSERT INTO lib_revisions(seq, id, revisionId, spaceId, data, words, bytes, saveKey)
+    VALUES (${seq ?? row.seq}, ${data.id}, ${revisionId}, ${row.spaceId}, ${JSON.stringify(data)}, ${row.words}, ${row.bytes}, ${row.saveKey})`;
+  return row.seq;
+}
+
 export function createFileHistory(db, { lib }) {
   db.exec(`CREATE TABLE IF NOT EXISTS lib_corrections (
     seq INTEGER PRIMARY KEY, id TEXT UNIQUE NOT NULL, kind TEXT NOT NULL, input TEXT NOT NULL, data TEXT NOT NULL,
@@ -37,24 +55,7 @@ export function createFileHistory(db, { lib }) {
   // A version that returns to a document has the number it had there.
   const numberIn = (id, revisionId) => sql.get`SELECT version FROM lib_moved_revisions WHERE itemId=${id} AND revisionId=${revisionId}`?.version ?? nextVersion(id);
 
-  // The highest `seq` is the current version, in this and earlier releases. Writing the row again also drops what was
-  // indexed for it under its previous document.
-  function put(revisionId, { id, version, seq, whole = false }) {
-    const row = sql.get`SELECT * FROM lib_revisions WHERE revisionId=${revisionId}`, data = JSON.parse(row.data);
-    if (id !== undefined) {
-      sql.run`INSERT INTO lib_moved_revisions(revisionId, itemId, version, whole) VALUES (${revisionId}, ${row.id}, ${data.version}, ${Number(whole)})
-        ON CONFLICT DO UPDATE SET version=excluded.version, whole=excluded.whole`;
-      // Nobody recorded which version a conversation opened, so it counts for both documents.
-      sql.run`INSERT OR IGNORE INTO lib_item_uses SELECT ${id}, root FROM lib_item_uses WHERE itemId=${row.id}`;
-      sql.run`UPDATE lib_deliveries SET itemId=${id}, version=${version} WHERE revisionId=${revisionId}`;
-      Object.assign(data, { id, version });
-    }
-    sql.run`DELETE FROM lib_revisions WHERE seq=${row.seq}`;
-    sql.run`INSERT INTO lib_revisions(seq, id, revisionId, spaceId, data, words, bytes, saveKey)
-      VALUES (${seq ?? row.seq}, ${data.id}, ${revisionId}, ${row.spaceId}, ${JSON.stringify(data)}, ${row.words}, ${row.bytes}, ${row.saveKey})`;
-    return row.seq;
-  }
-
+  const put = (revisionId, changes) => putRevision(sql, revisionId, changes);
   const raise = revisionId => ({ revisionId, seq: put(revisionId, { seq: sql.get`SELECT max(seq) + 1 n FROM lib_revisions`.n }) });
   const order = (reader, id) => lib.versions(reader, id).map(entry => entry.revisionId);
 

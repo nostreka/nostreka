@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+import { canSave, inLibrary, olderVersion, readFile } from "./file-links.js";
 import { button, confirm, date, dialog, el, field, icon, notice, request, t, tool } from "./ui.js";
 
 export function saved(item) {
@@ -24,6 +25,22 @@ export function fileLabel(file) {
   return file.name + (file.version != null ? " · v" + file.version : "");
 }
 
+// A link to a path, unlike a file that came with a message.
+export const hostFile = host => host ? t(`File on ${host}, not a copy in this conversation`, `Plik na komputerze ${host}, bez kopii w tej rozmowie`) :
+  t("File on a computer, not a copy in this conversation", "Plik na komputerze, bez kopii w tej rozmowie");
+
+// Only what is known. An older record has no delivery state, so nothing says that it was saved.
+export function fileNote(file) {
+  if (file.missing) return t("Unavailable", "Niedostępny");
+  if (file.fileRef?.delivery === "pending") return t("Saving…", "Zapisywanie…");
+  if (file.fileRef?.delivery === "failed") return t("Not saved", "Nie zapisano");
+  return olderVersion(file) ? t("Newer version available", "Jest nowsza wersja") : "";
+}
+
+// The web page reads these from Tet itself, because a work computer has no library.
+export const savedVersion = ({ spaceId, itemId, revisionId }) => ({ spaceId, id: itemId, versionId: revisionId });
+export const previewFile = file => request("previewFile", { ref: file.ref, ...(inLibrary(file) && { saved: savedVersion(file.fileRef) }) });
+
 export function saveVersion(file, ref, messages) {
   const statements = messages.filter(m => m.role === "user" && m.text).reverse();
   const select = el("select");
@@ -42,6 +59,8 @@ export function saveVersion(file, ref, messages) {
   const fields = [el("p", "", fileLabel(file))];
   if (statements.length) fields.push(el("label", "stack", select.ariaLabel, select), quote);
   confirm(t("Save this version to Files", "Zapisz tę wersję w Plikach"), fields, t("Save", "Zapisz"), async () => {
+    // A version that the library deleted or refused must not return to it from the message.
+    if (inLibrary(file)) await readFile(file, previewFile);
     saved(await request("saveFile", { ref, statement: selected()?.ref }));
   });
 }
@@ -51,9 +70,10 @@ export function files(items, parent, getMessages) {
     const ref = file.ref || { ...parent, fileId: file.id };
     const open = button(fileLabel(file), () => request("openFile", { ref }), "file grow", "file");
     open.disabled = !!file.missing;
-    if (file.missing) open.append(t(" · Unavailable", " · Niedostępny"));
-    else open.append(icon("open"));
-    const save = getMessages && !file.missing && tool(t("Save this version to Files", "Zapisz tę wersję w Plikach"), "bookmark",
+    const note = fileNote(file);
+    if (note) open.append(" · " + note);
+    if (!file.missing) open.append(icon("open"));
+    const save = getMessages && canSave(file) && tool(t("Save this version to Files", "Zapisz tę wersję w Plikach"), "bookmark",
       () => saveVersion(file, ref, getMessages()));
     return el("div", "row attachment", open, save);
   });

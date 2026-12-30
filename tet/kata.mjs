@@ -3,7 +3,7 @@ import { parallel } from "../shared/parallel.mjs";
 import { fail } from "../shared/seszat.mjs";
 import { sourceOf } from "./document-links.mjs";
 import { deliveryOf, pullsOf } from "./pull-reviews.mjs";
-import { askedOf, awaitsPerson, digest, handedOver, inheritPause, labelsOf, taskChange, taskState, underPlans } from "./task-board.mjs";
+import { askedOf, awaitsPerson, digest, handedOver, inheritPause, labelsOf, onlyTogether, taskChange, taskState, underPlans } from "./task-board.mjs";
 
 // Marks a task made from a friction report with the try that made it.
 export const MADE_FROM = "nostreka.report";
@@ -599,6 +599,12 @@ export function createKata(tasks, questionReasons = () => undefined) {
       const result = answering.then(() => takeAnswer(...args));
       answering = result.catch(() => {});
       return result;
+    },
+
+    // Whether the caretaker leaves this task to the person. A plan above it can say so too.
+    async alone(space, ref, signal) {
+      const issue = await showIssue(await resolveProject(space, signal), ref, signal);
+      return !!issue && onlyTogether(tasks, issue, issue.parent?.uid, signal);
     },
 
     // The caretaker's own note on how a task stands.

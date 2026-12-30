@@ -31,6 +31,10 @@ const BATCH = 5;
 // A task the caretaker keeps starting without an end goes to the person.
 const STARTS = 5;
 const FAILURES = 4;
+// Who reads the daily report is not asked about work that keeps stopping. It is tried again after these many days, then one
+// agent looks for the cause. Later it comes back only when something changes, or after REVIEW.
+const RETRIES = [1, 2, 4, 8];
+const CAUSE = RETRIES.length + 1;
 // Threads that may try to review one version of a pull request before the tool that merges hears that nobody can.
 const TRIES = 3;
 // A task nobody works on is looked at again after this long, in case the product has moved on.
@@ -69,7 +73,7 @@ const busyWith = (task, state) => !!state?.active && !state.leftover && !elsewhe
 // What to start, the most important first. `left(task, ms)` tells that nobody has worked on it for so long,
 // `reviewed(task)` that somebody lately made sure it still makes sense, `freed(task)` that the task it waited for is done,
 // `told(task)` when somebody heard that all parts of this matter are closed.
-export function planWork(tasks, { mode, taken = new Set(), left, active, reviewed = () => false, handed = () => false, freed = () => false, told = () => undefined, now }) {
+export function planWork(tasks, { mode, taken = new Set(), left, active, reviewed = () => false, handed = () => false, freed = () => false, told = () => undefined, stalled = () => undefined, now }) {
   const jobs = [], gathered = new Map(), checks = [];
   const add = (reason, task) => jobs.push({ reason, project: task.project, tasks: [task] });
   const gather = (reason, task) => {
@@ -117,8 +121,15 @@ export function planWork(tasks, { mode, taken = new Set(), left, active, reviewe
       if (age > patience && left(task, patience)) add("resume", task);
     } else if (["check", "waiting", "live"].includes(task.stage)) {
       // An explicit handoff, a scheduled check or the end of what it waited for need not wait for a day of silence.
-      const free = freed(task), delay = task.stage === "check" || task.wakeAt || free ? 0 : day;
-      const due = Date.parse((!free && task.wakeAt) || moved(task)) + delay;
+      const free = freed(task), stall = task.stage === "waiting" ? stalled(task) : undefined;
+      // The home put it down itself, so the next visit is a new try and no check.
+      if (stall && stall.at === task.at) {
+        if ((free || Date.parse(task.wakeAt) <= now) && left(task, 0)) add("resume", task);
+        continue;
+      }
+      const known = stall?.tries >= CAUSE;
+      const delay = task.stage === "check" || task.wakeAt || free ? 0 : known ? REVIEW : day;
+      const due = Math.max(Date.parse((!free && task.wakeAt) || moved(task)) + delay, known && !free ? stall.seen + RETRIES.at(-1) * day : 0);
       if (due <= now && left(task, delay)) checks.push({ task, due });
     }
   }
@@ -148,6 +159,10 @@ const purposes = {
     "The caretaker gives that part to somebody. If the matter waits for something else, set `waiting` with the next UTC check time in `wakeAt`. " + agreed,
   resume: "Somebody started this and stopped. Read how it stands and the last messages of its earlier threads before you touch anything. " +
     "Continue from what exists. If the person asked there to pause it, set `nostreka.paused` to true and leave it.",
+  cause: "The work on this has stopped again and again for two weeks. Find out why, once and thoroughly: read the last messages of its earlier threads and look at how things stand now. " +
+    "If you can remove the cause, do it and see the task through. Close it only when it is done, outdated, a duplicate or truly impossible, with the reason. Failed tries alone do not make it impossible. " +
+    "If something outside stands in the way, set `waiting`. Say in `text` what that is and that the task will not move on its own, and in `next` what has to change. " +
+    "Link a task it waits for as its blocker. Set `wakeAt` only when you know when that can change, never just to look again.",
   check: "These look finished or have waited long for something. Find out how each one stands now. Try things in the real product where you can, or on a clean test installation, which counts as much, " +
     "one visit for all of them. Close what works with evidence. Finish something small that is missing. If more is missing, release your claim " +
     "and remove the `state` from `nostreka.now`, with `text` saying what is left. If something is still pending, renew `waiting` and " +
@@ -170,9 +185,10 @@ const trust = tasks => {
   return (theirs.length < tasks.length ? `About ${theirs.map(task => `${task.name}#${task.ref}`).join(", ")}: ` : "") + trusted;
 };
 
-export function brief({ reason, tasks, earlier = [], opens = [] }, { space, autonomy = balanced }) {
+export function brief({ reason, tasks, earlier = [], opens = [], stalls = 0 }, { space, autonomy = balanced }) {
   return `${reason === "check" ? "You check" : reason === "review" ? "You look through" : reason === "release" ? "You release" : "You take on"} ${tasks.length === 1 ? "a task" : tasks.length + " tasks"} for the caretaker of the Space "${space}". ` +
-    "The person agreed that this runs without them, and nobody watches this thread.\n\n" + purposes[reason] + "\n\n" +
+    "The person agreed that this runs without them, and nobody watches this thread.\n\n" + purposes[stalls === CAUSE ? "cause" : reason] +
+    (stalls && stalls !== CAUSE ? " Earlier tries came to nothing. Find out what stopped the last one and go about it in another way." : "") + "\n\n" +
     tasks.map(task => `- ${task.name}#${task.ref}: ${task.title}`).join("\n") + "\n\n" +
     (tasks.some(task => task.ahead) ? "A prerequisite is still open and may still be waiting for release. " +
       "Build on the available result without assuming it is deployed. Leave its verification and closure to its own task.\n\n" : "") +
@@ -262,8 +278,10 @@ const finished = (task, name) => `All parts of ${name}#${task.ref} are closed: $
   "If it is, close it with evidence, or set `accept` where `nostreka.involve` is `accept`. If something is missing, add it as a new subtask. If it waits for something else, set `waiting` with the next UTC check time in `wakeAt`. " +
   "This is said once." + (entrusted(task) ? "\n\n" + trusted : "");
 const stuck = tasks => polish(tasks.map(task => task.text))
-  ? { text: "Opiekun próbował doprowadzić to do końca, ale praca za każdym razem stawała.", last: "Ostatni zapis: ", next: "Co z tym zrobić? Napisz, jak podejść do tego inaczej, albo zamknij zadanie.", options: ["Zamknij zadanie"], later: "Opiekun spróbuje jeszcze raz jutro." }
-  : { text: "The caretaker tried to see this through, but the work kept stopping.", last: "Last note: ", next: "What should happen with it? Say how to approach it differently, or close the task.", options: ["Close the task"], later: "The caretaker tries again tomorrow." };
+  ? { text: "Opiekun próbował doprowadzić to do końca, ale praca za każdym razem stawała.", last: "Ostatni zapis: ", next: "Co z tym zrobić? Napisz, jak podejść do tego inaczej, albo zamknij zadanie.", options: ["Zamknij zadanie"],
+      later: days => `Opiekun spróbuje inaczej ${days === 1 ? "jutro" : `za ${days} dni`}.`, cause: "Agent sprawdzi teraz, dlaczego to ciągle staje.", rarely: `To samo nie ruszy. Opiekun spróbuje ponownie za ${REVIEW / day} dni.` }
+  : { text: "The caretaker tried to see this through, but the work kept stopping.", last: "Last note: ", next: "What should happen with it? Say how to approach it differently, or close the task.", options: ["Close the task"],
+      later: days => `The caretaker tries another way ${days === 1 ? "tomorrow" : `in ${days} days`}.`, cause: "An agent now finds out why this keeps stopping.", rarely: `This will not move on its own. The caretaker tries again in ${REVIEW / day} days.` };
 
 // What the author's thread hears about its change.
 const faulty = pull => `The review of ${pull.url} at commit ${pull.review.head} found faults:\n\n${pull.review.text}\n\n` +
@@ -272,9 +290,10 @@ const faulty = pull => `The review of ${pull.url} at commit ${pull.review.head} 
 // A message that goes back to the author of a pull request, whatever the mode of the caretaker.
 const returned = id => /^(faults|stuck|back):/.test(id);
 
-export function createCaretaker(db, { kata, handovers, problems = async () => [], callbacks = async () => [], acknowledge = async () => {}, reports = async () => ({ reports: [] }), spaces, projectsIn, readers, taskHost, start, adopt, result, write, settle, changed, autonomy = () => balanced, now = Date.now, every = minute }) {
+export function createCaretaker(db, { kata, handovers, problems = async () => [], callbacks = async () => [], acknowledge = async () => {}, reports = async () => ({ reports: [] }), spaces, projectsIn, readers, taskHost, start, adopt, result, write, settle, changed, autonomy = () => balanced, reported = () => false, now = Date.now, every = minute }) {
   db.exec(`CREATE TABLE IF NOT EXISTS tet_care (spaceId TEXT PRIMARY KEY, mode TEXT NOT NULL, rest INTEGER NOT NULL DEFAULT 0);
     CREATE TABLE IF NOT EXISTS tet_care_starts (uid TEXT PRIMARY KEY, starts INTEGER NOT NULL, answer TEXT);
+    CREATE TABLE IF NOT EXISTS tet_care_stalls (uid TEXT PRIMARY KEY, tries INTEGER NOT NULL, at TEXT NOT NULL, seen INTEGER NOT NULL DEFAULT 0);
     CREATE TABLE IF NOT EXISTS tet_care_reviews (uid TEXT PRIMARY KEY, at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS tet_care_threads (environmentId TEXT, threadId TEXT, wrote INTEGER NOT NULL, theirs INTEGER NOT NULL DEFAULT 0,
       PRIMARY KEY (environmentId,threadId));
@@ -446,18 +465,26 @@ export function createCaretaker(db, { kata, handovers, problems = async () => []
     const listed = job.tasks.filter(({ uid }) => tasks.some(task => task.uid === uid));
     Object.assign(job, { held: (job.held ?? 0) + 1, startId: randomUUID(), environmentId, startedAt: now(), tasks: listed, ref: undefined, messageId: undefined, sent: [],
       quiet: undefined, nudged: undefined, failures: undefined, unheard: said && { id: randomUUID(), text: said }, said: undefined,
-      text: brief({ reason, tasks: listed, earlier, opens: await kata.opens(listed.map(task => task.uid), signal) }, { space: name, autonomy: autonomy(job.spaceId) }) + (said ? "\n\nThe earlier thread never got this message. It is yours now:\n\n" + said : "") });
+      text: brief({ reason, stalls: job.stalls, tasks: listed, earlier, opens: await kata.opens(listed.map(task => task.uid), signal) }, { space: name, autonomy: autonomy(job.spaceId) }) + (said ? "\n\nThe earlier thread never got this message. It is yours now:\n\n" + said : "") });
     save(job);
     await dispatch(job);
     changed();
     return true;
   }
 
+  // How often the work on a task has stopped for good. It counts until the task ends or the person says something.
+  const stallOf = ({ uid }) => sql.get`SELECT tries,at,seen FROM tet_care_stalls WHERE uid=${uid}`;
+  const restart = ({ uid }) => sql.run`DELETE FROM tet_care_stalls WHERE uid=${uid}`;
+
+  // Nobody takes up what the person keeps to themselves, so there a question is the only way on.
   async function ask(project, task, board) {
-    const { text, last, next, options, later } = stuck(board.tasks);
-    // What the person handed over is tried again another day.
-    const said = entrusted(task) ? { state: "waiting", next: later, wakeAt: new Date(now() + day).toISOString() } : { state: "decide", next, options };
-    await kata.say(project, task.ref, { ...said, text: task.text ? `${text} ${last}${task.text}` : text, at: new Date(now()).toISOString() }, signal);
+    const { text, last, next, options, later, cause, rarely } = stuck(board.tasks);
+    const at = new Date(now()).toISOString(), stall = stallOf(task), quiet = entrusted(task) || (!alone(task) && reported(project.id));
+    const tries = (stall?.tries ?? 0) + 1, days = RETRIES[tries - 1] ?? (tries === CAUSE ? 0 : REVIEW / day);
+    const said = quiet ? { state: "waiting", next: tries < CAUSE ? later(days) : tries === CAUSE ? cause : rarely, wakeAt: new Date(now() + days * day).toISOString() } : { state: "decide", next, options };
+    // The home's own note already quotes what the agent wrote last.
+    await kata.say(project, task.ref, { ...said, text: !task.text ? text : stall?.at === task.at ? task.text : `${text} ${last}${task.text}`, at }, signal);
+    if (quiet) sql.run`INSERT INTO tet_care_stalls (uid,tries,at) VALUES (${task.uid},${tries},${at}) ON CONFLICT(uid) DO UPDATE SET tries=excluded.tries,at=excluded.at`;
     sql.run`DELETE FROM tet_care_starts WHERE uid=${task.uid}`;
   }
 
@@ -513,7 +540,7 @@ export function createCaretaker(db, { kata, handovers, problems = async () => []
     // What this thread leaves unsettled. A task that another thread works on is that thread's.
     const open = tasks.filter((task, i) => task && !(job.reason === "case" && task.children?.open) && (!alone(task) || job.tasks[i].alone) && !(task.stage === "review" && handed(task)) && !task.threadIds?.some(id => id !== job.ref.threadId && busyWith(task, states.get(id))) &&
       (unfinished.has(task.stage) || task.stage === job.reason || (task.stage === "ready" && ["first", "next", "case"].includes(job.reason)) ||
-        (["check", "consult", "case"].includes(job.reason) && ["waiting", "live"].includes(task.stage) && moved(task) === job.tasks[i].moved)));
+        ((job.stalls || ["check", "consult", "case"].includes(job.reason)) && ["waiting", "live"].includes(task.stage) && moved(task) === job.tasks[i].moved)));
     // A restart picks a stopped turn up again and a new turn takes a moment to start, so only a lasting silence counts.
     // A turn fails mostly because the models are at their limits, so each next try waits longer.
     const failures = job.failures ?? 0;
@@ -521,6 +548,7 @@ export function createCaretaker(db, { kata, handovers, problems = async () => []
     if (now() - job.quiet.at < silence) return true;
     // The person wrote there and leads the work now.
     const theirs = found.inputs?.some(input => !job.sent.includes(input.id));
+    if (theirs) for (const task of job.tasks) restart(task);
     if (status === "completed" && !open.length && !theirs) save(Object.assign(job, { settled: true }));
     if (status === "held") {
       const message = returned(job.id), able = job.id.startsWith("faults:") ? !off(job.spaceId) || reviews(job.spaceId) : message || !off(job.spaceId);
@@ -633,8 +661,8 @@ export function createCaretaker(db, { kata, handovers, problems = async () => []
   }
 
   // Records a verdict of the home's own, also for the rest of this round.
-  async function note(pull, verdict) {
-    const review = { head: pull.head, verdict, at: new Date(now()).toISOString() };
+  async function note(pull, verdict, more) {
+    const review = { head: pull.head, verdict, ...more, at: new Date(now()).toISOString() };
     await handovers.note(pull, review, signal);
     pull.review = review;
   }
@@ -791,7 +819,7 @@ export function createCaretaker(db, { kata, handovers, problems = async () => []
         text: reviewBrief(rows.map(({ pull }) => ({ ...pull, name: owner.kataProject, ref: task.ref, title: task.title })), { space: space.name }) };
       const spent = rows.filter(({ pull }) => sql.get`SELECT 1 FROM tet_care_starts WHERE uid=${versionOf(pull)} AND starts>=${TRIES}`);
       if (spent.length) {
-        for (const { pull } of spent) await note(pull, "unavailable");
+        for (const { pull } of spent) await note(pull, "unavailable", { spent: true });
         continue;
       }
       try { job.environmentId = taskHost(); } catch { return used; }
@@ -838,7 +866,9 @@ export function createCaretaker(db, { kata, handovers, problems = async () => []
       const faults = id.startsWith("faults:"), why = faults ? pull.review.text : message;
       const [text, next, options] = polish([task.title, task.text]) ? [`${faults ? "Przegląd PR-a znalazł błędy, a wątek autora już ich nie przyjmie" : "PR wymaga poprawki, a wątek autora już jej nie przyjmie"}.\n\n${why}`, `Poprawić to czy odpuścić? Polecam poprawić. PR: ${pull.url}`, ["Popraw", "Odpuść"]] :
         [`${faults ? "The review of the pull request found faults, and its author's thread can't take them any more" : "The pull request needs a repair, and its author's thread can't take it any more"}.\n\n${why}`, `Repair it or let it go? I recommend repairing it. Pull request: ${pull.url}`, ["Repair it", "Let it go"]];
-      await kata.say(owner, task.ref, { state: "decide", text, next, options, at: new Date(now()).toISOString() }, signal);
+      // With a daily report it is work that stopped, and an agent goes on with it, unless the person keeps the task to themselves.
+      const quiet = reported(owner.id) && !await kata.alone(owner, task.ref, signal);
+      await kata.say(owner, task.ref, { ...(quiet ? { state: "working", next: pull.url } : { state: "decide", next, options }), text, at: new Date(now()).toISOString() }, signal);
       await handovers.undelivered(pull);
       save({ ...job, message: undefined });
       end(job);
@@ -959,6 +989,7 @@ export function createCaretaker(db, { kata, handovers, problems = async () => []
     const threads = await threadStates(), { states } = threads;
     const board = await kata.board(projects, signal);
     let used = 0;
+    for (const task of board.tasks) if (["answered", "done"].includes(task.stage)) restart(task);
     // Before the rest of the round, which goes on from what the board says now.
     await close(space.id, board, threads);
     for (const task of board.tasks) if (isCase(task) && (task.children.open || task.stage === "done")) forget(task.uid);
@@ -993,7 +1024,7 @@ export function createCaretaker(db, { kata, handovers, problems = async () => []
     const reviewed = task => !!sql.get`SELECT 1 FROM tet_care_reviews WHERE uid=${task.uid} AND at>${now() - REVIEW}`;
     // Each time that the last blocker went away is one reason to look, until somebody has.
     const freed = task => !!task.freedAt && !sql.get`SELECT 1 FROM tet_care_waits WHERE uid=${task.uid} AND freed>=${task.freedAt}`;
-    const plan = planWork(board.tasks, { mode: setting.mode, now: now(), taken, left, reviewed, handed: isHanded, freed, told, active });
+    const plan = planWork(board.tasks, { mode: setting.mode, now: now(), taken, left, reviewed, handed: isHanded, freed, told, active, stalled: stallOf });
     // A message into a thread that is open. The person's own thread gets it and nothing more.
     function into(id, text, answer) {
       const state = states.get(id);
@@ -1045,7 +1076,8 @@ export function createCaretaker(db, { kata, handovers, problems = async () => []
         continue;
       }
       const listed = tasks.map(task => ({ project, name: owner.kataProject, uid: task.uid, ref: task.ref, title: task.title, moved: moved(task), ahead: task.ahead, freedAt: task.freedAt, ...(alone(task) && { alone: true }), ...(entrusted(task) && { trust: true }), lead: leadOf(task) }));
-      const job = { id: randomUUID(), spaceId: space.id, reason, tasks: listed, startedAt: now() };
+      const stall = reason === "resume" && stallOf(first), stalls = stall?.at === first.at ? stall?.tries : undefined;
+      const job = { id: randomUUID(), spaceId: space.id, reason, tasks: listed, startedAt: now(), stalls };
       // The thread that asked knows the matter best.
       const asker = reason === "answered" && !lead && previous(space.id, first.uid);
       const its = asker && states.get(asker.ref.threadId);
@@ -1058,12 +1090,13 @@ export function createCaretaker(db, { kata, handovers, problems = async () => []
       } else {
         try { job.environmentId = taskHost(); } catch { blocked = true; break; }
         const opens = ["review", "release"].includes(reason) ? [] : await kata.opens(tasks.map(task => task.uid), signal);
-        job.text = brief({ reason, tasks: listed, earlier: earlierOf(tasks), opens }, { space: space.name, autonomy: autonomy(space.id) });
+        job.text = brief({ reason, stalls, tasks: listed, earlier: earlierOf(tasks), opens }, { space: space.name, autonomy: autonomy(space.id) });
       }
       save(job);
       if (reason === "case") sql.run`INSERT OR REPLACE INTO tet_care_cases VALUES (${first.uid},${first.children.total},${now()})`;
       if (counted) sql.run`INSERT INTO tet_care_starts VALUES (${first.uid},1,${reason === "answered" ? first.at ?? null : null})
         ON CONFLICT(uid) DO UPDATE SET starts=starts+1,answer=COALESCE(excluded.answer,answer)`;
+      if (reason === "check") for (const { uid } of tasks) sql.run`UPDATE tet_care_stalls SET seen=${now()} WHERE uid=${uid}`;
       running.push(job);
       if (!placeless) used++;
       const sent = await dispatch(job);

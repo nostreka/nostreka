@@ -38,10 +38,10 @@ async function openSpace(t, titles) {
   };
   kata.board = async (...args) => world.unread ? { projects: [], tasks: [], partial: true } : board(...args);
   const receipts = () => createPullHandovers(db, { kata, getSpace: id => [studio, space].find(row => row.id === id), now: () => clock.now,
-    findProject: () => studio, care: owner => caretaker.read(owner) });
+    findProject: () => studio, care: owner => caretaker.read(owner), reported: () => !!world.reported });
   handovers = receipts();
   const open = () => createCaretaker(db, {
-    handovers, problems: async () => world.problems?.() ?? [],
+    handovers, reported: id => !!world.reported && id === studio.id, problems: async () => world.problems?.() ?? [],
     callbacks: async () => world.callbacks?.() ?? [], acknowledge: async id => world.acknowledged(id),
     reports: async (s, signal) => world.reports ? world.reports(s, signal) : { reports: [] },
     kata: { ...kata, async board(...args) {
@@ -122,6 +122,7 @@ async function openSpace(t, titles) {
     // Makes a task a part of another one.
     part: (ref, parent) => tasks.request("POST", `${issues}/${ref}/links`, { body: { actor: "agent", type: "parent", to_ref: parent } }),
     block: (ref, blocker) => tasks.request("POST", `${issues}/${blocker}/links`, { body: { actor: "agent", type: "blocks", to_ref: ref } }),
+    under: (ref, plan) => tasks.request("POST", `${issues}/${ref}/links`, { body: { actor: "agent", type: "parent", to_ref: plan } }),
     // The thread's turn ends.
     stop(id, status) {
       const row = threads.get(id);
@@ -468,6 +469,97 @@ test("failed turns are tried again for hours before the person hears of them", {
   await pass();
   await pass(9 * hour);
   assert.equal((await stage(refs[0])).stage, "decide");
+});
+
+// Catches a question about work that only keeps failing, a try every day without an end, and a count that a try itself resets.
+test("with a daily report stopped work is tried ever more rarely, then its cause is looked for once", { timeout: 30000 }, async t => {
+  const { refs: [ref], sent, world, clock, set, say, stop, mode, pass, stage, restart } = await openSpace(t, ["Szybszy start"]);
+  world.reported = true;
+  await set(ref, { priority: 0 });
+  await mode("care");
+  const day = 24 * hour, orders = () => sent.filter(row => !row.nudge);
+  // The thread ends twice without a result. In between it may or may not have written something.
+  async function stall(text) {
+    const { id } = orders().at(-1);
+    if (text) await say(ref, { state: "working", text });
+    for (let i = 0; i < 2; i++) {
+      stop(id, "completed");
+      await pass(minute);
+      await pass(31 * minute);
+    }
+  }
+  const waits = async days => {
+    const { stage: now, wakeAt } = await stage(ref);
+    assert.deepEqual([now, Math.round((Date.parse(wakeAt) - clock.now) / day)], ["waiting", days]);
+  };
+  await stall("Test pada.");
+  for (const [i, days] of [1, 2, 4, 8].entries()) {
+    await waits(days);
+    if (i === 1) await restart();
+    await pass((days - 0.1) * day);
+    assert.equal(orders().length, i + 1);
+    await pass(0.2 * day);
+    assert.equal(orders().length, i + 2);
+    assert.match(orders().at(-1).text, /go about it in another way/);
+    await stall(i % 2 ? "Próba znów się nie udała." : undefined);
+  }
+  assert.equal((await stage(ref)).text.match(/Ostatni zapis/g).length, 1);
+  await pass(minute);
+  assert.equal(orders().length, 6);
+  assert.match(orders().at(-1).text, /Find out why, once and thoroughly/);
+  // Something outside stands in the way.
+  await say(ref, { state: "waiting", text: "Sklep nie przyjmuje wersji.", next: "Sklep musi odblokować konto." });
+  stop(orders().at(-1).id, "completed");
+  for (let i = 0; i < 29; i++) await pass(day);
+  assert.equal(orders().length, 6);
+  await pass(2 * day);
+  assert.match(orders().at(-1).text, /^You check/);
+  // A date for every day does not bring it back every day.
+  await say(ref, { state: "waiting", text: "Bez zmian.", wakeAt: new Date(clock.now + day).toISOString() });
+  stop(orders().at(-1).id, "completed");
+  for (let i = 0; i < 7; i++) await pass(day);
+  assert.equal(orders().length, 7);
+  await pass(2 * day);
+  assert.equal(orders().length, 8);
+  // The cause was looked for already.
+  await stall("Znów się nie udało.");
+  await waits(30);
+  assert.match((await stage(ref)).next, /samo nie ruszy/);
+});
+
+// Catches a count that outlives the person's answer or the end of the task, and a wait without a report to show it.
+test("an answer or the end of a task starts the count of failed tries over", { timeout: 30000 }, async t => {
+  const { refs, sent, world, clock, db, set, say, stop, answer, end, mode, pass, stage } = await openSpace(t, ["Answered", "Closed"]);
+  const [ref, closed] = refs, count = async ref => db.prepare("SELECT tries FROM tet_care_stalls WHERE uid=?").get((await stage(ref)).uid)?.tries;
+  world.reported = true;
+  for (const ref of refs) await set(ref, { priority: 0 });
+  await mode("care");
+  const stall = async ref => {
+    const { id } = sent.findLast(row => !row.nudge && row.text.includes("#" + ref));
+    for (let i = 0; i < 2; i++) {
+      stop(id, "completed");
+      await pass(minute);
+      await pass(31 * minute);
+    }
+  };
+  for (const ref of refs) await stall(ref);
+  assert.deepEqual([await count(ref), await count(closed)], [1, 1]);
+  await end(closed);
+  // The next try finds a real question, and by then nobody reads a report any more.
+  await pass(25 * hour);
+  await say(ref, { state: "decide", next: "Which one?" });
+  stop(sent.findLast(row => row.text.includes("#" + ref)).id, "completed");
+  await pass(minute);
+  assert.deepEqual([await count(ref), await count(closed)], [1, undefined]);
+  await answer(ref, "The blue one.");
+  await pass(minute);
+  assert.equal(await count(ref), undefined);
+  world.reported = false;
+  for (let i = 0; i < 4; i++) {
+    stop(sent.at(-1).id, "completed");
+    await pass(hour);
+  }
+  assert.equal((await stage(ref)).stage, "decide");
 });
 
 // Catches a whole Space standing still for half an hour after a usage limit that another model took over at once.
@@ -1077,6 +1169,74 @@ test("refused starts end in a question where nobody merges by tool", { timeout: 
   await hand(refs[1], pull(2), sha("a"));
   await reviews(false);
   assert.deepEqual([await verdict(refs[1], pull(2)), (await stage(refs[1])).stage], ["skipped", "decide"]);
+});
+
+// Catches a daily-report reader asked about a review that keeps failing or a repair whose author is gone.
+test("with a daily report a failed review and a lost repair stay with agents", { timeout: 30000 }, async t => {
+  const { refs, sent, world, hand, judge, join, mode, reviews, pass, stage } = await openSpace(t, ["Limits", "Closed thread"]);
+  world.reported = true;
+  await reviews(true);
+  await join(refs[1], "gone", { settledAt: new Date().toISOString() });
+  await hand(refs[1], pull(2), sha("a"), { thread: "gone" });
+  await judge(pull(2), sha("a"), "faults", "It loses the draft.");
+  world.refused = true;
+  await hand(refs[0], pull(1), sha("a"));
+  for (let i = 0; i < 5; i++) await pass(31 * minute);
+  assert.deepEqual([(await stage(refs[0])).stage, (await stage(refs[1])).stage], ["working", "working"]);
+  assert.match((await stage(refs[1])).text, /It loses the draft/);
+  world.refused = false;
+  await mode("care");
+  await pass(7 * hour);
+  for (const ref of refs) assert.ok(sent.some(row => row.text.startsWith("You take on") && row.text.includes("#" + ref)));
+});
+
+// Catches a task the caretaker never takes up left without a question, also when the plan above it says so, and a review
+// that starts again after the person stopped it.
+test("a daily report hides no question about the person's own tasks or a review they stopped", { timeout: 30000 }, async t => {
+  const { refs, sent, world, set, say, answer, hand, judge, join, stop, mode, reviews, under, pass, stage } =
+    await openSpace(t, ["Stopped answer", "Lost repair", "Plan", "Repair in the plan", "Answer in the plan", "No review in the plan", "Stopped review"]);
+  const [own, repair, plan, part, planned, unread, stopped] = refs, stages = refs => Promise.all(refs.map(async ref => (await stage(ref)).stage));
+  world.reported = true;
+  for (const ref of [own, repair, plan]) await set(ref, { involve: "together" });
+  for (const ref of [part, planned, unread]) await under(ref, plan);
+  for (const ref of [own, planned]) {
+    await say(ref, { state: "decide", next: "Wipe the disks?" });
+    await answer(ref, "Yes.");
+  }
+  await mode("care");
+  const { length } = sent;
+  assert.equal(length, 2);
+  for (let i = 0; i < 2; i++) {
+    for (const { id } of sent.slice(0, length)) stop(id, "completed");
+    await pass(minute);
+    await pass(31 * minute);
+  }
+  assert.deepEqual(await stages([own, planned]), ["decide", "decide"]);
+  await reviews(true);
+  for (const [i, ref] of [repair, part].entries()) {
+    await join(ref, "gone" + i, { settledAt: new Date().toISOString() });
+    await hand(ref, pull(i), sha("a"), { thread: "gone" + i });
+    await judge(pull(i), sha("a"), "faults", "It loses the draft.");
+  }
+  await pass(minute);
+  await pass(minute);
+  assert.deepEqual(await stages([repair, part]), ["decide", "decide"]);
+  await hand(stopped, pull(3), sha("a"));
+  await pass(minute);
+  const review = sent.at(-1);
+  assert.match(review.text, /^You review/);
+  stop(review.id, "cancelled");
+  await pass(minute);
+  await pass(6 * minute);
+  assert.equal((await stage(stopped)).stage, "decide");
+  world.refused = true;
+  await hand(unread, pull(4), sha("a"));
+  for (let i = 0; i < 5; i++) await pass(31 * minute);
+  assert.equal((await stage(unread)).stage, "decide");
+  world.refused = false;
+  const before = sent.length;
+  for (let i = 0; i < 3; i++) await pass(8 * hour);
+  assert.equal(sent.length, before);
 });
 
 // Catches faults that reach nobody where no tool merges, or that reach the author twice.

@@ -15,7 +15,7 @@ import {
 } from "../tet/tasks.mjs";
 import { addonRoutes, isAddonRoute } from "../shared/addons.mjs";
 import { createDeliveryOutbox } from "../shared/delivery-outbox.mjs";
-import { createAgentFilesBackend, handleAgentFilesHttp, isPreferencesRoute } from "../shared/agent-files.mjs";
+import { createAgentFilesBackend, handleAgentFilesHttp, isHostRoute } from "../shared/agent-files.mjs";
 
 const BRIDGE_REQUEST_TIMEOUT_MS = 35_000;
 // Leave headroom on the shared 16-slot guidance channel for Rules & Skills sync calls.
@@ -234,7 +234,7 @@ export function createTasksBridge({ home, author = "seszat", environmentId = nul
         return sendJson(response, 401, { error: "Tasks access denied." });
       }
       const provided = digestAuth(authSalt, authorization);
-      const preferences = isPreferencesRoute(request.url);
+      const preferences = isHostRoute(request.url);
       if (!timingSafeEqual(provided, preferences ? digestAuth(authSalt, "Bearer " + preferencesToken) : expectedAuth)) {
         return sendJson(response, 401, { error: "Tasks access denied." });
       }

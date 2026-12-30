@@ -125,11 +125,13 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
     const post = sql.get`SELECT spaceId FROM tet_posts WHERE kind='notice' AND threadId=${threadId} AND messageId=${eventId}`;
     return jobRef(post?.spaceId, eventId, file);
   }
+  // The person deleted this file from the library. Tet's copy keeps its attachment ID behind a prefix.
+  const deleted = id => id.startsWith("job-") && lib?.fileHidden?.(null, id.slice(4));
   function jobFiles(threadId, eventIds, s) {
     const shown = eventIds.filter(id => !hidden(s, threadId, id));
     return sql.all`SELECT eventId,id,name,mime,publishedHeight,version FROM tet_job_files WHERE threadId=${threadId}
       AND eventId IN (SELECT value FROM json_each(${JSON.stringify(shown)})) ORDER BY rowid`
-      .map(({ publishedHeight, version, ...file }) => ({
+      .filter(file => !deleted(file.id)).map(({ publishedHeight, version, ...file }) => ({
         ...file, ...noticeRef(threadId, file.eventId, file, s), ...(publishedHeight && { publishedHeight, version }),
       }));
   }
@@ -138,7 +140,7 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
     sql.run`DELETE FROM tet_job_files WHERE substr(eventId,1,${prefix.length})=${prefix}`;
   }
   function jobFile(threadId, eventId, fileId, s) {
-    if (hidden(s, threadId, eventId)) available(null);
+    if (hidden(s, threadId, eventId) || deleted(fileId)) available(null);
     const { id, name, mime, bytes, publishedHeight, version } = available(sql.get`SELECT * FROM tet_job_files
       WHERE threadId=${threadId} AND eventId=${eventId} AND id=${fileId}`);
     return { id, name, mime, ...noticeRef(threadId, eventId, { id }, s), ...(publishedHeight && { publishedHeight, version }), base64: Buffer.from(bytes).toString("base64") };

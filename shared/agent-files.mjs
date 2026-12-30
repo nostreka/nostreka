@@ -750,8 +750,8 @@ export function createDocumentsMcpServer(backend, { getContext = () => ({}) } = 
 }
 
 // Owner turns carry the bridge's token, whatever their permissions. Seszat lets only an agent with full access change
-// preferences, so this route takes a token of its own that no turn receives.
-export const isPreferencesRoute = url => /^\/v1\/preferences(?:\?|$)/.test(url ?? "");
+// preferences, so Seszat's own routes take a token that no turn receives.
+export const isHostRoute = url => /^\/v1\/(?:preferences|attachments(?:\/[\w-]+)?)(?:\?|$)/.test(url ?? "");
 
 export async function handleAgentFilesHttp(request, response, backend, { signal } = {}) {
   const url = new URL(request.url ?? "/", "http://127.0.0.1");
@@ -795,6 +795,17 @@ export async function handleAgentFilesHttp(request, response, backend, { signal 
       if (value) return sendJson(response, 200, value);
       response.writeHead(204, { "Cache-Control": "no-store" });
       return response.end();
+    }
+    // Seszat asks here before it deletes a conversation's attachments, and which ones the person deleted elsewhere.
+    const attachment = /^\/v1\/attachments(?:\/([\w-]+))?$/.exec(url.pathname);
+    if (attachment) {
+      const { deliveries } = backend, [, id] = attachment;
+      if (request.method !== (id ? "PUT" : "GET")) return sendJson(response, 405, { error: "Method not allowed." });
+      if (!id) return sendJson(response, 200, { removed: deliveries ? await deliveries.removed(signal) : [] });
+      if (!deliveries) fail(404, "Files from conversations are not kept here yet.");
+      const { "content-length": length } = request.headers;
+      return sendJson(response, 200, await deliveries.keep(id, Object.fromEntries(url.searchParams), ctx, request,
+        { size: /^\d+$/.test(length ?? "") ? Number(length) : null, signal }));
     }
     const delivery = /^\/files\/deliveries(?:\/([\w-]+)(\/retry)?)?$/.exec(url.pathname);
     if (delivery) {

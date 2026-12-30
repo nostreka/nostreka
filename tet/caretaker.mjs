@@ -410,9 +410,10 @@ export function createCaretaker(db, { kata, handovers, problems = async () => []
   const stallOf = ({ uid }) => sql.get`SELECT tries,at,seen FROM tet_care_stalls WHERE uid=${uid}`;
   const restart = ({ uid }) => sql.run`DELETE FROM tet_care_stalls WHERE uid=${uid}`;
 
+  // Nobody takes up what the person keeps to themselves, so there a question is the only way on.
   async function ask(project, task, board) {
     const { text, last, next, options, later, cause, rarely } = stuck(board.tasks);
-    const at = new Date(now()).toISOString(), stall = stallOf(task), quiet = entrusted(task) || reported(project.id);
+    const at = new Date(now()).toISOString(), stall = stallOf(task), quiet = entrusted(task) || (!alone(task) && reported(project.id));
     const tries = (stall?.tries ?? 0) + 1, days = RETRIES[tries - 1] ?? (tries === CAUSE ? 0 : REVIEW / day);
     const said = quiet ? { state: "waiting", next: tries < CAUSE ? later(days) : tries === CAUSE ? cause : rarely, wakeAt: new Date(now() + days * day).toISOString() } : { state: "decide", next, options };
     // The home's own note already quotes what the agent wrote last.
@@ -585,8 +586,8 @@ export function createCaretaker(db, { kata, handovers, problems = async () => []
   }
 
   // Records a verdict of the home's own, also for the rest of this round.
-  async function note(pull, verdict) {
-    const review = { head: pull.head, verdict, at: new Date(now()).toISOString() };
+  async function note(pull, verdict, more) {
+    const review = { head: pull.head, verdict, ...more, at: new Date(now()).toISOString() };
     await handovers.note(pull, review, signal);
     pull.review = review;
   }
@@ -745,7 +746,7 @@ export function createCaretaker(db, { kata, handovers, problems = async () => []
         text: reviewBrief(rows.map(({ pull }) => ({ ...pull, name: owner.kataProject, ref: task.ref, title: task.title })), { space: space.name }) };
       const spent = rows.filter(({ pull }) => sql.get`SELECT 1 FROM tet_care_starts WHERE uid=${versionOf(pull)} AND starts>=${TRIES}`);
       if (spent.length) {
-        for (const { pull } of spent) await note(pull, "unavailable");
+        for (const { pull } of spent) await note(pull, "unavailable", { spent: true });
         continue;
       }
       try { job.environmentId = taskHost(); } catch { return used; }
@@ -793,8 +794,9 @@ export function createCaretaker(db, { kata, handovers, problems = async () => []
       const faults = id.startsWith("faults:"), why = faults ? pull.review.text : message;
       const [text, next, options] = polish([task.title, task.text]) ? [`${faults ? "Przegląd PR-a znalazł błędy, a wątek autora już ich nie przyjmie" : "PR wymaga poprawki, a wątek autora już jej nie przyjmie"}.\n\n${why}`, `Poprawić to czy odpuścić? Polecam poprawić. PR: ${pull.url}`, ["Popraw", "Odpuść"]] :
         [`${faults ? "The review of the pull request found faults, and its author's thread can't take them any more" : "The pull request needs a repair, and its author's thread can't take it any more"}.\n\n${why}`, `Repair it or let it go? I recommend repairing it. Pull request: ${pull.url}`, ["Repair it", "Let it go"]];
-      // With a daily report it is work that stopped, and an agent goes on with it.
-      await kata.say(owner, task.ref, { ...(reported(owner.id) ? { state: "working", next: pull.url } : { state: "decide", next, options }), text, at: new Date(now()).toISOString() }, signal);
+      // With a daily report it is work that stopped, and an agent goes on with it, unless the person keeps the task to themselves.
+      const quiet = reported(owner.id) && !await kata.alone(owner, task.ref, signal);
+      await kata.say(owner, task.ref, { ...(quiet ? { state: "working", next: pull.url } : { state: "decide", next, options }), text, at: new Date(now()).toISOString() }, signal);
       await handovers.undelivered(pull);
       save({ ...job, message: undefined });
       end(job);

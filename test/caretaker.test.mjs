@@ -113,6 +113,7 @@ async function openSpace(t, titles) {
       await tasks.request("POST", `${issues}/${ref}/metadata`, { body: { actor: "agent", patch: { "seszat.threads": [...threadIds, id] } } });
     },
     block: (ref, blocker) => tasks.request("POST", `${issues}/${blocker}/links`, { body: { actor: "agent", type: "blocks", to_ref: ref } }),
+    under: (ref, plan) => tasks.request("POST", `${issues}/${ref}/links`, { body: { actor: "agent", type: "parent", to_ref: plan } }),
     // The thread's turn ends.
     stop(id, status) {
       const row = threads.get(id);
@@ -1128,6 +1129,55 @@ test("with a daily report a failed review and a lost repair stay with agents", {
   await mode("care");
   await pass(7 * hour);
   for (const ref of refs) assert.ok(sent.some(row => row.text.startsWith("You take on") && row.text.includes("#" + ref)));
+});
+
+// Catches a task the caretaker never takes up left without a question, also when the plan above it says so, and a review
+// that starts again after the person stopped it.
+test("a daily report hides no question about the person's own tasks or a review they stopped", { timeout: 30000 }, async t => {
+  const { refs, sent, world, set, say, answer, hand, judge, join, stop, mode, reviews, under, pass, stage } =
+    await openSpace(t, ["Stopped answer", "Lost repair", "Plan", "Repair in the plan", "Answer in the plan", "No review in the plan", "Stopped review"]);
+  const [own, repair, plan, part, planned, unread, stopped] = refs, stages = refs => Promise.all(refs.map(async ref => (await stage(ref)).stage));
+  world.reported = true;
+  for (const ref of [own, repair, plan]) await set(ref, { involve: "together" });
+  for (const ref of [part, planned, unread]) await under(ref, plan);
+  for (const ref of [own, planned]) {
+    await say(ref, { state: "decide", next: "Wipe the disks?" });
+    await answer(ref, "Yes.");
+  }
+  await mode("care");
+  const { length } = sent;
+  assert.equal(length, 2);
+  for (let i = 0; i < 2; i++) {
+    for (const { id } of sent.slice(0, length)) stop(id, "completed");
+    await pass(minute);
+    await pass(31 * minute);
+  }
+  assert.deepEqual(await stages([own, planned]), ["decide", "decide"]);
+  await reviews(true);
+  for (const [i, ref] of [repair, part].entries()) {
+    await join(ref, "gone" + i, { settledAt: new Date().toISOString() });
+    await hand(ref, pull(i), sha("a"), { thread: "gone" + i });
+    await judge(pull(i), sha("a"), "faults", "It loses the draft.");
+  }
+  await pass(minute);
+  await pass(minute);
+  assert.deepEqual(await stages([repair, part]), ["decide", "decide"]);
+  await hand(stopped, pull(3), sha("a"));
+  await pass(minute);
+  const review = sent.at(-1);
+  assert.match(review.text, /^You review/);
+  stop(review.id, "cancelled");
+  await pass(minute);
+  await pass(6 * minute);
+  assert.equal((await stage(stopped)).stage, "decide");
+  world.refused = true;
+  await hand(unread, pull(4), sha("a"));
+  for (let i = 0; i < 5; i++) await pass(31 * minute);
+  assert.equal((await stage(unread)).stage, "decide");
+  world.refused = false;
+  const before = sent.length;
+  for (let i = 0; i < 3; i++) await pass(8 * hour);
+  assert.equal(sent.length, before);
 });
 
 // Catches faults that reach nobody where no tool merges, or that reach the author twice.

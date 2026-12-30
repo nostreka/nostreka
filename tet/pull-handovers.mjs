@@ -178,6 +178,8 @@ export function createPullHandovers(db, { kata, getSpace, findProject, discoverP
     const { url, head, thread, by, at, review } = op.pull;
     const project = space(link.project);
     if (!project || holder(link.project) !== op.spaceId) return;
+    // Only tries that failed by themselves are no question. A review the person stopped still is.
+    const quiet = !!review?.spent && reported(link.project) && !await kata.alone(project, link.ref, signal);
     await kata.changePulls(project, link.ref, data => {
       const { issue, metadata, pulls } = data;
       if (issue.uid !== link.uid || issue.status !== "open") return;
@@ -194,7 +196,7 @@ export function createPullHandovers(db, { kata, getSpace, findProject, discoverP
         return { ...patch, "nostreka.reviews": other };
       }
       const next = patch ? { ...metadata, ...patch } : metadata;
-      const verdict = judging(key, review, automatic(op), reported(link.project))({ issue, metadata: next, pulls: pullsOf(next) });
+      const verdict = judging(key, review, automatic(op), quiet)({ issue, metadata: next, pulls: pullsOf(next) });
       return patch ? { ...patch, ...verdict } : verdict;
     }, signal);
   }

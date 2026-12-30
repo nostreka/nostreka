@@ -3,7 +3,7 @@
 // This file only decides who works on what. No model runs here.
 import { randomUUID } from "node:crypto";
 import { busy, fail } from "../shared/seszat.mjs";
-import { always, balanced } from "./autonomy.mjs";
+import { always, balanced, questions } from "./autonomy.mjs";
 import { listThreads } from "./lineage.mjs";
 import { isPullLink, pullLink, settled } from "./pull-reviews.mjs";
 import { trusted } from "./task-board.mjs";
@@ -159,10 +159,10 @@ Then see it through to the end: build, verify, review, merge and check it where 
 ${reason === "release" ? "" : "Do not release a change on its own. When a tool of the person's merges and releases, hand the pull request to it and leave its review and delivery to the tool. Continue any work already requested in this thread that can proceed without the result, even within the same task. Set `waiting` on a task only when nothing but that result is left for it, and end your turn when no such work remains. Otherwise, when a change is merged and only the release is missing, set `release` in `nostreka.now`. The caretaker releases such changes together.\n"}
 How much the person leaves to agents in this Space. Their own rules go before it:
 ${autonomy.lines.map(line => "- " + line).join("\n")}
-Whatever stands here, bring it to them ${always}, and when two decisions of theirs contradict each other.
-Decide everything else yourself, and say on the task what you chose. Do yourself what your tools can do, and never ask the person to test what you can test.
+Whatever stands here, bring it to them ${always}.
+Decide everything else yourself, and say on the task what you chose. If a choice changes other parts of the same matter or contradicts what was agreed, ask the conversation that leads it. Do yourself what your tools can do, and never ask the person to test what you can test.
 Their attention costs more than a mistake that is easily repaired, so first make sure that the task is still worth a question. Then ask once: look ahead for whatever else you will need from them and put it all in the same question. Set \`decide\` in \`nostreka.now\` with the question, your recommendation and the answers as \`options\`, and end your turn. The caretaker returns with the answer. Do not ask in this thread, where nobody looks.
-
+${tasks.every(entrusted) ? "" : "\n" + questions(autonomy.reasons) + "\n"}
 Before you end your turn, every task here is closed, paused at the person's word, held by another thread at work, or its \`nostreka.now\` says \`decide\`, \`release\` or \`waiting\`, or \`accept\`${autonomy.acceptsAll ? "" : " where `nostreka.involve` is `accept`"}${reason === "check" ? ", or has no \`state\` because work is left" : ""}. Use \`waiting\` also when you wait for a check that will wake you.`) + `
 Write everything on the tasks in the language the person talks to their agents in, in plain words. Their rules and earlier threads show it. Older tasks may be in another one. If the person writes in this thread, follow them.`;
 }
@@ -217,7 +217,7 @@ const threadTitle = (reason, [task, ...more]) => (visitNames[reason] ? visitName
   task.title.slice(0, 100) + (more.length ? ` +${more.length}` : "");
 const again = (tasks, failed) => (failed ? "Your last turn failed" : "You ended your turn") + " and this is not settled yet: " +
   tasks.map(task => `${task.name}#${task.ref}`).join(", ") + ". Continue from where you stopped until each task is closed or its `nostreka.now` says " +
-  "`decide`, `accept`, `release` or `waiting`. " + [!tasks.every(entrusted) && "If you cannot go on, ask the person with `decide`.", tasks.some(entrusted) && trust(tasks)].filter(Boolean).join(" ");
+  "`decide`, `accept`, `release` or `waiting`. " + [!tasks.every(entrusted) && "If you cannot go on, try another way. Ask the person with `decide` only for one of the reasons in the skill `nostreka-work`.", tasks.some(entrusted) && trust(tasks)].filter(Boolean).join(" ");
 const decided = "The person has answered. Their words are in `nostreka.now` and in the last comment on the task. Carry them out and see the task through as before.";
 // A thread the person leads gets their words the way they would have written them there.
 const words = (task, name) => (task.text ? `> ${name}#${task.ref}: ${task.title}\n\n${task.text}` : `${name}#${task.ref}: ${decided}`) + (entrusted(task) ? "\n\n" + trusted : "");

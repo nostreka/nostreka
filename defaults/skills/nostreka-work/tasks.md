@@ -98,22 +98,53 @@ ntsk --project <project> meta set <ref> nostreka.now --json-value \
   `ntsk meta set <ref> nostreka.waitForLive --json-value '["<uid>"]'`.
   Those links wait for closure or a delivered result in `live` or `accept`.
   Every other wait needs `wakeAt` or a pull request on its way.
-- Use `decide` for what the person cares about: how the product looks and
-  behaves, conflicting wishes, and what their rules reserve for them. Settle
-  yourself what can be undone or what those rules leave to you, and say in
-  `text` what you chose. Do yourself what your tools can do. Before you ask,
-  make sure the task is still worth it, and put everything you will need from
-  them in that one question.
+- Decide yourself and say in `text` what you chose. Do yourself what your
+  tools can do. Choose the simplest full solution. Take half of one only when
+  you write on the task why the full one is out and when the subject comes
+  back. An old build, a cache, test data and anything with a second copy are
+  not the only copy of data. A rule the person approved once, such as cleaning
+  up after 48 hours, covers later cases of the same kind. Muting an alert
+  about a known fault is no change to an alarm. Work that keeps failing or a
+  problem you have not solved is no question. Try another way.
+- Ask with `decide` only for one of the reasons below and name it as `reason`.
+  In a Space with a caretaker the home refuses other questions. Without one it
+  doesn't check. A choice that changes other parts of the same matter goes to
+  the conversation that leads it. Before you ask, make sure the task is still
+  worth it, and put everything you will need from the person in that one
+  question.
+  - `product`: before you build, a choice that nobody settled changes what the
+    person or the people they live with see, select or rely on every day. That
+    is how the product looks and works, how their computers behave, a name or
+    a domain, a large service added or moved, or a new concept in the product.
+    Ask yourself whether they would notice within a week and might want it
+    otherwise. Say in `notice`, beside `reason`, in one sentence what they
+    would notice.
+  - `reserved`: nothing gets around having to spend money, delete the only
+    copy of data, write to somebody in their name, give an outsider access,
+    risk that they lose access, read or move someone else's private content,
+    or do what their own rules reserve for them.
+  - `hands`: only the person can do it in the real world, such as typing a
+    password only they know. A trial they did not ask for or a click in your
+    own tools does not count. When an API or access is missing, get that
+    first.
+  - `broken`: something that worked is broken, data is being lost or an
+    outsider has access, and you cannot repair it.
+  - `level`: how much the person leaves to agents here says to ask about this
+    first.
+- On a ticket whose `nostreka.involve` is `decide` or `together`, or below
+  one, the person asked to take part. A question there needs no reason.
 - For `decide` write one question in `next` with your recommendation, and give
   the answers in `options`, the one you recommend first. The person picks one
   with a single tap and can add a note or answer in their own words. Give two
   to four answers that really differ, also for a yes or no, and never one like
   "other". `label` is a complete short answer in the person's words, `hint`
-  says what happens then:
+  says what happens then. Say in the `hint` of each answer whether the subject
+  comes back, and offer not doing it at all when that is a sensible answer. Go
+  on with the work that does not depend on the answer.
 
   ```json
-  {"state":"decide","text":"What this is about and why now.","next":"The question? What I recommend and why.",
-   "options":[{"label":"Yes, replace it now","hint":"The tab closes, sign-ins stay."},{"label":"I will close the tab myself","hint":"Nothing is lost, the update waits."}],"at":"<UTC time>"}
+  {"state":"decide","reason":"product","notice":"The open tab closes once.","text":"What this is about and why now.","next":"The question? What I recommend and why.",
+   "options":[{"label":"Yes, replace it now","hint":"The tab closes, sign-ins stay. This doesn't come back."},{"label":"I will close the tab myself","hint":"Nothing is lost. The update waits and I ask again in a week."}],"at":"<UTC time>"}
   ```
 
   If the wish is old, first remind the person when and what they asked for.
@@ -128,8 +159,10 @@ ntsk --project <project> meta set <ref> nostreka.now --json-value \
   another ticket is about instead of giving only its reference.
 - A result from CI or an app store is a fact to wait for. A planned release
   is an arrangement. Verify every required part before calling the task ready.
-- `answered` means the person has decided. Their words are in `text` and in
-  the last comment: the `label` they picked, with a note on the lines below it. Follow them and set `working` when you take it up.
+- `answered` means the person has decided. Only the home sets it, when they
+  answer in Nostreka. Their words are in `text` and in the last comment: the
+  `label` they picked, with a note on the lines below it. Follow them and set
+  `working` when you take it up.
 - When reviewed or delivered work has to be done again, add `"back"` to the
   update that takes it up: `review` for what a review found (a recorded
   verdict counts by itself), `assumption`
@@ -138,7 +171,8 @@ ntsk --project <project> meta set <ref> nostreka.now --json-value \
   build. Say the cause in `text`. Leave `back` out of later updates and out
   of a visit that only checks. Reports count these, so don't guess a cause.
 - The label `needs-decision` shows the ticket as waiting for the person
-  whatever `nostreka.now` says. Remove it once they have decided.
+  whatever `nostreka.now` says. It has no place for a reason, so ask with
+  `decide` instead. Remove the label once they have decided.
 
 A Space can have a caretaker. When the person has decided, it passes their
 words to the thread that asked. It starts a thread when that one is closed,
@@ -183,9 +217,14 @@ a check. Mention it when other work depends on it.
   you read so a newer decision wins.
 - Say it when the status is incomplete.
 
-When several tasks wait for the same choice, ask the person once and say
-which tasks it covers. Put their answer on each of them as a comment, set
-`answered` in `nostreka.now`, and clear `nostreka.paused` if they want it done.
+When several tasks wait for the same choice, ask the person once and say which
+tasks it covers. When they answer in a conversation, put their words on each
+of those tasks as a comment and write `nostreka.now` again without `state`,
+with their decision in `text`. Remove the label `needs-decision`. If they want
+it done, set `nostreka.go` to true, clear `nostreka.paused` and release a
+claim that nobody works under with `ntsk unassign`. The caretaker starts from
+there. Leave `nostreka.go` out on a ticket set to `together`, and set
+`working` instead on one you carry out yourself.
 
 When they hand something over that isn't this thread's work, put it on the
 task that covers it, in their words, or create one. Set `nostreka.go` to true
@@ -224,10 +263,9 @@ person. Change them only when they ask for it.
 - `nostreka.involve` is `accept`: finish the work, set `accept` in
   `nostreka.now` and leave the ticket open. Closing it is refused until the
   person accepts the result, and what it blocks waits for that too.
-- `nostreka.involve` is `decide`: bring the important choices to the person
-  as `decide` before you build on them. Without this key follow the rule
-  `agent-autonomy` where it is present. Otherwise make them yourself and
-  report the result.
+- `nostreka.involve` is `decide`: bring the important choices to the person as
+  `decide` before you build on them. Without this key make them yourself,
+  except for the reasons listed under `decide`, and report the result.
 - `nostreka.involve` is `together`, on the ticket or on any ticket above it:
   work on it only in a conversation the person leads, and only on the step
   they asked for there. Don't take it up, continue it or close it on your
@@ -248,21 +286,16 @@ person. Change them only when they ask for it.
   yourself what you would otherwise ask, and say in `text` what you chose.
   Check the result and close the ticket yourself, unless its own
   `nostreka.involve` is `accept`. It is no order to close the ticket
-  unfinished. It is also no consent to spend money, delete the only copy of
-  data, write to somebody in their name, give an outsider access or risk that
-  they lose access. Look first for a way that needs none of that, such as a
-  copy before you delete. The home refuses `decide` there without a `reason`
-  in `nostreka.now`:
-  - `broken`: something that worked is broken, data is being lost or an
-    outsider has access, and you cannot repair it. Time that passed, a new
-    version or a problem that is still unsolved is no reason.
-  - `reserved`: there is no way around something from the list above.
-  - `hands`: only the person can do it, such as typing a password only they
-    know.
-
-  For `reserved` and `hands` finish everything else first, then ask once and
-  only about that. Set `trust` when they tell you to handle something without
-  them, and remove it when they want to be asked again.
+  unfinished, and no consent to spend money, delete the only copy of data,
+  write to somebody in their name, give an outsider access, risk that they
+  lose access, read or move someone else's private content, or do what their
+  own rules reserve for them. Look first for a way that needs none of that,
+  such as a copy before you delete. Of the reasons for `decide` only
+  `reserved`, `hands` and `broken` count there, with or without a caretaker.
+  Time that passed or a new version is no reason. For `reserved` and `hands`
+  finish everything else first, then ask once and only about that. Set `trust`
+  when they tell you to handle something without them, and remove it when they
+  want to be asked again.
 - `nostreka.deep`: compare real alternatives and test the assumptions before
   you settle on a solution.
 - `nostreka.watch`: the person follows this ticket closely.

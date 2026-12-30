@@ -3,11 +3,12 @@
 // Every setting is its own metadata key in Tasks, so the person and an agent never overwrite each other.
 import { createHash } from "node:crypto";
 import { fail } from "../shared/seszat.mjs";
+import { limits, questions } from "./autonomy.mjs";
 
 const flags = ["watch", "deep", "paused"];
 const involvements = ["accept", "decide"];
-// Why an agent may still ask about a task the person handed over.
-const reasons = ["broken", "reserved", "hands"];
+// Why an agent may still ask about a task the person handed over. These count on every other task too.
+const serious = ["reserved", "hands", "broken"];
 // What an agent can say about its work. The rest follows from the task itself.
 const reported = new Set(["working", "review", "waiting", "check", "live", "release", "decide", "accept", "answered"]);
 const LONGEST = 2000;
@@ -92,50 +93,60 @@ export function taskChange(set) {
   return { patch, priority };
 }
 
-// What the person sets on a plan covers everything under it, also what is added later or opened again below a part that is
-// closed. The nearest `together` or `trust` counts. A `decide` on the way keeps the questions of that part.
-export async function underPlans(tasks, rows, project, signal) {
+// Finds what the person set for a task or on a plan above it. That covers everything under the plan, also what is added later
+// or opened again below a part that is closed. The nearest `together` or `trust` counts. A `decide` on the way keeps the
+// questions of that part, which `asks` tells.
+async function plansAbove(tasks, rows, project, signal) {
   const { data } = await tasks.request("GET", "/api/v1/issues?meta=nostreka.involve", { signal });
   if (!Array.isArray(data?.issues)) fail(502, "Invalid Tasks list.");
   const plans = new Map(data.issues.map(issue => [issue.uid, { ...taskState(issue),
     // A plan of another project keeps its title to itself, because not everybody here may see that project.
     title: issue.project_id === project.id ? issue.title : "" }]));
-  if (![...plans.values()].some(plan => plan.together || plan.trust)) return rows;
   const above = new Map(rows.map(row => [row.uid, row.parent]));
   const parentOf = async uid => {
     const { data } = await tasks.request("GET", `/api/v1/issues/${encodeURIComponent(uid)}`, { signal });
     return data?.links?.find(link => link.type === "parent" && link.from?.uid === uid)?.to?.uid;
   };
-  for (const row of rows) {
-    if (row.together || row.trust) continue;
+  const nearest = async ({ together, trust, involve, parent }) => {
+    if (together || trust) return { together, trust };
     const seen = new Set();
-    let asks = row.involve === "decide";
-    for (let uid = row.parent; uid && !seen.has(uid); uid = above.get(uid)) {
+    let asks = involve === "decide";
+    for (let uid = parent; uid && !seen.has(uid); uid = above.get(uid)) {
       seen.add(uid);
       const plan = plans.get(uid);
-      if (plan?.together) row.together = plan.title;
-      else if (plan?.trust && !asks) row.trust = plan.title;
-      if (plan?.together || plan?.trust) break;
+      if (plan?.together) return { together: plan.title };
+      if (plan?.trust) return asks ? { asks } : { trust: plan.title };
       asks ||= plan?.involve === "decide";
       if (!above.has(uid)) above.set(uid, await parentOf(uid));
     }
+    return { asks };
+  };
+  return { nearest, any: [...plans.values()].some(plan => plan.together || plan.trust) };
+}
+
+export async function underPlans(tasks, rows, project, signal) {
+  const { nearest, any } = await plansAbove(tasks, rows, project, signal);
+  if (any) for (const row of rows) {
+    const { together, trust } = await nearest(row);
+    if (together !== undefined) row.together = together;
+    if (trust !== undefined) row.trust = trust;
   }
   return rows;
 }
 
-// Whether the person handed this task over, by itself or with a plan above it.
-export async function handedOver(tasks, issue, parent, signal) {
-  const [row] = await underPlans(tasks, [{ ...taskState(issue), uid: issue.uid, parent }], { id: issue.project_id }, signal);
-  return row.trust !== undefined;
+async function settingOf(tasks, issue, parent, signal) {
+  const row = { ...taskState(issue), uid: issue.uid, parent };
+  return (await plansAbove(tasks, [row], { id: issue.project_id }, signal)).nearest(row);
 }
+
+// Whether the person handed this task over, by itself or with a plan above it.
+export const handedOver = async (...args) => (await settingOf(...args)).trust !== undefined;
 
 // What an agent hears about such a task: in its order, with the person's answer and when the home refuses a question.
 export const trusted = "The person trusts you to handle this without them. See it through as well as you can, decide yourself what you would otherwise ask, and say on the task what you chose. " +
-  "Check the result yourself and close the task, unless its `nostreka.involve` is `accept`. This is no order to close it unfinished, and no consent to spend money, delete the only copy of data, " +
-  "write to somebody in their name, give an outsider access or risk that they lose access. Look first for a way that needs none of that, such as a copy before you delete. " +
-  "Set `decide` only with one of these as `reason` in `nostreka.now`: `broken` when something that worked is broken, data is being lost or an outsider has access and you cannot repair it, " +
-  "`reserved` when there is no way around something from that list, or `hands` when only the person can do it, such as typing a password only they know. " +
-  "For `reserved` and `hands` finish everything else first, then ask once and only about that. Time that passed, a new version or a problem that is still unsolved is no reason.";
+  `Check the result yourself and close the task, unless its \`nostreka.involve\` is \`accept\`. This is no order to close it unfinished, and no consent to ${limits}. ` +
+  "Look first for a way that needs none of that, such as a copy before you delete. " + questions(serious) + "\n\n" +
+  "For `reserved` and `hands` finish everything else first, then ask once and only about that. Time that passed or a new version is no reason.";
 
 const questioning = /^(\/api\/v1\/projects\/[^/]+\/issues)(?:\/([^/]+)\/(?:metadata|labels))?$/;
 
@@ -152,16 +163,26 @@ async function linkedTask(tasks, issues, ref, signal) {
   return (await tasks.request("GET", path, { signal })).data?.issue;
 }
 
-// An agent's question on a task the person handed over needs a serious reason. The home's own questions do not come this way.
-export async function needsNoQuestion(tasks, method, pathname, body, signal) {
+const refuse = (code, message) => ({ status: 409, error: { code, message: "Nothing was saved. " + message } });
+
+// An agent's question needs a serious reason where a caretaker is on and on every task the person handed over. Only the
+// person's answer in Nostreka makes a task `answered`. The home's own writes do not come this way. `reasonsIn` tells the
+// reasons that count in a project by its UID, and nothing where no caretaker is on.
+export async function needsNoQuestion(tasks, method, pathname, body, signal, reasonsIn = () => undefined) {
   const [, issues, ref] = method === "POST" && questioning.exec(pathname) || [];
   if (!issues) return;
   let input;
   try { input = JSON.parse(body); } catch { return; }
   const said = (ref ? input?.patch : input?.metadata)?.["nostreka.now"];
-  const asks = said?.state === "decide" && !reasons.includes(said.reason);
   // The label has no place for a reason.
-  if (!asks && ![input?.label, ...(Array.isArray(input?.labels) ? input.labels : [])].includes("needs-decision")) return;
+  const labelled = [input?.label, ...(Array.isArray(input?.labels) ? input.labels : [])].includes("needs-decision");
+  const asks = said?.state === "decide" && !serious.includes(said.reason), answers = said?.state === "answered";
+  if (!asks && !labelled && !answers) return;
+  const found = (await tasks.request("GET", "/api/v1/projects", { signal })).data?.projects?.find(row => String(row.id) === issues.split("/")[4]);
+  const reasons = found && reasonsIn(found.uid);
+  if (answers && reasons) return refuse("not_answered", "Only the person's own answer in Nostreka sets `answered`. If they decided in this conversation, put their words on each task the answer covers as a comment, " +
+    "write `nostreka.now` without `state`, remove the label `needs-decision`, set `nostreka.go` to true and release the claim with `ntsk unassign`. The caretaker starts from there. If you carry it out yourself, set `working`.");
+  if (!asks && !labelled) return;
   let issue, parent;
   if (ref) {
     const { data } = await tasks.request("GET", `${issues}/${ref}`, { signal });
@@ -172,8 +193,15 @@ export async function needsNoQuestion(tasks, method, pathname, body, signal) {
     issue = { metadata: input?.metadata };
     parent = typeof link?.to_ref === "string" ? (await linkedTask(tasks, issues, link.to_ref, signal))?.uid : undefined;
   }
-  if (!issue || !await handedOver(tasks, issue, parent, signal)) return;
-  return { status: 409, error: { code: "handed_over", message: "Nothing was saved, because the person does not want to be asked about this. " + trusted } };
+  if (!issue) return;
+  const setting = await settingOf(tasks, issue, parent, signal);
+  if (setting.trust !== undefined) return refuse("handed_over", "The person does not want to be asked about this. " + trusted);
+  // The person asked to take part in these.
+  if (!reasons || setting.together !== undefined || setting.asks) return;
+  if (!labelled && reasons.includes(said.reason) && (said.reason !== "product" || (typeof said.notice === "string" && said.notice.trim()))) return;
+  return refuse("needs_reason", (labelled ? "The label `needs-decision` has no place for a reason, so ask with `decide` in `nostreka.now`. " :
+    said.reason === "product" ? "`product` needs `notice` beside it: one sentence on what the person would notice. If there is nothing to say there, decide yourself. " : "This question has no reason that counts here. ") +
+    "Decide it yourself and say on the task what you chose. If it changes other parts of the same matter, ask the conversation that leads it. " + questions(reasons));
 }
 
 const closing = /^(\/api\/v1\/projects\/[^/]+\/issues\/[^/]+)\/actions\/close$/;

@@ -280,6 +280,68 @@ test("what the person handed over asks them only for a serious reason", { timeou
   assert.deepEqual([(await row(plan)).trust, (await say(plan, question)).status, (await ask("taskBoard")).canTrust], [undefined, 200, true]);
 });
 
+// Catches a question for which nobody but the agent had a reason, one that is refused where no caretaker is on, and an answer
+// that no person gave. The agent's ledger goes through the home, which knows the Space and its level.
+test("where a caretaker is on, an agent asks only for a reason and never answers for the person", { timeout: 30000 }, async t => {
+  const { id, issues, refs: [plan, mine], ask, tasks, home } = await openHome(t, ["Clean the disks", "Only with me"]);
+  const ledger = async (pathname, body) => {
+    const { status, bodyBase64 } = await home.call("tasksProxy", "personal", { environmentId: "home", method: "POST", pathname,
+      headers: { "content-type": "application/json" }, bodyBase64: Buffer.from(JSON.stringify({ actor: "agent", ...body })).toString("base64") }, t.signal, true);
+    return { status, ...JSON.parse(Buffer.from(bodyBase64, "base64")) };
+  };
+  const say = (ref, now) => ledger(`${issues}/${ref}/metadata`, { patch: { "nostreka.now": now } });
+  const set = (ref, set) => ask("changeTasks", { changes: [{ project: id, ref, set }] }, space.id);
+  const row = async ref => (await ask("taskBoard", {}, space.id)).tasks.find(task => task.ref === ref);
+  const under = (parent, more) => ledger(issues, { title: "Part of it", force_new: true, links: [{ type: "parent", to_ref: parent }], ...more });
+  const question = { state: "decide", text: "Two disks are full.", next: "Delete the old copies?" };
+  const product = { ...question, reason: "product", notice: "Old photos open more slowly." };
+  const part = (await under(plan)).issue.short_id;
+
+  const space = await ask("createSpace", { name: "Home" });
+  await ask("editSpace", { id, parentId: space.id });
+  for (const now of [question, { state: "answered", text: "Yes" }]) assert.equal((await say(plan, now)).status, 200);
+  await ask("caretaker", { mode: "care" }, space.id);
+
+  // A plan, a part of it and a new task alike.
+  for (const refused of [await say(plan, question), await say(part, question), await under(plan, { metadata: { "nostreka.now": question } }), await say(plan, { ...question, reason: "unsure" })]) {
+    assert.deepEqual([refused.status, refused.error.code], [409, "needs_reason"]);
+    assert.match(refused.error.message, /Decide it yourself[^]*the conversation that leads it[^]*simplest full solution[^]*second copy[^]*approved once[^]*`product`[^]*`level`/);
+  }
+  assert.match((await ledger(`${issues}/${plan}/labels`, { label: "needs-decision" })).error.message, /no place for a reason/);
+  for (const notice of [undefined, " "]) assert.match((await say(plan, { ...product, notice })).error.message, /needs `notice`/);
+  for (const now of [product, ...["reserved", "hands", "broken", "level"].map(reason => ({ ...question, reason }))]) assert.equal((await say(part, now)).status, 200);
+  // Every reason can be counted later.
+  const { events } = (await tasks.request("GET", issues.replace(/issues$/, "events?after_id=0&limit=1000"))).data;
+  assert.deepEqual(events.map(event => event.payload?.diff?.["nostreka.now"]?.to?.reason).filter(Boolean), ["product", "reserved", "hands", "broken", "level"]);
+
+  // Agents that may do everything on their own have no level to ask for.
+  await home.call("autonomySettings", "personal", { spaces: { [space.id]: "high" } }, t.signal, true);
+  assert.equal((await say(part, { ...question, reason: "level" })).status, 409);
+
+  // Only the person's button answers.
+  await say(plan, product);
+  const refused = await say(plan, { state: "answered", text: "Yes" });
+  assert.deepEqual([refused.status, refused.error.code], [409, "not_answered"]);
+  assert.match(refused.error.message, /comment[^]*without `state`[^]*`nostreka\.go`/);
+  assert.equal((await row(plan)).stage, "decide");
+  assert.equal((await ask("answerTask", { project: id, ref: plan, action: "answer", text: "Yes", asked: (await row(plan)).asked }, space.id)).stage, "answered");
+  assert.equal((await say(plan, { state: "working", text: "Deleting them." })).status, 200);
+
+  // What the person wants to take part in keeps its questions, with everything below. What they handed over loses `product`.
+  for (const involve of ["decide", "together"]) {
+    await set(mine, { involve });
+    assert.equal((await say(mine, question)).status, 200);
+    assert.equal((await under(mine, { metadata: { "nostreka.now": question } })).status, 200);
+  }
+  await set(plan, { involve: "trust" });
+  for (const reason of ["product", "level"]) assert.equal((await say(part, { ...product, reason })).error.code, "handed_over");
+  assert.equal((await say(part, { ...question, reason: "hands" })).status, 200);
+
+  await set(plan, { involve: "report" });
+  await ask("caretaker", { mode: "off" }, space.id);
+  for (const now of [question, { state: "answered", text: "Yes" }]) assert.equal((await say(part, now)).status, 200);
+});
+
 test("a blocker that only waits for the person blocks nothing, in any project", { timeout: 30000 }, async t => {
   const { id, issues, refs: [ref], ledger, ask, tasks } = await openHome(t, ["Change the phrase"]);
   const { project } = (await tasks.request("POST", "/api/v1/projects", { body: { name: "garden", actor: "agent" } })).data;

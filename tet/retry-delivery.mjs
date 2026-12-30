@@ -14,9 +14,9 @@ export async function retryJobDelivery({ home, work, conversation, deliveries },
   const cached = conversation.jobFiles(ref.threadId, [ref.messageId]).find(file => file.id === ref.fileId);
   if (!cached || cached.delivery?.operationId !== operationId || !retryable(deliveries?.receipt(thread, spaceId, cached) ?? cached)) return;
   const target = { threadId: thread.threadId, operationId };
-  const result = thread.environmentId === home.environmentId
-    ? await home.client.rpc("attachments.retryDelivery", target, signal)
-    : await work.call(thread.environmentId, "retryFileDelivery", { space: spaceId, ...target }, signal);
-  if (result?.ok === true) conversation.retried(ref, operationId);
-  return result;
+  // Acceptance only queues the attempt. Keep the last failure until receipt() has a newer result:
+  // a worker without the base revision can fail again before the home sees any transfer.
+  return thread.environmentId === home.environmentId
+    ? home.client.rpc("attachments.retryDelivery", target, signal)
+    : work.call(thread.environmentId, "retryFileDelivery", { space: spaceId, ...target }, signal);
 }

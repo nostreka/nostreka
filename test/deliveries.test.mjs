@@ -17,6 +17,7 @@ import { serveStorage, storageClient } from "../build/seszat/shared/storage-prot
 import { createStorageStore } from "../build/seszat/storage/store.mjs";
 import { createDeliveries } from "../build/seszat/tet/deliveries.mjs";
 import { createLibrary } from "../build/seszat/tet/library.mjs";
+import { retryJobDelivery } from "../build/seszat/tet/retry-delivery.mjs";
 import { createConversations } from "../build/seszat/tet/conversations.mjs";
 import { createHistoryBackfill } from "../build/seszat/tet/history-backfill.mjs";
 import { createHome } from "../build/seszat/tet/service.mjs";
@@ -318,6 +319,44 @@ test("a result over the attachment limit is read from storage on a second device
   assert.equal(blob.size, result.size);
   assert.equal(sha(Buffer.from(await blob.arrayBuffer())), expected);
   await assert.rejects(savedDownload(async () => ({ ...await download(0), size: 512 * 1024 })), /verification/);
+});
+
+test("Tet can retry a correction again after the worker still lacked its base", async t => {
+  const w = world(t);
+  const home = { environmentId: "home" };
+  const report = createConversations(w.db, { home });
+  const operationId = "correction";
+  const ref = { threadId: "tet", messageId: "report", fileId: "job-edit" };
+  const matter = { spaceId: "personal", thread: conversation, result: ref.messageId };
+  const failure = { operationId, state: "failed", reason: "missing_base" };
+  report.storeFile(ref.threadId, ref.messageId, { id: "edit", name: "Quote.pdf", mime: "application/pdf",
+    base64: "dHdv", delivery: failure }, conversation);
+  const shown = () => w.deliveries.receipt(conversation, matter.spaceId, report.jobFiles(ref.threadId, [ref.messageId])[0]);
+  let base, calls = 0;
+  const work = {
+    canRetryDelivery: () => true,
+    async call(_, action, params) {
+      assert.equal(action, "retryFileDelivery");
+      assert.equal(params.operationId, operationId);
+      calls++;
+      // Until v1 arrives the worker accepts the request, then fails without calling the home.
+      if (base) await w.capture(operationId, Buffer.from("two"), { itemId: base.itemId, baseRevisionId: base.revisionId });
+      return { ok: true };
+    },
+  };
+  const retry = () => retryJobDelivery({ home, work, conversation: report, deliveries: w.deliveries },
+    [matter], { ref, operationId }, t.signal);
+  assert.deepEqual(await retry(), { ok: true });
+  assert.deepEqual(shown().delivery, failure);
+  await w.capture("first-doc", Buffer.from("one"));
+  base = (await w.settled("first-doc")).fileRef;
+  assert.deepEqual(await retry(), { ok: true });
+  assert.equal(calls, 2);
+  const saved = await w.settled(operationId);
+  assert.equal(saved.version, 2);
+  assert.deepEqual(shown().fileRef, saved.fileRef);
+  assert.equal(await retry(), undefined);
+  assert.equal(calls, 2);
 });
 
 test("a cached group learns about a late conflict and keeps the other confirmed result", async t => {

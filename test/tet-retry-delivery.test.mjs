@@ -25,13 +25,12 @@ test("Tet only offers retry for a failed operation on a capable computer", () =>
 });
 
 test("a retry is bound to the visible reply, the exact file and its latest receipt", async () => {
-  const calls = [], retried = [];
+  const calls = [];
   const context = {
     home: { environmentId: "home" },
     work: { canRetryDelivery: id => id === "worker", call: async (...args) => { calls.push(args); return { ok: true }; } },
     conversation: {
       jobFiles: (id, [event]) => id === "tet" && event === ref.messageId ? [file, { id: "job-b" }] : [],
-      retried: (...args) => retried.push(args),
     },
   };
   const retry = (input = {}, cards = [matter]) => retryJobDelivery(context, cards, { ref, operationId, ...input });
@@ -42,14 +41,11 @@ test("a retry is bound to the visible reply, the exact file and its latest recei
   context.deliveries = { receipt: () => ({ delivery: { operationId, state: "confirmed" } }) };
   await retry();
   assert.deepEqual(calls, []);
-  assert.deepEqual(retried, []);
   delete context.deliveries;
   assert.deepEqual(await retry(), { ok: true });
   assert.deepEqual(calls, [["worker", "retryFileDelivery", { space: "work", threadId: "job", operationId }, undefined]]);
-  assert.deepEqual(retried, [[ref, operationId]]);
   context.home = { environmentId: "worker", ready: true, config: { environment: { capabilities: { fileDeliveryRetryVersion: 1 } } },
     client: { rpc: async (...args) => { calls.push(args); throw new Error("offline"); } } };
   await assert.rejects(retry(), /offline/);
   assert.deepEqual(calls[1], ["attachments.retryDelivery", { threadId: "job", operationId }, undefined]);
-  assert.equal(retried.length, 1);
 });

@@ -22,8 +22,23 @@ The change is everything that differs from the point where your branch left `--b
   - `package` runs a finished package as it is, when only files in `kottos/` changed and the package has the same sources.
 - **Coverage**: `covered_partial`, `uncovered` or `not_needed`, with the areas that no scenario reaches. Fixed scenarios only check basic flows and do not verify the change itself, so the report never claims full coverage. The files can't show whether a change of the web UI also belongs on the phone. Add `--uncovered mobile` when it does.
 - **Another machine**: `--host user@host` builds a full package and starts the copy on a machine with Kottos, and leaves only the browser here. The build needs the tools from [BUILDING.md](../BUILDING.md#nostreka-ai-service) and `flock` there. Without them the package is built here and sent. When that machine cannot be reached, has another Kottos version or no free place, the check runs here and the report says so. When the connection is lost in the middle, the check ends as `error` and the unfinished scenarios as `not_run`.
-- **Report**: `report.md`, ready to paste into the pull request, and `report.json`, next to the traces and screenshots of every scenario. One failed scenario doesn't stop the others. After an error or Ctrl+C the report says which ones did not finish, and the copy and its data are gone. When the changed files can't be read, for example without the base commit, `coverage` is `null`.
+- **Report**: `report.md`, ready to paste into the pull request, and `report.json`, next to the traces and screenshots of every scenario. One failed scenario doesn't stop the others. After an error or Ctrl+C the report says which ones did not finish, and whether cleanup succeeded. When the changed files can't be read, for example without the base commit, `coverage` is `null`.
 - **Exit code**: `0` when every chosen scenario and the test of the change, if you gave one, passed or the product did not change, `2` when nothing covers the change, otherwise `1`.
+
+### Checking whether evidence still applies
+
+Run this again just before using a report, from the checkout being reviewed. It reads the inputs without executing the test or rewriting the report.
+
+```sh
+node kottos/check.mjs --freshness /path/to/report.json [--source DIR] [--base REF] [--test FILE]
+```
+
+The command prints JSON with `status` and `reasons`. Only `current` exits with 0. `stale` means inputs changed. `unknown` means the comparison could not be made, for example with an older report. Both require a new check. The original run also compares its inputs at the end and exits with 1 if it cannot confirm freshness. Keep artifacts outside the worktree or in an ignored directory.
+
+- The comparison uses `head_commit`, the merge base `base_commit`, `local_sha256` for local edits, deletions and new non-ignored files, and `change_test.sha256` for the supplied test file. It reuses the saved base ref and test path unless overridden. Fetch the base first. The test digest does not cover external imports.
+- Each copy records the package input manifest digest and any overlay digest. `package.test_revision` can be a synthetic commit, even for a clean checkout. Its `base_commit` is its parent. A reused package may predate the change. Compare the checkout with the top-level SHA values.
+- `session_id` identifies a remote copy. `client_result` records what the runner sent to `close`. `cleanup_result` reports whether closing and removing the copy succeeded. Local standalone copies have no Kottos session or close declaration. For fixes, `change_test.before` has the other copy's details.
+- Read `change_test` for the criterion and case results, `scenarios` for S1–S5, and `uncovered_areas` and `never_checked` for gaps. A current report with `client_result: pass` and no change test proves no assertion about the change. A narrow web viewport still runs Chromium, leaving native clients untested.
 
 ### Testing the change itself (`--test`)
 

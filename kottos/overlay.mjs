@@ -167,8 +167,7 @@ function resolveSafeStaticFile(sourceReal, targetPath, { allowedExts = null } = 
   return real;
 }
 
-export function parseInputsSha256(filePath) {
-  const raw = readFileSync(filePath, "utf8");
+export function parseInputsSha256(filePath, raw = readFileSync(filePath, "utf8")) {
   const entries = new Map();
   for (const line of raw.split(/\r?\n/)) {
     if (!line.trim() || line.startsWith("#")) continue;
@@ -248,8 +247,9 @@ export function inspectWorktreeChanges(sourceReal, rootReal) {
       `Unpacked package is missing inputs.sha256 (${inputsPath}); cannot verify overlay layer boundaries.`,
     );
   }
-  const releaseInputs = parseInputsSha256(inputsPath);
-  const inputsDigest = sha256File(inputsPath);
+  const inputs = readFileSync(inputsPath);
+  const releaseInputs = parseInputsSha256(inputsPath, inputs.toString("utf8"));
+  const inputsDigest = sha256Bytes(inputs);
   const unsupportedChanges = [];
   const changedWebFiles = [];
 

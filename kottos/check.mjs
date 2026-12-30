@@ -3,7 +3,8 @@
 // on the smallest package that contains the change and reports what stayed unverified.
 // With --test it also runs the author's own test of the change (see change-test.mjs).
 import { execFile } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -90,6 +91,30 @@ export function planCheck(files, { uncovered = [] } = {}) {
   return { areas: all, scenarios: ALL.filter(id => scenarios.has(id)), coverage, uncovered_areas: [...missing] };
 }
 
+const sha256 = bytes => createHash("sha256").update(bytes).digest("hex");
+
+// HEAD already identifies committed bytes. Include new files, modes and deletions, even a local
+// edit that puts a file back to its contents at the merge base. Never follow a changed symlink.
+function localDigest(source, files) {
+  const entries = files.map(file => {
+    // Git lists deleted children even when their old parent is now a link or a file.
+    let path = source;
+    const parts = file.split("/");
+    for (const part of parts.slice(0, -1)) {
+      path = join(path, part);
+      if (!lstatSync(path, { throwIfNoEntry: false })?.isDirectory()) return [file, "deleted"];
+    }
+    path = join(path, parts.at(-1));
+    const stat = lstatSync(path, { throwIfNoEntry: false });
+    if (!stat) return [file, "deleted"];
+    if (stat.isSymbolicLink()) return [file, "link", readlinkSync(path)];
+    if (stat.isDirectory()) return [file, "directory"];
+    if (!stat.isFile()) return [file, "special"];
+    return [file, stat.mode & 0o111, sha256(readFileSync(path))];
+  });
+  return sha256(JSON.stringify(entries));
+}
+
 /** The files that differ from the point where the worktree left `base`, with uncommitted and new ones. */
 export async function readChange(source, base, signal) {
   const git = async (...args) => (await execFileAsync("git", ["-C", source, ...args], { signal, maxBuffer: 64 * 1024 * 1024 })).stdout;
@@ -99,14 +124,33 @@ export async function readChange(source, base, signal) {
     signal?.throwIfAborted();
     throw new Error(`Cannot compare with ${base}. Fetch it or choose another commit with --base. ${error.stderr ?? ""}`.trim());
   })).trim();
-  const [head, tracked, added, status] = await Promise.all([
+  const [head, tracked, added, status, local] = await Promise.all([
     git("rev-parse", "HEAD"),
     git("diff", "--name-only", "--no-renames", "-z", start),
     git("ls-files", "--others", "--exclude-standard", "-z"),
     git("status", "--porcelain"),
+    git("diff", "--name-only", "--no-renames", "-z", "HEAD"),
   ]);
   return { source, base_commit: start, head_commit: head.trim(), uncommitted: status.trim() !== "",
+    local_sha256: localDigest(source, [...new Set([...list(local), ...list(added)])].sort()),
     files: [...new Set([...list(tracked), ...list(added)])].sort() };
+}
+
+/** Compare an existing report without running its test or trusting the package revision as HEAD. */
+export async function freshness(report, { source = report.source, base = report.base, test = report.change_test?.file } = {}) {
+  if (!report.local_sha256 || !base) return { status: "unknown", reasons: ["missing source identity"] };
+  if (report.freshness && report.freshness.status !== "current") return report.freshness;
+  const reasons = [];
+  try {
+    const current = await readChange(source, base);
+    for (const key of ["head_commit", "base_commit", "local_sha256"]) {
+      if (current[key] !== report[key]) reasons.push(key);
+    }
+    if (test && (!existsSync(test) || sha256(readFileSync(test)) !== report.change_test?.sha256)) reasons.push("test_sha256");
+  } catch (error) {
+    return { status: "unknown", reasons: [...reasons, readable(error)] };
+  }
+  return { status: reasons.length ? "stale" : "current", reasons };
 }
 
 /** Picks the first package that shows the change: the release, an earlier test package, then a new one. */
@@ -129,11 +173,15 @@ async function choosePackage({ source, files, releaseDir, testPackage, signal })
       if (!existsSync(packageDir)) continue;
       try {
         const expectedTestPackage = readTestPackage(packageDir);
-        const { changedWebFiles } = inspectWorktreeChanges(source, packageDir);
+        const releaseFile = join(packageDir, "release.json");
+        const expectedRelease = !expectedTestPackage && existsSync(releaseFile) ? JSON.parse(readFileSync(releaseFile, "utf8")) : null;
+        const { changedWebFiles, inputsDigest } = inspectWorktreeChanges(source, packageDir);
+        if (!expectedTestPackage && !expectedRelease) throw new Error(`Missing release identity in ${packageDir}`);
+        const identity = { packageDir, inputsDigest, expectedTestPackage, expectedRelease };
         // inputs.sha256 lacks some files of the web UI, so a changed product file always gets an overlay.
         return productFiles.length || changedWebFiles.length
-          ? { variant: "overlay", packageDir, overlay: source, expectedTestPackage, reason: `apart from the web UI, the worktree is the same as ${name}` }
-          : { variant: "package", packageDir, expectedTestPackage, reason: `the worktree is the same as ${name}` };
+          ? { variant: "overlay", ...identity, overlay: source, reason: `apart from the web UI, the worktree is the same as ${name}` }
+          : { variant: "package", ...identity, reason: `the worktree is the same as ${name}` };
       } catch (error) {
         if (error.code !== "full_build_required") throw error;
       }
@@ -236,9 +284,17 @@ async function withCopy({ source, revision, repository = source, files, record, 
     if (host) {
       try {
         const opened = await openOnHost({ host, source, ...(image ? { image } : { packageDir: runPackageDir, overlay: chosen.overlay }), signal });
-        instance = { stop: () => opened.close({ result: passed ? "pass" : signal?.aborted ? "canceled" : "fail" }) };
-        Object.assign(instance, await opened.readInstance(), { origin: opened.origin, remote: opened.remote, target: { host, session: opened.sessionId } });
+        record.session_id = opened.sessionId;
         record.ran_on = host;
+        instance = { stop: async () => {
+          record.client_result = passed ? "pass" : signal?.aborted ? "canceled" : "fail";
+          const closed = await opened.close({ result: record.client_result });
+          record.session_state = closed?.session?.state;
+          if (record.session_state && !["closed", "expired"].includes(record.session_state)) {
+            throw new Error(`Unexpected session state: ${record.session_state}`);
+          }
+        } };
+        Object.assign(instance, await opened.readInstance(), { origin: opened.origin, remote: opened.remote, target: { host, session: opened.sessionId } });
       } catch (error) {
         if (instance) throw error;
         unavailable(error);
@@ -253,15 +309,23 @@ async function withCopy({ source, revision, repository = source, files, record, 
       }
     }
     instance ??= await startInstance({ data, packageDir: runPackageDir, overlay: chosen.overlay, signal });
+    record.client = "web (Chromium)";
     record.timings_sec.start = seconds(started);
     const { release, test_package: built, overlay } = instance;
     assertMatchingPackage(expectedTestPackage, built, runPackageDir);
     const assertUnchanged = () => {
+      const expected = chosen.expectedRelease;
+      if (expected && (built || expected.commit !== release.commit || expected.build !== release.build
+        || sha256(readFileSync(join(runPackageDir, "inputs.sha256"))) !== chosen.inputsDigest)) {
+        throw new Error("The running release differs from the one checked against the worktree.");
+      }
       if (expectedTestPackage && runPackageDir && existsSync(runPackageDir))
         assertMatchingPackage(expectedTestPackage, readTestPackage(runPackageDir), runPackageDir);
     };
     assertUnchanged();
-    Object.assign(record.package, built ? { test_revision: built.revision } : { release_build: release.build, release_commit: release.commit },
+    Object.assign(record.package, built
+      ? { test_revision: built.revision, base_commit: built.base_commit, inputs_sha256: built.inputs_sha256 }
+      : { release_build: release.build, release_commit: release.commit, inputs_sha256: chosen.inputsDigest },
       overlay && { overlay_sha256: overlay.sha256, overlay_files: overlay.changed_files, unverified_files: overlay.unverified_files });
 
     /** Runs one step and returns its result. A failure doesn't hide the other steps. */
@@ -289,12 +353,14 @@ async function withCopy({ source, revision, repository = source, files, record, 
     passed = false;
     throw error;
   } finally {
+    if (instance) record.cleanup_result = "failed";
     await instance?.stop().catch(error => {
       if (!instance.target) throw error;
       record.cleanup = `The copy on ${host} was not closed. Kottos removes it when its time is up. ${readable(error)}`;
     });
     if (data) rmSync(data, { recursive: true, force: true });
     if (pkgTemp) rmSync(pkgTemp, { recursive: true, force: true });
+    if (instance && !record.cleanup) record.cleanup_result = "completed";
   }
 }
 
@@ -329,13 +395,15 @@ export async function checkChange({ source, base = "origin/main", artifactsDir, 
   const plan = planCheck(change.files, { uncovered });
   const { files, ...revision } = change;
   const report = {
-    version: 1, result: null, coverage: plan.coverage, uncovered_areas: plan.uncovered_areas, ...revision,
+    version: 1, base, result: null, coverage: plan.coverage, uncovered_areas: plan.uncovered_areas, ...revision,
     build_mode: null, package: null, areas: plan.areas, change_test,
+    never_checked: ["desktop browser window", "native mobile app", "real models", "CI tests"],
     scenarios: plan.scenarios.map(id => ({ id: id.toUpperCase(), checks: SCENARIO_NAMES[id], result: "not_run" })),
     timings_sec: {}, artifacts: artifactsDir,
   };
   if (!plan.scenarios.length && !testFile) {
     report.result = plan.coverage;
+    report.freshness = await freshness(report);
     return report;
   }
 
@@ -382,6 +450,7 @@ export async function checkChange({ source, base = "origin/main", artifactsDir, 
     report.error = readable(signal?.aborted ? signal.reason : error);
     if (change_test.kind) change_test.result = judgeChange(change_test);
   }
+  report.freshness = await freshness(report);
   return report;
 }
 
@@ -409,6 +478,18 @@ const CHANGE = {
   not_provided: "No test of the change was given (`--test`).",
 };
 
+function copyDetails(copy) {
+  const lines = [];
+  const pkg = copy.package;
+  if (pkg?.test_revision) lines.push(`- Package commit: \`${pkg.test_revision}\`${pkg.base_commit ? ` (parent \`${pkg.base_commit}\`)` : ""}`);
+  if (pkg?.inputs_sha256) lines.push(`- Package inputs SHA-256: \`${pkg.inputs_sha256}\``);
+  if (pkg?.overlay_sha256) lines.push(`- Overlay SHA-256: \`${pkg.overlay_sha256}\``);
+  if (copy.client) lines.push(`- Client: ${copy.client}`);
+  if (copy.session_id) lines.push(`- Session: \`${copy.session_id}\`. Client declaration (close): ${copy.client_result ?? "unknown"}.`);
+  if (copy.cleanup_result) lines.push(`- Cleanup: ${copy.cleanup_result}`);
+  return lines;
+}
+
 /** The report as Markdown for a pull request or a task. */
 export function formatReport(report) {
   const short = commit => commit?.slice(0, 12);
@@ -416,11 +497,16 @@ export function formatReport(report) {
     `${RESULTS[report.result]} The changed files are unknown, so nothing was chosen, run or verified.`, "",
     `- Error: ${report.error}`, "", `Evidence: \`${report.artifacts}\``, ""].join("\n");
   const change = report.change_test ?? { result: "not_provided" };
-  const verified = change.result === "verified";
+  const { status, reasons } = report.freshness ?? { status: "unknown", reasons: ["older report"] };
+  const verified = change.result === "verified" && status === "current";
   const unverified = verified || report.coverage === "not_needed" ? "" : "; the change itself was not verified";
-  const lines = [`## Kottos check: ${report.result}`, "",
+  const lines = [`## Kottos check: ${report.result}${status === "current" ? "" : ` (freshness ${status})`}`, "",
     `${RESULTS[report.result]} Coverage: \`${report.coverage}\`, ${COVERAGE[report.coverage]}${unverified}.`, "",
-    `- Change: \`${short(report.base_commit)}..${short(report.head_commit)}\`${report.uncommitted ? " with uncommitted changes" : ""}`];
+    `- Evidence: **${status}**${reasons.length ? ` (${reasons.join(", ")})` : ""}. Change assertions: ${change.result}.`,
+    `- Change: \`${report.base_commit}..${report.head_commit}\`${report.uncommitted ? " with uncommitted changes" : ""}`];
+  if (report.local_sha256) lines.push(`- Local changes SHA-256: \`${report.local_sha256}\``);
+  if (change.sha256) lines.push(`- Test SHA-256: \`${change.sha256}\``);
+  lines.push(...copyDetails(report));
   if (report.package) {
     const { reason, release_build, release_commit, test_revision, overlay_sha256 } = report.package;
     const base = test_revision ? `test package \`${short(test_revision)}\`` : release_commit ? `release build ${release_build} (\`${short(release_commit)}\`)` : "not started";
@@ -438,7 +524,7 @@ export function formatReport(report) {
 
   if (change.result !== "not_provided") {
     const why = CHANGE[change.result];
-    lines.push("", `### The change itself: ${change.result}`, "", why[change.kind] ?? why, "");
+    lines.push("", `### The change itself: ${change.result}${status === "current" ? "" : ` (historical, freshness ${status})`}`, "", why[change.kind] ?? why, "");
     if (change.criterion) lines.push(`Criterion: ${change.criterion}`, "");
     if (change.kind) {
       lines.push("| Test | Result | Time |", "|---|---|---|");
@@ -453,6 +539,7 @@ export function formatReport(report) {
         const { test_revision, release_build, overlay_sha256 } = before.package;
         lines.push("", `Without the change: \`${short(report.base_commit)}\`, \`${before.build_mode}\`, ${test_revision ? `test package \`${short(test_revision)}\`` : release_build ? `release build ${release_build}` : "not started"}`
           + `${overlay_sha256 ? `, web UI \`${short(overlay_sha256)}\`` : ""}, ran on ${before.ran_on ? `\`${before.ran_on}\`` : "this computer"}.${before.cleanup ? ` ${before.cleanup.split("\n")[0]}` : ""}`);
+        lines.push(...copyDetails(before));
       }
     }
   }
@@ -466,7 +553,9 @@ export function formatReport(report) {
 
   const names = files => files.slice(0, 5).map(file => `\`${file}\``).join(", ") + (files.length > 5 ? ` and ${files.length - 5} more` : "");
   const entries = [];
-  if (verified) {
+  if (status !== "current" && change.result === "verified") {
+    entries.push("- The current change. Repeat the test against the latest inputs.");
+  } else if (verified) {
     entries.push("- The change beyond its criterion. The test shows only what it asserts.");
   } else if (change.result !== "not_provided") {
     entries.push(`- The change itself: ${change.result}. Passed scenarios do not make up for it.`);
@@ -489,12 +578,13 @@ export function formatReport(report) {
   return lines.join("\n");
 }
 
-const usage = "Usage: node kottos/check.mjs [--base <commit>] [--source <worktree>] [--test <file>] [--artifacts <dir>] [--host <ssh-destination>] [--uncovered <area>]...";
+const usage = "Usage: node kottos/check.mjs [--freshness <report.json>] [--base <commit>] [--source <worktree>] [--test <file>] [--artifacts <dir>] [--host <ssh-destination>] [--uncovered <area>]...";
 
 async function main(args) {
   const { values } = parseArgs({ args, options: {
-    base: { type: "string", default: "origin/main" },
-    source: { type: "string", default: here("..") },
+    freshness: { type: "string" },
+    base: { type: "string" },
+    source: { type: "string" },
     artifacts: { type: "string" },
     host: { type: "string" },
     test: { type: "string" },
@@ -502,16 +592,23 @@ async function main(args) {
     help: { type: "boolean", short: "h" },
   } });
   if (values.help) return console.log(usage);
+  if (values.freshness) {
+    const report = JSON.parse(readFileSync(values.freshness, "utf8"));
+    const result = await freshness(report, { source: here(".."), ...values });
+    console.log(JSON.stringify(result));
+    process.exitCode = result.status === "current" ? 0 : 1;
+    return;
+  }
   const stopping = new AbortController();
   for (const name of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(name, () => stopping.abort(new Error(`Interrupted by ${name}.`)));
   const artifactsDir = values.artifacts ? resolve(values.artifacts) : mkdtempSync(join(tmpdir(), "kottos-check-report-"));
   mkdirSync(artifactsDir, { recursive: true });
-  const report = await checkChange({ ...values, artifactsDir, signal: stopping.signal });
+  const report = await checkChange({ source: here(".."), ...values, artifactsDir, signal: stopping.signal });
   const text = formatReport(report);
   writeFileSync(join(artifactsDir, "report.json"), JSON.stringify(report, null, 2) + "\n");
   writeFileSync(join(artifactsDir, "report.md"), text);
   console.log(text);
-  process.exitCode = { passed: 0, not_needed: 0, uncovered: 2 }[report.result] ?? 1;
+  process.exitCode = report.freshness?.status !== "current" ? 1 : { passed: 0, not_needed: 0, uncovered: 2 }[report.result] ?? 1;
 }
 
 if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {

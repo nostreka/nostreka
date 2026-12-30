@@ -84,7 +84,8 @@ test("Tasks projects open as read-only Spaces through the Tet grant", { timeout:
   assert.equal((await call("projectTasks", { issue: "wxyz" })).body, "Details");
   await assert.rejects(call("projectTasks", { issue: "other#wxyz" }), { status: 400 });
   await assert.rejects(call("projectTasks", { issue: "gone" }), { status: 404 });
-  await assert.rejects(call("library"), { status: 403 });
+  await home.call("saveNote", "personal", { title: "Elsewhere", text: "Not about this project" }, t.signal);
+  assert.deepEqual(await call("library"), []);
   const write = (name, text, baseRevisionId = null) =>
     home.documentTool("write_document", { space: project.name, name, text, baseRevisionId }, t.signal);
   const html = await write("brief.html", "<h1>Preview</h1>");

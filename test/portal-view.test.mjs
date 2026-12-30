@@ -95,7 +95,7 @@ test("Space conflict banner keeps cloud placeholders and backup copies unopened"
     const { message: { requestId, method } } = JSON.parse(event.detail);
     calls.push(method);
     const value = method === "library" ? [] : method === "spaceDocuments" ? { documents: [] } : { conflicts: [{ name: "note-safeBackup-1.md" }],
-      entries: [{ kind: "file", name: "note.md", dataless: true, size: 10, mtimeMs: 1 }] };
+      entries: [{ kind: "file", name: "note.md", path: "note.md", dataless: true, size: 10, mtimeMs: 1 }] };
     window.dispatchEvent(new CustomEvent("WebChannelMessageToContent", {
       detail: { id: "nostreka", message: { requestId, value } },
     }));

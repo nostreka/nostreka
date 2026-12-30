@@ -1324,6 +1324,10 @@ export function createSpaceFiles(db, options = {}) {
             referenced.add(row.sha256);
           }
         }
+        // A delivered version can outlive its conversation. This may be the only copy of it in the backup.
+        if (has.get("lib_revisions")) {
+          for (const { sha256 } of db.prepare("SELECT DISTINCT data->>'sha256' sha256 FROM lib_revisions WHERE data->'stored' IS NOT NULL").all()) referenced.add(sha256);
+        }
       }
 
       const threadsDir = join(realPath, "threads");

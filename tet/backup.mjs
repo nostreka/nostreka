@@ -123,7 +123,7 @@ export function createBackup(dir, { storageHostId, rootId }, { hosts, work, lib,
     const files = new Set();
     for (const message of messages) {
       for (const file of message.files) {
-        const source = file.eventId && hosts.has(environmentId)
+        const source = lib.fileHidden(environmentId, file.id) ? null : file.eventId && hosts.has(environmentId)
           ? conversation.jobFile(threadId, file.eventId, file.id)
           : await read("backupFile", { threadId: file.threadId, messageId: message.id, fileId: file.id });
         delete file.eventId;
@@ -144,6 +144,19 @@ export function createBackup(dir, { storageHostId, rootId }, { hosts, work, lib,
     if (sha !== last?.sha) await write(store, "threads/" + id + ".json", [bytes], bytes.length);
     if (last?.files?.some(sha256 => !files.has(sha256))) state.needsPrune = true;
     state.threads[id] = { stamp, sha, files: [...files] };
+  }
+
+  // Deleting a library file, or restoring it, changes no conversation, so export those that hold it again.
+  function followDeletions() {
+    const known = state.hidden ?? {}, now = {};
+    for (const { fileId, sha256 } of lib.hiddenFiles()) {
+      now[fileId] = known[fileId] ?? Object.keys(state.threads).filter(id => state.threads[id].files.includes(sha256));
+      if (!known[fileId]) for (const id of now[fileId]) delete state.threads[id].stamp;
+    }
+    for (const [fileId, threads] of Object.entries(known)) {
+      if (!now[fileId]) for (const id of threads) delete state.threads[id]?.stamp;
+    }
+    state.hidden = now;
   }
 
   async function prune(store) {
@@ -263,6 +276,7 @@ export function createBackup(dir, { storageHostId, rootId }, { hosts, work, lib,
           delete state.pruning;
           await save();
         }
+        followDeletions();
         const partial = await exportThreads(store);
         signal.throwIfAborted();
         await snapshot(store);

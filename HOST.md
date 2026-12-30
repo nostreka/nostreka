@@ -985,7 +985,7 @@ Then name that root in the home's private configuration and restart the home. A 
 - The home opens an upload for one exact file on the Space's storage host. The computer sends the bytes there directly, using its own storage grant. An interrupted transfer continues where it stopped.
 - The storage host verifies the content and writes it to disk under its SHA-256. The home then checks access, deletion, the base version and the operation ID again, and allocates the version in the same transaction.
 - Repeating an operation returns its own version, or `deleted` or `access` once it is gone for that conversation. A stale base returns `conflict` with the current revision and changes nothing.
-- Nothing is removed because of its age. A cancelled delivery loses its unfinished upload. Stored content stays, even when no version refers to it.
+- Nothing is removed because of its age. A cancelled delivery loses its unfinished upload. Stored content goes only when a document is deleted for good and nothing else uses the content.
 
 A computer's files bridge offers this to its host. Only the conversation that handed a file over can see, retry or cancel its delivery. Name it in `X-Seszat-Thread-Id`. `GET /files/deliveries` tells whether the home keeps files.
 
@@ -996,6 +996,28 @@ A computer's files bridge offers this to its host. Only the conversation that ha
 | `POST /files/deliveries/<operation ID>/retry` | Tries a failed delivery again |
 | `DELETE /files/deliveries/<operation ID>` | Cancels an unconfirmed delivery and drops the copy |
 | `GET /files/content?itemId=&revisionId=` | Streams one exact version and breaks off before the end if its content is damaged |
+
+Add `attachmentId` when the file is also an attachment in Seszat. One attachment is one document, whichever way it was handed over first, and deleting the document takes that attachment along.
+
+#### Delete conversations and files
+
+Closing or archiving a conversation changes no file. Deleting it keeps its files, including those still on their way, in the Space the conversation had. This also holds for clients that know nothing about the library. Before Seszat deletes the attachments of a conversation, it hands them over at `PUT /v1/attachments/<id>`, unless the client sent `deleteFiles: true` with `thread.delete`. While the bridge or its disk cannot take a file, Seszat keeps it and tries again.
+
+The owner's devices delete files with these methods of the home. A device lists the files first, deletes the conversation on its computer and then sends back what the person chose.
+
+| Method | Effect |
+| --- | --- |
+| `threadFiles({ ref })` | `files` and `pending` that only this conversation uses, and how many others are `kept` |
+| `deleteThreadFiles({ ref, files, pending })` | Moves the chosen ones to the trash and answers `{ deleted, kept }`. It checks everything again, so a file with a newer version, in another Space or used elsewhere by now stays. Refused while the conversation exists. |
+| `deleteFile({ id, revisionId })` | Moves one document with all its versions to the trash. A stale revision is refused. |
+| `deletedFiles()`, `restoreFile({ id, spaceId? })` | Lists the trash and brings a document back, also into another Space |
+| `purgeFile({ id })` | Deletes a document in the trash for good |
+
+- A file counts as used elsewhere when another conversation delivered or changed it, or opened a version through the bridge, when a live fork shows it, or when it is filed in another Space or project. An unknown origin counts too.
+- A deleted document is gone from lists, search, the index and Tet's copies. So are the attachments it came from, in every message and fork. The home refuses them at once. A computer removes its own copy within five minutes, so restoring brings back the document but not the old attachment in the message.
+- A repeated delivery, a waiting change or a later import of the same attachment never brings a deleted document back. Handing the file over anew makes a new document.
+- A version saved with **Save this version to Files** has its own copy and stays.
+- The next export drops a deleted attachment from its conversation. Earlier snapshots of the backup folder still have it.
 
 To stop, remove `library` and keep `libraryRoots`. New files are refused and waiting ones stay on their computers. Confirmed versions stay in the catalog, but opening them needs the setting again.
 
@@ -1044,7 +1066,7 @@ Update paired work hosts too. The home-only Connect `tools` route now allows thr
 
 The home checks for changes every 15 minutes. It writes one JSON file per changed active or archived conversation under `threads/` and stores attachments by content hash under `files/`. Subagents inherit their parent’s Space. If the parent is absent from a successful listing, the backup skips the subagent and keeps any previous export. If the source host reports a removed attachment, the conversation retains its name and file type with `missing: true`. Other read failures are retried on the next check, and `tet.log` names the conversation, the step and the kind of error without any content. An offline host keeps its previous export. See **Last successful backup** in storage settings for each host and the home databases. Every file is closed in staging before atomic replacement.
 
-At most once per 24 hours, the home also copies its changed databases to `home/`. `home/tet.sqlite` contains the text of imported history without its files. Those go to the same `files/` folder, each content once, before the databases that refer to them. An interrupted export continues with the files that are still to be sent. Before each copy the home asks the storage host which files it holds and sends missing or incomplete ones again. A storage host from an earlier version can't answer, so the home relies on its own record until you update it. After an updated thread export or home snapshot, the home asks the storage host to remove files in `files/` that neither `home/tet.sqlite` nor any file in `threads/` refers to any more. An older storage host ignores this step until you update it.
+At most once per 24 hours, the home also copies its changed databases to `home/`. `home/tet.sqlite` contains the text of imported history without its files. Those go to the same `files/` folder, each content once, before the databases that refer to them. An interrupted export continues with the files that are still to be sent. Before each copy the home asks the storage host which files it holds and sends missing or incomplete ones again. A storage host from an earlier version can't answer, so the home relies on its own record until you update it. After an updated thread export or home snapshot, the home asks the storage host to remove files in `files/` that neither `home/tet.sqlite`, including the versions of delivered documents, nor any file in `threads/` refers to any more. An older storage host ignores this step until you update it.
 
 Protect the parent folder, including Spaces, with your own snapshots or version history. Sync can propagate deletions. The backup omits installation credentials, device grants and provider sessions. Conversation text and files remain in plain form, including anything private you put in them.
 

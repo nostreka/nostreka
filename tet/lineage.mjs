@@ -88,6 +88,24 @@ export function sourceThread(hosts, ref, removed) {
   }
 }
 
+// Whether a live fork still shows the start of this conversation. A fork of a deleted fork names only the family's
+// first conversation, so it counts when that is all there is to go by.
+export function forkedFrom(rows, threadId, rootThreadId) {
+  const byId = new Map(rows.map(row => [row.id, row]));
+  return rows.some(row => {
+    if (row.id === threadId) return false;
+    const seen = new Set();
+    for (let at = row; at && !seen.has(at.id); at = byId.get(at.lineage.parentThreadId)) {
+      seen.add(at.id);
+      const { parentThreadId, relationshipToParent, sideChat } = at.lineage ?? {};
+      if (relationshipToParent !== "fork" || sideChat) return false;
+      if (parentThreadId === threadId) return true;
+      if (!byId.has(parentThreadId)) return at.lineage.rootThreadId === rootThreadId;
+    }
+    return false;
+  });
+}
+
 export function listed(host, threadId) {
   return !!known(host, threadId) && host.lineage.parents.get(threadId) !== null;
 }

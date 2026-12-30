@@ -467,20 +467,22 @@ export function serveStorage(channel, store, {
         await sendJson({ id, ok: true, value: msg.files ? await spaceFiles.backupFiles(msg.rootId) : undefined });
         return;
       }
-      if (action === "pruneBackup") {
+      // `pruneBackupFiles` also keeps delivered versions. A host that doesn't know it removes nothing.
+      if (action === "pruneBackup" || action === "pruneBackupFiles") {
         if (!backupWriter) fail(403, "Only the Tet home can prune backups.");
         const value = await spaceFiles.pruneBackup(msg.rootId, signal);
         await sendJson({ id, ok: true, value });
         return;
       }
       // Only the Tet home opens, confirms or drops an upload to the library and lets somebody read from it.
-      if (["libraryExpect", "libraryStore", "libraryForget", "libraryTicket"].includes(action)) {
+      if (["libraryExpect", "libraryStore", "libraryForget", "libraryRemove", "libraryTicket"].includes(action)) {
         if (!backupWriter) fail(403, "Only the Tet home can manage the files library.");
         const { library } = spaceFiles;
         if (!library) fail(404, "The files library is not configured here.");
         const value = action === "libraryExpect" ? await library.expect(msg)
           : action === "libraryStore" ? await library.store(msg.uploadId)
           : action === "libraryForget" ? await library.forget(msg.uploadId)
+          : action === "libraryRemove" ? await library.remove(msg.rootId, msg.sha256)
           : await library.ticket(msg.rootId, msg.sha256);
         await sendJson({ id, ok: true, value });
         return;
@@ -1074,12 +1076,13 @@ export function storageClient(channel, {
     backupRoot: (rootId, signal) => call("backupRoot", { rootId }, signal),
     // An older host ignores `files` and answers without a list.
     backupFiles: (rootId, signal) => call("backupRoot", { rootId, files: true }, signal),
-    pruneBackup: (rootId, signal) => call("pruneBackup", { rootId }, signal),
+    pruneBackup: (rootId, signal) => call("pruneBackupFiles", { rootId }, signal),
     writeBackup: (rootId, path, chunks, { size, signal }) => upload({ action: "backup", rootId, path, size }, chunks, signal),
     libraryExpect: (upload, signal) => call("libraryExpect", upload, signal),
     libraryChunk: (uploadId, offset, bytes, signal) => upload({ action: "libraryChunk", uploadId, offset, size: bytes.length }, [bytes], signal),
     libraryStore: (uploadId, signal) => call("libraryStore", { uploadId }, signal),
     libraryForget: (uploadId, signal) => call("libraryForget", { uploadId }, signal),
+    libraryRemove: (rootId, sha256, signal) => call("libraryRemove", { rootId, sha256 }, signal),
     libraryTicket: (rootId, sha256, signal) => call("libraryTicket", { rootId, sha256 }, signal),
     libraryRead: (ticket, { offset, length, signal } = {}) => download({ action: "libraryRead", ticket, offset, length }, signal),
     transport,

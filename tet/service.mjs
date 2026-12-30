@@ -935,9 +935,14 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
 
   // The text of one exact version found by a search, for Tet itself.
   async function documentPart(scope, { space, collection, itemId, revisionId, name, from }, signal) {
-    const check = () => available(scope().spaces.find(row => row.id === space));
-    const row = check();
     if (!revisionId || (collection !== "folder" && !itemId)) fail(400, "Pass the item as search_documents returned it.");
+    // The Space named here must hold the version itself. One it merely can see may be hidden from the caller.
+    const check = () => {
+      const row = available(scope().spaces.find(row => row.id === space));
+      if (collection !== "folder") available(lib.version(space, itemId, revisionId)?.spaceId === space);
+      return row;
+    };
+    const row = check();
     const file = collection === "folder"
       ? await readFolderFile(lib, work.storage, row, { path: name, itemId, revisionId, allowHydrate: true }, signal)
       : await catalog.document(space, itemId, revisionId);

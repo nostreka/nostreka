@@ -85,8 +85,9 @@ export function createDocumentText(path, db, { lib, storage, openItem, delayMs =
       if (error.status !== 413) return false;
       return save(document, "tooLarge"), true;
     }
-    // Reading a file in a folder can give it its first lasting revision ID.
+    // Reading a file in a folder can give it its first lasting IDs. The next search asks by those.
     document.revisionId = file.revisionId ?? document.revisionId;
+    if (document.spaceId && file.itemId) document.key = folderKey(document.spaceId, file);
     try {
       const found = await documentParts(file, { signal });
       save(document, found.parts.length ? "searched" : "withoutText", found);

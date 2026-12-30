@@ -191,6 +191,23 @@ for (const remote of [false, true]) test(`files in a folder on ${remote ? "anoth
   }
 });
 
+for (const remote of [false, true]) test(`a file just placed in a folder on ${remote ? "another" : "this"} computer is read once and found after one pass`, async t => {
+  const w = await world(t, { remote });
+  await w.text.close();
+  let reads = 0;
+  const { read } = w.lib.spaceFiles;
+  w.lib.spaceFiles.read = (...args) => { reads++; return read(...args); };
+  w.put("nowy.pdf", pdf("Wstep", "Krokwie 7x14"));
+  w.start();
+  w.text.wake();
+  await until(() => w.rows().length === 2);
+  const page = await w.find("krokwie 7x14");
+  assert.deepEqual([matches(page), page.content], [[["nowy.pdf", "content", 2]], { files: 1, searched: 1 }]);
+  w.text.wake();
+  await delay(300);
+  assert.equal(remote ? w.reads.length : reads, 1);
+});
+
 test("indexing continues after a restart without reading finished documents again", async t => {
   const w = await world(t);
   for (let i = 0; i < 6; i++) await w.send("deliver-" + i, `Plik ${i}.pdf`, pdf("Strona numer " + i));

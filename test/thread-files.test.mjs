@@ -238,6 +238,14 @@ test("people, agents and Tet find a quotation and read its page, and another Spa
   await w.call("editSpace", { ...hidden, seesOthers: false }, hidden.id);
   assert.deepEqual((({ items, content }) => [items, content])(await find(hidden.id, true)), [[], { files: 0, searched: 0 }]);
   await assert.rejects(w.call("agentReadFoundDocument", tet, hidden.id), error => [403, 404].includes(error.status));
+  // A document answers only under the Space that holds it, also when it moves while its bytes are read.
+  const other = await w.call("createSpace", { name: "Other" });
+  await assert.rejects(w.call("agentReadFoundDocument", { ...tet, space: other.id }), { status: 404 });
+  const reading = w.call("agentReadFoundDocument", tet);
+  const place = id => w.home.db.prepare("UPDATE lib_revisions SET spaceId=? WHERE id=?").run(id, item.itemId);
+  place(other.id);
+  await assert.rejects(reading, { status: 404 });
+  place("personal");
   await w.call("deleteFile", { id: item.itemId, revisionId: item.revisionId });
   assert.deepEqual((await find()).items, []);
   await assert.rejects(w.call("agentReadFoundDocument", tet), { status: 404 });

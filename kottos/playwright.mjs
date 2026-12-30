@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
 // Shared Playwright browser and Nostreka web-app helpers for Kottos E2E scenarios.
-import { execFile } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { promisify } from "node:util";
+import { approveRequest } from "./remote.mjs";
 
-const execFileAsync = promisify(execFile);
-const nostrekaScript = fileURLToPath(new URL("nostreka.mjs", import.meta.url));
 const localPlaywrightEntry = fileURLToPath(new URL("node_modules/playwright/index.mjs", import.meta.url));
 
 /** Loads Playwright from kottos/node_modules (or standard Node resolution). */
@@ -113,7 +110,7 @@ export async function withTracedPage(browser, {
 }
 
 /** Approves a fresh browser session via kottos/nostreka.mjs web approve and waits for the desk UI. */
-export async function approveBrowserSession(page, { origin, data, packageDir, timeout = 30_000 }) {
+export async function approveBrowserSession(page, { origin, data, packageDir, remote, timeout = 30_000 }) {
   await page.goto(origin, { waitUntil: "domcontentloaded", timeout });
   const requestButton = page.locator("#actions button.primary");
   await requestButton.waitFor({ state: "visible", timeout });
@@ -124,10 +121,7 @@ export async function approveBrowserSession(page, { origin, data, packageDir, ti
   const requestId = await actions.getAttribute("data-request");
   if (!requestId) throw new Error("Browser approval request ID did not appear in #actions[data-request].");
 
-  const args = [nostrekaScript, "web", "--data", resolve(data)];
-  if (packageDir) args.push("--package", resolve(packageDir));
-  args.push("approve", requestId);
-  await execFileAsync(process.execPath, args, { env: { PATH: process.env.PATH }, timeout });
+  await approveRequest({ data, packageDir, remote }, requestId, { timeout });
 
   await page.locator("#desk").waitFor({ state: "visible", timeout });
   await page.locator("#shortcuts button").first().waitFor({ state: "visible", timeout });

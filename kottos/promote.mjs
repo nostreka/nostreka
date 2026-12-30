@@ -6,9 +6,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs, promisify } from "node:util";
+import { onHost } from "./remote.mjs";
 import { MANIFEST_FILE_NAME, OCI_ASSET_NAME, unpackRelease } from "./release.mjs";
 
 const exec = promisify(execFile);
+
+/** What an image needs next to the package in .release/nostreka-ai. */
+export const IMAGE_FILES = ["kottos.profile.json", "nostreka.mjs", "overlay.mjs", "package.mjs", "provider.mjs"];
 
 async function kottos(...args) {
   try {
@@ -33,7 +37,7 @@ async function assemble(dir, releaseDir, keyPath, signal) {
   const app = JSON.parse(readFileSync(join(application, "release.json"), "utf8"));
   if (app.build !== build || app.commit !== commit) throw new Error("Application does not match the signed release.");
   rmSync(join(base, OCI_ASSET_NAME));
-  for (const file of ["kottos.profile.json", "nostreka.mjs", "overlay.mjs", "package.mjs", "provider.mjs"]) {
+  for (const file of IMAGE_FILES) {
     copyFileSync(new URL(file, import.meta.url), join(image, file));
   }
   const release = { build, tag, commit, manifest_digest };
@@ -42,10 +46,11 @@ async function assemble(dir, releaseDir, keyPath, signal) {
 }
 
 async function latestBefore(run, release) {
-  const { images } = await run("image", "list", "nostreka");
+  const { images, host } = await run("image", "list", "nostreka");
   const latest = images.find(image => image.channels.includes("latest"));
   if (!latest) return "none";
-  const current = JSON.parse(readFileSync(join(latest.path, "release.json"), "utf8"));
+  const path = join(latest.path, "release.json");
+  const current = JSON.parse(host ? await onHost(host, "cat", [path]) : readFileSync(path, "utf8"));
   if (!Number.isSafeInteger(current.build)) throw new Error("Missing build number on latest.");
   if (current.build === release.build && current.manifest_digest !== release.manifest_digest) {
     throw new Error("Different images have the same build number.");

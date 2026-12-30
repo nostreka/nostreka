@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -14,6 +14,7 @@ import {
   assertS1History,
   assertS2History,
   buildProviderConfig,
+  openHostSession,
   openKottosSession,
   parseCliArgs,
   runConversationSuite,
@@ -26,6 +27,7 @@ import {
   S2_LONG_PROMPT,
   startStandaloneNostreka,
 } from "../kottos/conversation.mjs";
+import { approveRequest, writeProviderConfig } from "../kottos/remote.mjs";
 import { launchBrowser, loadPlaywright, resolveChromiumExecutable } from "../kottos/playwright.mjs";
 
 const conversationScript = fileURLToPath(new URL("../kottos/conversation.mjs", import.meta.url));
@@ -195,6 +197,57 @@ test("openKottosSession uses the requested --package instead of the release", as
     assert.notEqual(join(recorded.profilePath, ".."), join(recorded.policyPath, ".."), "temporary policy must sit outside the profile directory");
   }
   assert.equal(existsSync(recorded.profilePath), false, "temporary profile should be cleaned up after kottos open");
+});
+
+test("a copy on another machine gets its image, provider answers and approval over SSH", async t => {
+  const dir = tempDir(t, "kottos-n10-");
+  const log = join(dir, "kottos.jsonl");
+  const kottos = join(dir, "kottos.mjs");
+  // Like the real one, it answers with paths of the host. This "host" is a directory with a space and a quote.
+  const hostDir = join(dir, "it's a host");
+  const workDir = join(hostDir, "image"), data = join(hostDir, "volume");
+  mkdirSync(join(workDir, ".release/nostreka-ai"), { recursive: true });
+  mkdirSync(data);
+  writeFileSync(kottos, `#!${process.execPath}
+import { appendFileSync, readdirSync } from "node:fs";
+import { join } from "node:path";
+const args = process.argv.slice(2);
+const files = args[1] === "add" ? [...readdirSync(args[2]), ...readdirSync(join(args[2], ".release/nostreka-ai"))].sort() : undefined;
+appendFileSync(${JSON.stringify(log)}, JSON.stringify({ args, files }) + "\\n");
+console.log(JSON.stringify(files ? { image: { id: "sha256:abc" } }
+  : { session: { id: "ses_1", endpoint: "http://127.0.0.1:9", volume_dir: ${JSON.stringify(data)}, work_dir: ${JSON.stringify(workDir)} } }));
+`, { mode: 0o755 });
+  writeFileSync(join(workDir, ".release/nostreka-ai/node"), `#!/bin/sh\nprintf '%s\\n' "$@" > "${hostDir}/approved"\n`, { mode: 0o755 });
+  writeFileSync(join(dir, "ssh"), '#!/bin/sh\nfor line; do :; done\nexec sh -c "$line"\n', { mode: 0o755 });
+  const PATH = process.env.PATH;
+  process.env.PATH = `${dir}:${PATH}`;
+  t.after(() => { process.env.PATH = PATH; });
+  const calls = () => readFileSync(log, "utf8").trim().split("\n").map(line => JSON.parse(line));
+  const target = { kottosBin: kottos, host: "user@host" };
+
+  const release = await openHostSession(target);
+  assert.deepEqual(calls().map(c => c.args), [["open", "nostreka@latest", "--host", "user@host", "--json"]]);
+  await openHostSession({ ...target, session: "ses_1" });
+  assert.deepEqual(calls()[1].args, ["connect", "ses_1", "--host", "user@host", "--json"]);
+
+  const packageDir = join(dir, "package");
+  mkdirSync(packageDir);
+  writeFileSync(join(packageDir, "nostreka-ai"), "");
+  await openHostSession({ ...target, packageDir });
+  assert.deepEqual(calls()[2].files, [".release", "kottos.profile.json", "nostreka-ai", "nostreka.mjs", "overlay.mjs", "package.mjs", "provider.mjs"]);
+  assert.equal(calls()[3].args[1], "nostreka@sha256:abc");
+
+  await writeProviderConfig(release, { rules: [{ match: "Zażółć" }] });
+  assert.deepEqual(JSON.parse(readFileSync(join(data, "provider-config.json"), "utf8")), { rules: [{ match: "Zażółć" }] });
+  await approveRequest(release, "ABC", { timeout: 5_000 });
+  assert.deepEqual(readFileSync(join(hostDir, "approved"), "utf8").trim().split("\n"),
+    [join(workDir, "nostreka.mjs"), "web", "--data", data, "approve", "ABC"]);
+  rmSync(data, { recursive: true });
+  await assert.rejects(() => writeProviderConfig(release, {}), /A command on user@host failed: .*provider-config/);
+
+  await assert.rejects(() => runConversationSuite({ session: "ses_1" }), /--session requires --host/);
+  await assert.rejects(() => runConversationSuite({ host: "h", data: "/tmp" }), /--host cannot be used with/);
+  await assert.rejects(() => runConversationSuite({ host: "h", session: "s", overlay: "." }), /cannot be used with --session/);
 });
 
 test("CLI terminates promptly on SIGTERM while waiting on kottos open", browserOptions, async t => {

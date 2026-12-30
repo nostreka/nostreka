@@ -342,6 +342,78 @@ test("an older point respects later deletions across splits and merges, includin
   }
 });
 
+for (const purge of [false, true]) test(`a version split out of an earlier trash entry stays live (purge original: ${purge})`, async t => {
+  const w = world(t);
+  const { history, trash } = w.deliveries;
+  const first = Buffer.from("first"), second = Buffer.from("second");
+  const { fileRef: one } = await w.deliver(first, { attachmentId: "work-file-0" });
+  const id = one.itemId;
+  const { fileRef: two } = await w.deliver(second, { itemId: id, baseRevisionId: one.revisionId, attachmentId: "work-file-1" });
+  await w.deliver(second, { itemId: id, baseRevisionId: two.revisionId, attachmentId: "still-hidden" });
+  trash.remove("personal", { id, revisionId: two.revisionId });
+  assert.equal((await w.run()).error, null);
+  const point = walk(join(w.synced, "Backup/points"))[0];
+
+  // One destination exists only in the newer database.
+  const spaceId = purge ? w.lib.createSpace({ name: "Later" }).id : "personal";
+  trash.restore("personal", { id, spaceId });
+  const moved = history.separate(spaceId, { id, revisionId: two.revisionId, operationId: randomUUID() }).files[0].fileRef;
+  trash.remove(spaceId, { id, revisionId: one.revisionId });
+  if (purge) {
+    trash.purge(spaceId, { id });
+    await trash.sweep();
+  }
+  w.lib.hideFile({ environmentId: "laptop", attachmentId: "still-hidden", sha256: sha(second) });
+  w.say("work", "Both files", first, second);
+  w.pass();
+  assert.equal((await w.run()).error, null);
+  w.sync();
+  const early = new Map(w.cloud);
+  early.delete("Backup/databases/" + w.points().at(-1).databases["tet.sqlite"]);
+  for (const options of [{ point }, { cloud: early }]) {
+    const restored = rebuild(t, w, options);
+    assert.equal(restored.status, 0, restored.stderr);
+    const { lib, deliveries, version } = restored.open();
+    assert.deepEqual(await version(two), second);
+    assert.deepEqual(await version(moved), second);
+    assert.equal(await version(one), null);
+    assert.deepEqual(deliveries.trash.list("personal").map(row => row.id), purge ? [] : [id]);
+    assert.equal(lib.fileHidden("laptop", "work-file-0"), true);
+    assert.equal(lib.fileHidden("laptop", "work-file-1"), false);
+    assert.equal(lib.fileHidden("laptop", "still-hidden"), true);
+    const message = lib.open("personal", { source: "backup", environmentId: "laptop", threadId: "work" }).messages[0];
+    assert.equal(lib.file("personal", message.files.find(file => file.id === "work-file-1").ref).base64, second.toString("base64"));
+  }
+});
+
+test("a split survivor can still be recovered if neither Space exists in the older database", async t => {
+  const w = world(t);
+  const { history, trash } = w.deliveries;
+  const old = w.lib.createSpace({ name: "Old" }).id;
+  w.db.prepare("UPDATE lib_spaces SET storageHostId='nas', storageRootId='bulk' WHERE id=?").run(old);
+  const { fileRef: first } = await w.deliver(Buffer.from("first"), { space: old });
+  const id = first.itemId;
+  const { fileRef: second } = await w.deliver(Buffer.from("second"), { space: old, itemId: id, baseRevisionId: first.revisionId });
+  trash.remove(old, { id, revisionId: second.revisionId });
+  w.lib.deleteSpace(old, { remoteAvailable: true, remoteStats: { fileCount: 0 } });
+  assert.equal((await w.run()).error, null);
+  const point = walk(join(w.synced, "Backup/points"))[0];
+  const later = w.lib.createSpace({ name: "Later" }).id;
+  trash.restore("*", { id, spaceId: later });
+  const moved = history.separate(later, { id, revisionId: second.revisionId, operationId: randomUUID() }).files[0].fileRef;
+  trash.remove(later, { id, revisionId: first.revisionId });
+  w.pass();
+  assert.equal((await w.run()).error, null);
+  w.sync();
+  const restored = rebuild(t, w, { point });
+  assert.equal(restored.status, 0, restored.stderr);
+  const { deliveries, version } = restored.open();
+  assert.equal(await version(moved, "*"), null);
+  deliveries.trash.restore("*", { id: moved.itemId, spaceId: "personal" });
+  assert.deepEqual(await version(second), Buffer.from("second"));
+  assert.equal(await version(first), null);
+});
+
 test("an older deletion manifest with only the item ID still keeps the file in the trash", async t => {
   const w = world(t);
   const { fileRef } = await w.deliver(Buffer.from("older"));

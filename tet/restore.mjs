@@ -127,7 +127,7 @@ function readPoints(root) {
 }
 
 // What the person deleted or hid after the restored point stays deleted and hidden.
-function applyLater(db, { deleted, removed, spaces, documents }) {
+function applyLater(db, lib, { deleted, removed, spaces, documents }) {
   const has = db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='lib_deleted_items'").get();
   // A split can leave either half in the trash. Regroup only the versions affected
   // by a deletion before applying it. Older manifests have only the document ID.
@@ -138,10 +138,29 @@ function applyLater(db, { deleted, removed, spaces, documents }) {
     for (const { id, revisions } of deleted) {
       for (const { revisionId, version } of revisions ?? []) targets.set(revisionId, { id, version });
     }
-    for (const { id, revisionId } of sql.all`SELECT id, revisionId FROM lib_revisions WHERE data->'stored' IS NOT NULL`) {
+    for (const { id, revisionId, spaceId } of sql.all`SELECT id, revisionId, spaceId FROM lib_revisions WHERE data->'stored' IS NOT NULL`) {
       const target = targets.get(revisionId);
       if (target && id !== target.id && (deletedIds.has(id) || deletedIds.has(target.id))) {
         putRevision(sql, revisionId, { id: target.id, version: target.version });
+        if (spaceId === null && target.spaceId) {
+          // The original was in the trash at this point. Its surviving half may
+          // have been restored to a Space that did not exist yet.
+          const to = sql.get`SELECT id FROM lib_spaces WHERE id=${target.spaceId}`?.id ??
+            sql.get`SELECT spaceId FROM lib_deleted_items WHERE id=${id} AND spaceId IN (SELECT id FROM lib_spaces)`?.spaceId;
+          if (!to) {
+            // A Space can be removed while its files are in the trash. Keep the
+            // split part recoverable there until the owner picks another Space.
+            sql.run`INSERT OR IGNORE INTO lib_deleted_items(id,spaceId,name,deletedAt)
+              SELECT ${target.id}, d.spaceId, r.data->>'name', d.deletedAt FROM lib_deleted_items d
+              JOIN lib_revisions r ON r.revisionId=${revisionId} WHERE d.id=${id}`;
+            continue;
+          }
+          sql.run`UPDATE lib_revisions SET spaceId=${to} WHERE revisionId=${revisionId}`;
+          // Lift only this version's trash markers. The newest point's removals
+          // are applied below, including any later removal of the attachment.
+          for (const file of sql.all`SELECT key->>0 environmentId, attachmentId, input->>'sha256' sha256
+            FROM lib_deliveries WHERE itemId=${target.id} AND revisionId=${revisionId} AND attachmentId IS NOT NULL`) lib.showFile(file);
+        }
       }
     }
     sql.run`DELETE FROM lib_deleted_items WHERE state='trash' AND NOT EXISTS
@@ -190,7 +209,7 @@ function restorePoint(root, dir, points, storageHost, chosen) {
   const files = join(dirname(root), library, "files");
   const host = storageHost ?? point.storageHostId;
   db.exec("BEGIN");
-  if (point !== newest) applyLater(db, newest);
+  if (point !== newest) applyLater(db, lib, newest);
   db.prepare("UPDATE lib_revisions SET data=json_set(data,'$.stored.hostId',?,'$.stored.rootId',?) WHERE data->'stored' IS NOT NULL")
     .run(host, point.libraryRootId);
   if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='lib_deliveries'").get())

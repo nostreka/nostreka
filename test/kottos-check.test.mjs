@@ -191,6 +191,37 @@ test("replacing the shared test package after manifest read does not affect or p
   assert.ok(stale.scenarios.every(s => s.result === "not_run"));
 });
 
+test("a check on another machine falls back here, and a lost connection is no result", async t => {
+  const dir = repository(tempDir(t, "host"), { "tet/space-files.mjs": "export const x = 1;\n" });
+  write(dir, "tet/space-files.mjs", "export const x = 2;\n");
+  const test_package = { revision: "aaaa11111111", inputs_sha256: "1111" };
+  const run = (openOnHost, startInstance) => checkChange({
+    source: dir, base: "main", artifactsDir: tempDir(t, "art"), testPackage: join(tempDir(t, "pkg"), "nostreka-ai"),
+    verifyBrowser: async () => {}, buildPackage: async () => test_package, host: "user@host", openOnHost, startInstance,
+  });
+  const failing = code => async () => { throw Object.assign(new Error(`kottos open on user@host failed: ${code}`), { code }); };
+
+  const local = await run(failing("connection_failed"), failing("local start"));
+  assert.match(local.error, /local start/);
+  assert.equal(local.ran_on, undefined);
+  assert.match(formatReport(local), /Ran on: this computer, because the other one was unavailable\. kottos open on user@host failed: connection_failed/);
+
+  // A copy that does not start there is a result of the check, not a reason to try again here.
+  const broken = await run(failing("start_failed"), () => assert.fail("started here"));
+  assert.match(broken.error, /start_failed/);
+
+  let closed;
+  const lost = await run(async () => ({
+    origin: "http://127.0.0.1:1", sessionId: "ses_1", readInstance: async () => ({ release: {}, test_package }),
+    close: async options => { closed = options; throw new Error("no connection"); },
+  }), () => assert.fail("started here"));
+  assert.equal(lost.result, "error");
+  assert.match(lost.error, /stopped answering during S3, so the check is unfinished/);
+  assert.ok(lost.scenarios.every(s => s.result === "not_run"));
+  assert.deepEqual(closed, { result: "fail" });
+  assert.match(formatReport(lost), /Ran on: `user@host`[^]*Left behind: The copy on user@host was not closed/);
+});
+
 test("the author can add an area that the files don't show", () => {
   const { coverage, uncovered_areas } = planCheck(["client/view/task-create.js"], { uncovered: ["mobile"] });
   assert.deepEqual([coverage, uncovered_areas], ["covered_partial", ["mobile"]]);

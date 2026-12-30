@@ -200,6 +200,7 @@ const homeMethods = new Set([
   "documentLinks", "citedSource", "taskBoard", "createTask", "changeTasks", "answerTask", "caretaker", "delivery", "frictionReports",
   "history", "search", "similarThreads", "reference", "library", "openFile", "openSaved",
   "conversationLookup", "createSpace", "editSpace", "spaceDeletePreview", "deleteSpace", "previewMove", "move", "moveSaved", "saveFile", "saveNote", "undoSave",
+  "fileSearch", "fileHistory", "separateFile", "mergeFiles", "chooseFileVersion", "restoreFileVersion", "undoFileCorrection",
   "threadFiles", "deleteThreadFiles", "deletedFiles", "deleteFile", "restoreFile", "purgeFile",
   "spaceStorageBindings", "spaceStorageStatus", "setSpaceStorage", "recreateSpaceFolder",
   "contact", "contactReference", "contactSearch", "contactFile", "searchSettings", "memoryPages", "contactMemory", "resolveGuidanceProposal", "contactWork", "writeMatter",
@@ -249,7 +250,7 @@ export function homeGrant(tet, native = false, guidance) {
     }
     // A caller cannot nominate live threads for the home's own SDK sessions.
     if (method === "reserve") params = { environmentId: params.environmentId, archive: params.archive, replaces: params.replaces, handoffFrom: params.handoffFrom };
-    if (method === "search" || method === "sendTet") params = { ...params, visibleThreads: [] };
+    if (method === "search" || method === "fileSearch" || method === "sendTet") params = { ...params, visibleThreads: [] };
     if ((method === "writeMatter" || (!tet.request && (method === "sendTet" || method === "respondTet"))) &&
         params.files?.some(file => file.stream instanceof ReadableStream)) {
       const files = [];

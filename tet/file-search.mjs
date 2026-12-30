@@ -1,0 +1,198 @@
+// SPDX-License-Identifier: MPL-2.0
+import { catalogRef } from "../shared/file-ref.mjs";
+import { parallel } from "../shared/parallel.mjs";
+import { fail, granted, liveRef } from "../shared/seszat.mjs";
+import { listed, loadThreads, ownsThread, sourceThread } from "./lineage.mjs";
+import { readablePost } from "./memory.mjs";
+import { searchFolders } from "./file-search-folders.mjs";
+
+const fold = text => text.normalize("NFC").toLowerCase();
+const address = ({ source, environmentId, threadId, messageId }) => ({ source, environmentId, threadId, messageId });
+const same = (a, b) => a.source === b.source && a.environmentId === b.environmentId && a.threadId === b.threadId;
+const excerpt = (text, query) => {
+  const start = Math.max(0, fold(text).indexOf(query) - 60);
+  return text.slice(start, start + query.length + 140);
+};
+
+// Only the message that actually carried this attachment can explain a match.
+// Search candidates never supply display text or authority.
+async function messageMatches({ lib, readers, sql, contact }, sources, { reader, visible }, query, signal, miss) {
+  const found = new Map();
+  const allowed = ref => {
+    const root = sourceThread(readers, address(ref));
+    return root && visible(ref) && !lib.lookupOff(ref) && !lib.lookupOff(root) &&
+      !(contact(ref) && lib.lookupOff(null)) && lib.canRead(reader, ref.messageId ? ref : address(ref));
+  };
+  const live = sources.filter(row => row.source === "seszat" && visible(row));
+  await loadThreads(readers, live).catch(() => {});
+  for (const ref of sources) {
+    if (ref.source === "seszat") continue;
+    if (!visible(ref) || !lib.canRead(reader, ref) || (ref.source === "backup" && !lib.canReadRestored(reader, ref))) continue;
+    const message = lib.open(reader, ref, { before: 0, after: 0 })?.messages[0];
+    if (!message?.text || !fold(message.text).includes(query)) continue;
+    const current = () => lib.canRead(reader, ref) && (ref.source !== "backup" || lib.canReadRestored(reader, ref)) &&
+      lib.open(reader, ref, { before: 0, after: 0 })?.messages[0]?.text === message.text;
+    found.set(ref, { ref: address(ref), text: message.text, current });
+  }
+  await parallel([...Map.groupBy(live, row => row.environmentId)], 4, async ([environmentId, rows]) => {
+    const host = readers.get(environmentId);
+    if (!granted(host)) return;
+    if (!host.ready) {
+      for (const row of rows) if (visible(row) && lib.canRead(reader, address(row)) && !lib.lookupOff(row)) miss(row);
+      return;
+    }
+    const { client, config, auth } = host;
+    const valid = ref => readers.get(environmentId) === host && host.client === client && host.config === config &&
+      host.auth === auth && listed(host, ref.threadId) && allowed(ref);
+    const threads = Map.groupBy(rows.filter(valid), row => row.threadId);
+    for (const group of threads.values()) for (const row of group) if (!row.fileId) miss(row);
+    if (!threads.size) return;
+    const include = config?.environment?.capabilities?.questionAnswerSearch ? { includeQuestionAnswers: true } : {};
+    try {
+      if (query.length < 2 || !config?.environment?.capabilities?.scopedThreadSearch) throw new Error("Unindexed");
+      const { matches } = await client.threads.search({ query, threadIds: [...threads.keys()], limit: 50, ...include });
+      if (matches.length >= 50) for (const group of threads.values()) group.forEach(miss);
+      await parallel(matches, 4, async ({ threadId, messageId }) => {
+        signal.throwIfAborted();
+        const ref = { ...liveRef(environmentId, threadId), messageId };
+        if (!threads.has(threadId) || !messageId || !valid(ref)) return;
+        const tet = contact(ref);
+        const context = await client.threads.readMessageContext({
+          threadId, messageId, before: tet ? 10 : 0, after: 0, ...include,
+        }).catch(error => {
+          if (error.status !== 404) threads.get(threadId).forEach(miss);
+        });
+        if (!context) return;
+        const { thread, target, before = [] } = context;
+        if (thread.id !== threadId || thread.deletedAt || !ownsThread(host, thread) || target.messageId !== messageId ||
+            target.streaming || !target.text || !fold(target.text).includes(query)) return;
+        const post = tet && (target.role === "user" ? messageId :
+          before.find(row => target.runId && row.runId === target.runId && row.role === "user")?.messageId);
+        for (const source of threads.get(threadId)) {
+          if (source.messageId && source.messageId !== messageId) continue;
+          if (!source.fileId || !target.attachments?.some(file => file.id === source.fileId)) continue;
+          const at = { ...ref, fileId: source.fileId };
+          const current = () => valid(at) && contact(ref) === tet && (!tet ||
+            (post && readablePost(sql, reader, threadId)(post)));
+          if (current()) found.set(source, { ref, text: target.text, current });
+        }
+      });
+    } catch {
+      signal.throwIfAborted();
+      for (const group of threads.values()) group.filter(valid).forEach(miss);
+    }
+  });
+  return found;
+}
+
+export function createFileSearch(db, { lib, readers, storage, contact, deliveries }) {
+  const sql = db.createTagStore();
+  function documents(spaceId) {
+    const rows = sql.all`SELECT id, revisionId, data FROM lib_revisions WHERE spaceId=${spaceId} ORDER BY seq DESC`;
+    const migrated = lib.spaceFiles?.enabled && new Set(sql.all`SELECT itemId FROM lib_file_migrations WHERE status='done'`.map(r => r.itemId));
+    const links = deliveries ? sql.all`SELECT d.key->>0 environmentId, d.threadId, d.attachmentId, d.revisionId
+      FROM lib_deliveries d JOIN lib_revisions r ON r.id=d.itemId AND r.revisionId=d.revisionId
+      WHERE r.spaceId=${spaceId} AND d.state='confirmed' AND d.threadId IS NOT NULL` : [];
+    const byRevision = Map.groupBy(links, row => row.revisionId);
+    return Map.groupBy(rows.filter(row => !migrated?.has(row.id)).map(row => {
+      const item = { ...JSON.parse(row.data), spaceId };
+      const sources = item.fileRef ? [item.fileRef] : (byRevision.get(row.revisionId) ?? []).map(link =>
+        ({ ...liveRef(link.environmentId, link.threadId), fileId: link.attachmentId }));
+      return { item, sources };
+    }), row => row.item.id);
+  }
+
+  return async function search(scope, { query = "", path, thread, offset = 0, limit = 30 }, signal) {
+    if (typeof query !== "string" || query.length > 200 || query.includes("\0") ||
+        !Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > 100 ||
+        (path !== undefined && typeof path !== "string") ||
+        (thread !== undefined && (!thread?.source || !thread.threadId || !thread.environmentId))) fail(400, "Invalid file search.");
+    const q = fold(query.trim());
+    const results = [], gaps = [];
+    const initial = scope();
+    const { spaces } = initial;
+    const collections = [];
+    const binding = space => JSON.stringify([space, lib.spaceFiles?.enabled && lib.spaceFiles.effectiveBinding(space)]);
+    const before = spaces.map(binding);
+    await parallel(spaces, 4, async space => {
+      signal.throwIfAborted();
+      const spaceId = space.id;
+      const label = { spaceId, spaceName: space.name, ...(space.kataProject && { projectId: spaceId }) };
+      const add = row => results.push({ ...label, ...row });
+      const reason = (name, path) => !q ? { kind: "recent", text: name } :
+        fold(name).includes(q) ? { kind: "name", text: name } :
+        path && fold(path).includes(q) ? { kind: "path", text: path } : null;
+      if (!thread) {
+        const { entries, incomplete } = await searchFolders(lib, storage, space, path ?? "", signal);
+        if (incomplete) gaps.push({ spaceId, source: "folder" });
+        for (const entry of entries) {
+          const { name, path, itemId, revisionId, fileRef, mime, size, dataless, mtimeMs } = entry;
+          const previous = entry.previousNames?.find(old => fold(old).includes(q));
+          const match = reason(name, path) || (previous && { kind: "previousName", text: previous });
+          if (match) add({ collection: "folder", kind: entry.kind === "directory" ? "folder" : "file",
+            name, path, itemId, revisionId, fileRef, mime, size, dataless, updatedAt: new Date(mtimeMs).toISOString(), match });
+        }
+      }
+      if (path !== undefined) return;
+      const docs = documents(spaceId);
+      collections.push({ spaceId, docs, add, reason });
+    });
+    const all = new Map();
+    for (const { spaceId, docs } of collections) {
+      for (const versions of docs.values()) for (const { sources } of versions) {
+        for (const ref of sources) if (!thread || same(thread, ref)) all.set(ref, spaceId);
+      }
+    }
+    const missed = new Set();
+    const messages = q && all.size ? await messageMatches({ lib, readers, sql, contact }, [...all.keys()], initial, q, signal,
+      ref => missed.add(all.get(ref))) : new Map();
+    if (thread && !q) await loadThreads(readers, [...all.keys()].filter(ref => ref.source === "seszat" && initial.visible(ref))).catch(() => {});
+    signal.throwIfAborted();
+    const current = scope();
+    if (initial.reader !== current.reader || current.spaces.length !== spaces.length ||
+        current.spaces.some((space, index) => binding(space) !== before[index])) fail(409, "Access changed. Search again.");
+    for (const spaceId of missed) gaps.push({ spaceId, source: "messages" });
+
+    function inThread(ref) {
+      if (!same(thread, ref) || !current.visible(ref) || !lib.canRead(current.reader, address(ref))) return false;
+      if (ref.source !== "seszat") return (ref.source !== "backup" || lib.canReadRestored(current.reader, ref)) &&
+        !!lib.open(current.reader, ref, { before: 0, after: 0 });
+      const root = sourceThread(readers, address(ref));
+      return root && listed(readers.get(ref.environmentId), ref.threadId) && !lib.lookupOff(ref) && !lib.lookupOff(root) &&
+        (!contact(ref) || messages.get(ref)?.current());
+    }
+    for (const { spaceId, docs, add, reason } of collections) {
+      for (const versions of docs.values()) {
+        const head = versions[0].item;
+        for (const { item, sources } of versions) {
+          const refs = thread ? sources.filter(inThread) : sources;
+          if (thread && !refs.length) continue;
+          const { name, id: itemId, revisionId, mime, size, version } = item;
+          let match = reason(name);
+          if (match && item !== head && q) match.kind = "previousName";
+          if (!match && item.statement?.text && fold(item.statement.text).includes(q)) {
+            match = { kind: "statement", text: excerpt(item.statement.text, q) };
+          }
+          if (!match) {
+            const message = refs.map(ref => messages.get(ref)).find(row => row?.current());
+            if (message) match = { kind: "message", text: excerpt(message.text, q), ref: message.ref };
+          }
+          if (!match) continue;
+          const live = sql.get`SELECT id, spaceId FROM lib_revisions WHERE revisionId=${revisionId}`;
+          if (live?.spaceId !== spaceId || live.id !== itemId || sql.get`SELECT revisionId FROM lib_revisions WHERE id=${itemId} ORDER BY seq DESC LIMIT 1`?.revisionId !== head.revisionId) {
+            gaps.push({ spaceId, source: "library" });
+            break;
+          }
+          add({ collection: item.stored ? "delivery" : "saved", kind: item.kind === "note" ? "note" : "file",
+            name, itemId, revisionId, mime, size, version, versionCount: versions.length, updatedAt: head.createdAt,
+            ...catalogRef(item, head.revisionId), match });
+          break;
+        }
+      }
+    }
+    results.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.spaceId.localeCompare(b.spaceId) ||
+      (a.itemId ?? a.path).localeCompare(b.itemId ?? b.path));
+    return { items: results.slice(offset, offset + limit), nextOffset: offset + limit < results.length ? offset + limit : null,
+      incomplete: gaps.length > 0, gaps };
+  };
+}

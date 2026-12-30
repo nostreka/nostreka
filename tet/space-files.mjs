@@ -385,6 +385,12 @@ export function createSpaceFiles(db, options = {}) {
     );
     CREATE INDEX IF NOT EXISTS lib_space_files_item ON lib_space_files(itemId);
     CREATE INDEX IF NOT EXISTS lib_space_files_seq ON lib_space_files(changeSeq);
+    CREATE TABLE IF NOT EXISTS lib_space_previous_names (
+      spaceId TEXT NOT NULL REFERENCES lib_spaces(id) ON DELETE CASCADE,
+      item TEXT NOT NULL,
+      relPath TEXT NOT NULL,
+      PRIMARY KEY (spaceId, item, relPath)
+    );
     CREATE TABLE IF NOT EXISTS lib_space_undo (
       seq INTEGER PRIMARY KEY AUTOINCREMENT,
       spaceId TEXT NOT NULL REFERENCES lib_spaces(id) ON DELETE CASCADE,
@@ -779,7 +785,7 @@ export function createSpaceFiles(db, options = {}) {
         const st = fs.lstatSync(full, { bigint: true });
         check(!st.isSymbolicLink(), 403, "Cannot move Space containing symlinks.");
         if (st.isDirectory()) {
-          manifest.set(rel, { kind: "dir", ino: st.ino });
+          manifest.set(rel, { kind: "dir", ino: st.ino, item: folderItem(st) });
           walk(full, rel);
         } else if (st.isFile()) {
           check(!isDataless(full, st), 409, "Cannot move Space containing cloud-only placeholder files across volumes.");
@@ -838,6 +844,15 @@ export function createSpaceFiles(db, options = {}) {
             WHERE spaceId=${spaceId} AND relPath=${row.relPath}`;
         }
       } catch { /* reconciled below */ }
+    }
+    // A copied folder is a new one on disk, so hand its earlier names over.
+    for (const [relPath, before] of beforeManifest) {
+      if (before.kind !== "dir") continue;
+      try {
+        const { stat } = resolveTargetPath(targetSpaceDir, relPath, { mustExist: true });
+        sql.run`UPDATE OR REPLACE lib_space_previous_names SET item=${folderItem(stat)}
+          WHERE spaceId=${spaceId} AND item=${before.item}`;
+      } catch { /* the folder is gone, and its names with it */ }
     }
   }
 
@@ -1812,6 +1827,40 @@ export function createSpaceFiles(db, options = {}) {
     return `dir-${st.dev}-${st.ino}-${st.mtimeNs}`;
   }
 
+  // Folders have no row of their own. An inode number alone can return for a new folder after a deletion.
+  function folderItem(st) {
+    return `dir-${st.ino}-${st.birthtimeNs}`;
+  }
+
+  // Paths this item had in this Space before moves made here, oldest first.
+  function previousNames(spaceId, item, relPath) {
+    const names = sql.all`SELECT relPath FROM lib_space_previous_names
+      WHERE spaceId=${spaceId} AND item=${item} AND relPath<>${relPath} ORDER BY rowid`.map(row => row.relPath);
+    return names.length ? { previousNames: names } : {};
+  }
+
+  // Runs after the rename, so an unreadable item loses only its earlier name and never fails the move.
+  function rememberNames(space, spaceDir, fullPath, fromRel, toRel) {
+    try {
+      const st = fs.lstatSync(fullPath, { bigint: true });
+      let item;
+      if (st.isDirectory()) {
+        item = folderItem(st);
+        for (const rawName of fs.readdirSync(fullPath)) {
+          const name = rawName.normalize("NFC");
+          if (isIgnoredName(name) || isConflictName(name)) continue;
+          rememberNames(space, spaceDir, join(fullPath, rawName), `${fromRel}/${name}`, `${toRel}/${name}`);
+        }
+      } else if (st.isFile()) {
+        const find = () => sql.get`SELECT itemId FROM lib_space_files WHERE spaceId=${space.id} AND relPath=${toRel} AND deleted=0`;
+        // A file added moments ago may not be indexed yet.
+        if (!find()) refreshSingleFile(space, spaceDir, toRel, { stat: st, fullPath });
+        item = find()?.itemId;
+      }
+      if (item) sql.run`INSERT OR REPLACE INTO lib_space_previous_names(spaceId, item, relPath) VALUES (${space.id}, ${item}, ${fromRel})`;
+    } catch { /* see above */ }
+  }
+
   function writablePath(relPath) {
     try { normalizeRelPath(relPath, { forWrite: true }); }
     catch { return false; }
@@ -1849,7 +1898,8 @@ export function createSpaceFiles(db, options = {}) {
         continue;
       }
       if (st.isDirectory()) {
-        entries.push({ name, path: relPath, kind: "directory", mtimeMs, revisionId: folderRevision(st) });
+        entries.push({ name, path: relPath, kind: "directory", mtimeMs, revisionId: folderRevision(st),
+          ...previousNames(space.id, folderItem(st), relPath) });
       } else if (st.isFile()) {
         const dataless = isDataless(childPath, st);
         const row = sql.get`SELECT revisionId, diskMtimeNs, diskSize, itemId FROM lib_space_files
@@ -1866,7 +1916,8 @@ export function createSpaceFiles(db, options = {}) {
           dataless,
           canUndoDelete: canPreserveText(relPath, st.size, dataless),
           revisionId,
-          ...(row?.itemId ? { itemId: row.itemId, ...legacyRef(space.id, "file", row.itemId, revisionId) } : {}),
+          ...(row?.itemId ? { itemId: row.itemId, ...legacyRef(space.id, "file", row.itemId, revisionId),
+            ...previousNames(space.id, row.itemId, relPath) } : {}),
         });
       }
     }
@@ -1878,6 +1929,7 @@ export function createSpaceFiles(db, options = {}) {
       trash: true,
       links: true,
       computer: computerInfo(),
+      nameHistory: true,
       entries,
       conflicts,
     };
@@ -2210,6 +2262,7 @@ export function createSpaceFiles(db, options = {}) {
         refreshSingleFile(space, spaceDir, nextRel, { moved: true });
       }
     }
+    rememberNames(space, spaceDir, toFull, fromRel, toRel);
     return { from: fromRel, to: toRel };
   }
 
@@ -2855,6 +2908,7 @@ export function createSpaceFiles(db, options = {}) {
       sql.run`DELETE FROM lib_space_undo WHERE spaceId=${spaceId}`;
       sql.run`DELETE FROM lib_space_archive WHERE spaceId=${spaceId}`;
       sql.run`DELETE FROM lib_space_files WHERE spaceId=${spaceId}`;
+      sql.run`DELETE FROM lib_space_previous_names WHERE spaceId=${spaceId}`;
     }
   }
 

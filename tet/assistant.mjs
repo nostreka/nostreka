@@ -1554,6 +1554,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
     if (name === "entrust_matter" && !ownerTurn) fail(403, "Only the owner’s current request can entrust a matter.");
     if (name === "standing_rules" && !ownerTurn) fail(403, "Only the owner’s current request can use their rules.");
     if (["list_spaces", "space_status", "space_report", "edit_space", "move_to_space"].includes(name) && !ownerTurn) fail(403, "Only the owner’s current request can list or change Spaces.");
+    if (name === "search_documents" && !ownerTurn) fail(403, "Only the owner’s current request can search documents.");
     if (name === "lookup_context" && !ownerTurn) fail(403, "Only the owner’s current request can look up project context.");
     if (name === "report_friction" && !ownerTurn) fail(403, "Reports can be saved only while answering the owner.");
     if (name === "connect_integration" && (target.context?.guest || !thisTurn || !turn.ownerRequest)) {
@@ -1607,6 +1608,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
         return { ...data, helpers: panel.helpers, helperSpaces, watches: watchesVisible, jobs };
       }
       case "space_status": return call("agentSpaceStatus", s, args, signal, ownerTurn);
+      case "search_documents": return call("agentSearchDocuments", s, args, signal, ownerTurn);
       case "lookup_context": return call("agentLookupContext", s, args, signal, ownerTurn);
       case "space_report": return call("agentSpaceReport", s, args, signal, ownerTurn);
       // Not a change: a side note must not be refused because the person has written again.

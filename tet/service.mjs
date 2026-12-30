@@ -18,6 +18,7 @@ import { createSpaceTopics, listAssignableTopicDocuments } from "./space-topics.
 import { lookupContext } from "./context-lookup.mjs";
 import { createSpaceDecisions } from "./decisions.mjs";
 import { createCaretaker, threadActivity } from "./caretaker.mjs";
+import { createFileSearch } from "./file-search.mjs";
 import { createDeliveries } from "./deliveries.mjs";
 import { createDeliveryGrants } from "./delivery-grants.mjs";
 import { createReleaseJobGrants } from "./release-jobs.mjs";
@@ -54,6 +55,7 @@ import { workHosts } from "./work-hosts.mjs";
 // What the owner's own devices may do through Connect as the owner. The home refuses the rest of its owner-only methods there.
 export const connectOwnerMethods = new Set(["catalog", "reserve", "finishHandoff", "sendTet", "respondTet", "searchSettings", "memoryPages", "contactMemory",
   "backgroundSettings", "autonomySettings", "tetModel", "integrations", "resolveIntegrationAction", "panel", "helper", "search", "similarThreads", "delivery", "frictionReports", "conversationLookup",
+  "fileSearch", "fileHistory", "separateFile", "mergeFiles", "chooseFileVersion", "restoreFileVersion", "undoFileCorrection",
   "routingSettings", "updateModelRouting", "resetModelRouting", "resolveGuidanceProposal", "spaceStorageStatus", "setSpaceStorage", "recreateSpaceFolder"]);
 
 const imported = ref => ["chatgpt", "backup"].includes(ref?.source);
@@ -336,6 +338,7 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
     },
     gone }) : null;
   const catalog = createCatalog(lib, hosts, readers, ref => assistant.background.spaceOfThread(ref), deliveries?.bytes);
+  const searchFiles = createFileSearch(db, { lib, storage: work.storage, readers, deliveries, contact: ref => conversation.isContact(ref) });
   const spaceTopics = createSpaceTopics(db, lib);
   embeddings = createEmbeddings(db, { lib, hosts: readers, home, config, directory: dirname(path),
     contact: () => conversation.contact(), owner,
@@ -829,6 +832,32 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
     return { callerSpaceId: caller.id, space: bindingOf(match), spaceRow: match };
   }
 
+  // Resolve names within the caller's grant, including when a search has to wait for another computer.
+  function fileScope(caller, args, visible = () => true) {
+    return () => {
+      if (!granted(home)) fail(403, "Access to your home ended.");
+      const from = available(caller());
+      const selected = args.space ? findAgentSpace(from, args.space) : args.everywhere ? null : from;
+      const spaces = lib.spaces().filter(sp => sees(from, sp) &&
+        (selected ? sp.id === selected.id || (sp.parentId === selected.id && !sp.archived) : !sp.archived) &&
+        (args.projectId === undefined || (sp.kataProject && (sp.id === args.projectId || sp.kataProject === args.projectId))));
+      return { reader: from.id, spaces, visible };
+    };
+  }
+
+  async function collectedDocument(scope, { space, itemId, revisionId }) {
+    if (!space || !itemId || !revisionId) fail(400, "Choose a file and its version.");
+    const check = () => {
+      available(scope().spaces.some(row => row.id === space));
+      const item = available(lib.version(space, itemId, revisionId));
+      available(item.spaceId === space && !item.stored && (item.fileRef || item.kind === "note"));
+    };
+    check();
+    const result = await catalog.document(space, itemId, revisionId);
+    check();
+    return result;
+  }
+
   // A project names the Space that holds it.
   const describeSpace = ({ id, name, description, kataProject, archived, parentId }) =>
     ({ id, name, description, archived, ...(kataProject && { project: kataProject }), ...(parentId && { space: lib.space(parentId).name }),
@@ -1266,6 +1295,12 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
       }
       if (method === "spaceFilesDelivery") {
         if (s !== "personal") fail(403, "Space files bridge requires the Personal sync scope.");
+        if (p.op === "search" || p.op === "openSaved") {
+          const caller = () => deliverySpace({ environmentId: p.environmentId, threadId: p.threadId, parentThreadId: p.parentThreadId });
+          const scope = fileScope(caller, p);
+          if (p.op === "openSaved") return collectedDocument(scope, p);
+          return searchFiles(scope, { ...p, thread: p.thread && { environmentId: p.environmentId, ...p.thread } }, signal);
+        }
         if (p.op === "removed") return { attachmentIds: lib.hiddenFiles().filter(file => file.environmentId === p.environmentId).map(file => file.fileId) };
         if (deliveries && ["support", "begin", "read"].includes(p.op)) await meetThread(p);
         if (p.op === "support") return { enabled: !!deliveries, ...(deliveries && p.threadId && { spaceId: deliverySpace(p)?.id }) };
@@ -1400,6 +1435,11 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
       return method === "getGuidance"
         ? assistant.guidance(s, undefined, p?.context, { guidanceFormat: p?.guidanceFormat })
         : modified(assistant.guidance(s, p, p?.context, { guidanceFormat: p?.guidanceFormat }));
+    }
+    if (method === "agentSearchDocuments") {
+      if (!ownerRequest) fail(403, "Use your own Tet home.");
+      const scope = fileScope(() => lib.spaces().find(row => row.id === s), p);
+      return searchFiles(scope, { ...p, thread: p.thread && { environmentId: homeEnvironmentId, ...p.thread } }, signal);
     }
     if (method === "contactReference") return readContact(method, space, p, signal);
     if (method === "reference" && p.ref?.source === "seszat" && !conversation.isContact(p.ref)) {
@@ -1943,7 +1983,7 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
       case "reference": {
         const { ref } = p;
         if (ref.source === "library") {
-          const item = available(lib.versions(s, ref.threadId).find(row => row.revisionId === ref.messageId));
+          const item = available(lib.version(s, ref.threadId, ref.messageId));
           const project = spaces.find(row => row.id === item.spaceId && row.kataProject);
           const document = project && projectDocument(item) ? { name: item.name, revisionId: item.revisionId } : undefined;
           return { spaceId: item.spaceId, ref, ...(document && { document }) };
@@ -1967,6 +2007,21 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
         return { refs: ownerRequest && config.mergedEngineId ? refs : refs.filter(visibleToContact) };
       }
       case "askMemory": return memoryContext(await memory.ask(s, p.question, { thread: p.thread, visibleThreads: p.visibleThreads, signal }));
+      case "fileSearch": {
+        const visible = ref => ref.source !== "seszat" || (ownerRequest && (!p.visibleThreads ||
+          p.visibleThreads.some(row => row.environmentId === ref.environmentId && row.threadId === ref.threadId)));
+        const scope = fileScope(() => lib.spaces().find(row => row.id === s), p, visible);
+        return searchFiles(scope, { ...p, thread: p.thread && { environmentId: homeEnvironmentId, ...p.thread } }, signal);
+      }
+      case "fileHistory": case "separateFile": case "mergeFiles": case "chooseFileVersion":
+      case "restoreFileVersion": case "undoFileCorrection": {
+        if (!ownerRequest) fail(403, "Use your own Tet home.");
+        if (!deliveries) fail(503, "Files from conversations are not kept here yet.");
+        if (method === "fileHistory") return deliveries.history.list(s, p);
+        const op = { separateFile: "separate", mergeFiles: "merge", chooseFileVersion: "choose",
+          restoreFileVersion: "restore", undoFileCorrection: "undo" }[method];
+        return modified(deliveries.history[op](s, p));
+      }
       case "library": return catalog.library(s);
       case "openFile": return catalog.file(s, p.ref);
       case "openSaved": return catalog.document(s, p.id, p.versionId);

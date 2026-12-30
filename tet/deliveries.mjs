@@ -3,6 +3,7 @@
 // answer here is `confirmed`. Everything before that is `pending`, whatever has already arrived in storage.
 import { createHash, randomBytes } from "node:crypto";
 import { fail } from "../shared/seszat.mjs";
+import { createFileHistory } from "./file-history.mjs";
 import { EMPTY_SHA256 } from "./library-files.mjs";
 import { createLibraryTrash } from "./library-trash.mjs";
 import { MAX_INLINE_READ_BYTES } from "./space-files.mjs";
@@ -37,6 +38,7 @@ export function createDeliveries(db, { rootId, lib, storage, resolve, rootOf = (
   }
 
   const trash = createLibraryTrash(db, { lib, onStorage });
+  const history = createFileHistory(db, { lib });
 
   // A storage host that needs an update or lost the upload is an outage. The computer keeps its copy and asks again.
   // A full disk is an answer, because the way back to the computer carries no error codes.
@@ -69,13 +71,14 @@ export function createDeliveries(db, { rootId, lib, storage, resolve, rootOf = (
   // The document an update starts from, or why it cannot. Its Space comes from the document, which can have moved.
   function target(caller, { itemId, baseRevisionId }, spaceId) {
     if (!itemId) return reach(caller, spaceId) ? { spaceId } : { refused: noAccess() };
-    const [current] = lib.versions("*", itemId);
+    // A change follows the version it started from, also when a correction filed that one elsewhere.
+    const id = lib.itemOf(itemId, baseRevisionId), [current] = lib.versions("*", id);
     // Nobody is left to decide about a change that a deleted conversation made to a deleted document.
-    if (!current && trash.find(itemId) && gone(caller)) return { refused: failed("deleted", "This document was deleted.") };
+    if (!current && trash.find(id) && gone(caller)) return { refused: failed("deleted", "This document was deleted.") };
     if (!current || !reach(caller, current.spaceId)) return { refused: failed("missing", "This document is not available here.") };
     if (!current.stored) return { refused: failed("unsupported", "Save this as a new document.") };
     if (current.revisionId !== baseRevisionId) {
-      return { refused: failed("conflict", "This document has a newer version.", { currentRevisionId: current.revisionId }) };
+      return { refused: failed("conflict", "This document has a newer version.", { ...(id !== itemId && { itemId: id }), currentRevisionId: current.revisionId }) };
     }
     return { spaceId: current.spaceId, current };
   }
@@ -169,10 +172,8 @@ export function createDeliveries(db, { rootId, lib, storage, resolve, rootOf = (
       if (refused) return refused;
       let entry = current;
       if (current?.sha256 !== input.sha256) {
-        // A version removed since keeps its number.
-        const last = current ? sql.get`SELECT max(version) n FROM lib_deliveries WHERE itemId=${current.id}`.n : 0;
         entry = lib.deliver(spaceId, { ...(current && { id: current.id, baseRevisionId: current.revisionId }), saveKey: "delivery:" + row.key,
-          name: input.name, mime: input.mime, sha256: input.sha256, size: input.size, version: last + 1, stored: { hostId: row.hostId, rootId: row.rootId } });
+          name: input.name, mime: input.mime, sha256: input.sha256, size: input.size, version: current ? history.nextVersion(current.id) : 1, stored: { hostId: row.hostId, rootId: row.rootId } });
       }
       sql.run`UPDATE lib_deliveries SET state='confirmed', root=${root}, itemId=${entry.id}, revisionId=${entry.revisionId}, version=${entry.version} WHERE key=${row.key}`;
       return confirmed(find(row.key), caller);
@@ -202,19 +203,20 @@ export function createDeliveries(db, { rootId, lib, storage, resolve, rootOf = (
     }
   }
 
-  function version(caller, { itemId, revisionId }) {
+  // `space` is the ID of the Space the reader expects the document in, if it names one.
+  function version(caller, { itemId, revisionId, space }) {
     if (!text(itemId, 128) || !text(revisionId, 128)) fail(400, "Name the document and its version.");
-    const entry = lib.versions("*", itemId).find(row => row.revisionId === revisionId);
-    if (!entry?.stored || !reach(caller, entry.spaceId)) fail(404, "This version is unavailable here.");
+    const entry = lib.version("*", itemId, revisionId);
+    if (!entry?.stored || (space ?? entry.spaceId) !== entry.spaceId || !reach(caller, entry.spaceId)) fail(404, "This version is unavailable here.");
     return entry;
   }
 
   // The reader fetches the bytes from storage itself, with a ticket for this one version.
   async function read(caller, p) {
-    const { name, mime, size, sha256, stored: { hostId, rootId } } = version(caller, p);
-    const about = { name, mime, size, sha256 };
+    const entry = version(caller, p), { name, mime, size, sha256, stored: { hostId, rootId } } = entry;
+    const about = { name, mime, size, sha256, ...lib.reference(entry) };
     // Another conversation that opened this version may rely on it.
-    trash.used(p.itemId, rootOf(caller) ?? JSON.stringify([caller.environmentId, caller.threadId]));
+    trash.used(entry.id, rootOf(caller) ?? JSON.stringify([caller.environmentId, caller.threadId]));
     if (local(hostId)) return { ...about, home: true };
     const { ticket } = await onStorage(hostId, client => client.libraryTicket(rootId, sha256));
     version(caller, p);
@@ -242,7 +244,7 @@ export function createDeliveries(db, { rootId, lib, storage, resolve, rootOf = (
 
   const operations = { begin, chunk, commit, cancel, read, readChunk };
   return {
-    bytes, trash,
+    bytes, trash, history,
     sweep: () => Promise.all([sweep(), trash.sweep()]),
     call(p) {
       if (!Object.hasOwn(operations, p.op)) fail(400, "Unknown delivery operation.");

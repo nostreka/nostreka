@@ -1958,7 +1958,8 @@ async function handle(entry, method, params, current = () => valid(entry)) {
     case "resume": case "cancel": case "readNotification": case "helper": case "startWork":
     case "steerWork": case "stopWork": case "editSpace": case "spaceDeletePreview": case "deleteSpace": case "createSpace":
     case "conversationLookup":
-    case "previewMove": case "move": case "search": case "library": case "saveFile":
+    case "previewMove": case "move": case "fileSearch": case "fileHistory": case "separateFile": case "mergeFiles": case "chooseFileVersion": case "restoreFileVersion": case "undoFileCorrection":
+      case "search": case "library": case "saveFile":
     case "saveNote": case "undoSave": case "moveSaved": case "askMemory":
       return call(method, params);
   }

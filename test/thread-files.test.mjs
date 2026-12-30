@@ -15,11 +15,20 @@ const rows = globalThis.threadFilesRows = {};
 registerHooks({ resolve: (name, context, next) => name === "@seszat/sdk" && context.parentURL.endsWith("/shared/seszat.mjs")
   ? { shortCircuit: true, url: "data:text/javascript," + encodeURIComponent(`
     export function createSeszatClient({ expectedEnvironmentId: environmentId }) {
-      const state = { phase: "connected", environmentId, generation: 1, serverConfig: { environment: { capabilities: {} }, providers: [], settings: {} } };
+      const state = { phase: "connected", environmentId, generation: 1, serverConfig: { environment: { capabilities: { scopedThreadSearch: true } }, providers: [], settings: {} } };
       return { async connect() {}, async reconnect() {}, async close() {}, async getState() { return state; },
         async *subscribeState(signal) { yield state; await new Promise(resolve => signal.addEventListener("abort", resolve)); },
         async rpc() { throw new Error("Not in this test."); },
-        threads: { async list() { return structuredClone(globalThis.threadFilesRows[environmentId]); }, async *subscribeList() {}, async *subscribe() {} } };
+        threads: {
+          async search({ threadIds }) {
+            if (globalThis.searchUnavailable) throw new Error("Offline");
+            return { matches: (globalThis.searchMessages ?? []).filter(row => threadIds.includes(row.threadId)) };
+          },
+          async readMessageContext({ threadId, messageId }) {
+            await globalThis.beforeFileContext?.();
+            return { thread: { id: threadId }, target: globalThis.searchMessages.find(row => row.messageId === messageId) };
+          },
+          async list() { return structuredClone(globalThis.threadFilesRows[environmentId]); }, async *subscribeList() {}, async *subscribe() {} } };
     }`) } : next(name, context) });
 const { createHome } = await import("../build/seszat/tet/service.mjs");
 const { createAgentFilesBackend, handleAgentFilesHttp } = await import("../build/seszat/shared/agent-files.mjs");
@@ -143,4 +152,71 @@ test("Seszat hands over an attachment before deleting it and learns which ones t
   assert.deepEqual(await (await ask("")).json(), { removed: ["talk-1-pdf"] });
   assert.equal((await ask("", { method: "PUT", body: "x" })).status, 405);
   assert.equal(createHash("sha256").update("photo").digest("hex"), fs.readdirSync(join(w.dir, "Library/files"))[0]);
+});
+
+test("people and agents find the same exact photo by a live message, until the source disappears", async t => {
+  const w = await world(t);
+  const { fileRef } = await w.deliver("photo", "talk", "wet", { name: "IMG_4821.jpg", mime: "image/jpeg", attachmentId: "photo" });
+  const { itemId: id, revisionId } = fileRef;
+  globalThis.searchMessages = [
+    { threadId: "talk", messageId: "wrong", text: "ulewa nie ta", attachments: [{ id: "another" }] },
+    { threadId: "talk", messageId: "right", text: "Ale ulewa!", attachments: [{ id: "photo" }] },
+  ];
+  t.after(() => { delete globalThis.searchMessages; delete globalThis.beforeFileContext; delete globalThis.searchUnavailable; });
+  const search = (query, params) => w.call("fileSearch", { query, ...params });
+  const expected = await search("ulewa");
+  assert.equal(expected.items.length, 1);
+  assert.deepEqual(expected.items[0].match, { kind: "message", text: "Ale ulewa!", ref: { ...w.ref("talk"), messageId: "right" } });
+  assert.deepEqual(expected.items[0].fileRef, fileRef);
+  assert.deepEqual(await w.call("spaceFilesDelivery", { environmentId: "laptop", threadId: "other", op: "search", query: "ulewa" }), expected);
+  assert.deepEqual(await w.call("agentSearchDocuments", { query: "ulewa" }), expected);
+  await assert.rejects(w.home.call("agentSearchDocuments", "personal", {}, t.signal, false), { status: 403 });
+  assert.deepEqual((await search("ulewa", { visibleThreads: [] })).items, []);
+  assert.deepEqual((await search("ulewa", { thread: w.ref("other") })).items, []);
+  assert.deepEqual((await search("ulewa", { thread: w.ref("talk") })).items, expected.items);
+  globalThis.searchUnavailable = true;
+  const partial = await search("IMG");
+  assert.equal(partial.items[0].revisionId, revisionId);
+  assert.equal(partial.incomplete, true);
+  assert.deepEqual(partial.gaps, [{ spaceId: "personal", source: "messages" }]);
+  assert.deepEqual((await search("IMG", { visibleThreads: [] })).gaps, []);
+  delete globalThis.searchUnavailable;
+  globalThis.beforeFileContext = async () => w.call("conversationLookup", { ref: w.ref("talk"), off: true });
+  assert.deepEqual((await search("ulewa")).items, []);
+  delete globalThis.beforeFileContext;
+  assert.deepEqual((await search("ulewa")).items, []);
+  await w.call("conversationLookup", { ref: w.ref("talk"), off: false });
+  globalThis.searchMessages.pop();
+  assert.deepEqual((await search("ulewa")).items, []);
+  assert.equal((await search("IMG")).items[0].revisionId, revisionId);
+  const next = await w.deliver("photo2", "talk", "dry", { itemId: id, baseRevisionId: revisionId, name: "dom.jpg" });
+  const previous = (await search("IMG")).items[0];
+  assert.equal(previous.match.kind, "previousName");
+  assert.equal(previous.fileRef.currentRevisionId, next.fileRef.revisionId);
+  assert.equal(previous.revisionId, revisionId);
+  const split = await w.call("separateFile", { id, revisionId, operationId: "correction-1" });
+  const page = await search("", { limit: 1 });
+  assert.equal(page.nextOffset, 1);
+  const last = await search("", { limit: 1, offset: page.nextOffset });
+  assert.equal(last.nextOffset, null);
+  assert.notEqual(last.items[0].itemId, page.items[0].itemId);
+  assert.equal((await w.call("fileHistory", { id, revisionId })).itemId, split.files[0].itemId);
+  const read = () => w.call("openSaved", { id, versionId: revisionId });
+  assert.equal((await read()).base64, Buffer.from("wet").toString("base64"));
+  await w.call("undoFileCorrection", { id: split.correction.id });
+  assert.equal((await read()).base64, Buffer.from("wet").toString("base64"));
+  assert.equal((await w.call("fileHistory", { id })).versions.length, 2);
+  await assert.rejects(w.home.call("chooseFileVersion", "personal", {}, t.signal, false), { status: 403 });
+});
+
+test("hidden Spaces supply neither results nor gaps, even for an agent asking for all files", async t => {
+  const w = await world(t);
+  const hidden = await secret(w);
+  await w.deliver("private", "talk", "only here", { attachmentId: "secret" });
+  const input = { environmentId: "laptop", threadId: "other", op: "search", query: "private", everywhere: true };
+  const page = await w.call("spaceFilesDelivery", input);
+  assert.deepEqual(page.items, []);
+  assert.equal(page.nextOffset, null);
+  assert.ok(page.gaps.every(row => row.spaceId !== hidden));
+  assert.equal((await w.call("fileSearch", { query: "private" }, hidden)).items.length, 1);
 });

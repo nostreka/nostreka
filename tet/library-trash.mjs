@@ -84,10 +84,14 @@ export function createLibraryTrash(db, { lib, onStorage }) {
 
   const used = (itemId, root) => sql.run`INSERT OR IGNORE INTO lib_item_uses VALUES (${itemId}, ${root})`;
 
+  // The document that a waiting delivery changes is the one with the version it started from.
+  const changes = id => sql.all`SELECT * FROM lib_deliveries WHERE CASE WHEN state='pending' THEN
+    coalesce((SELECT id FROM lib_revisions WHERE revisionId=input->>'baseRevisionId'), input->>'itemId') END=${id}`;
+
   // Whether nobody outside the conversation `root` delivered, changes or opened this document. An unknown origin counts
   // as somebody else.
-  const onlyIn = (id, root) => !sql.get`SELECT 1 FROM lib_deliveries WHERE root IS NOT ${root} AND
-      (itemId=${id} OR CASE WHEN state='pending' THEN input->>'itemId' END=${id})
+  const onlyIn = (id, root) => changes(id).every(row => row.root === root) && !sql.get`SELECT 1 FROM lib_deliveries
+      WHERE root IS NOT ${root} AND itemId=${id}
     UNION ALL SELECT 1 FROM lib_item_uses WHERE itemId=${id} AND root<>${root} LIMIT 1`;
 
   // A waiting delivery that goes with its conversation. Its attachment counts as deleted too, or a later import of it
@@ -121,7 +125,7 @@ export function createLibraryTrash(db, { lib, onStorage }) {
       const take = entry => {
         discard(entry);
         // Its own unfinished changes go with it, so their computers drop the copies.
-        for (const row of sql.all`SELECT * FROM lib_deliveries WHERE root=${root} AND CASE WHEN state='pending' THEN input->>'itemId' END=${entry.id}`) drop(row);
+        for (const row of changes(entry.id)) if (row.root === root) drop(row);
         deleted++;
       };
       for (const { id, revisionId, spaceId } of files) {

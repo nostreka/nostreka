@@ -374,7 +374,7 @@ export function createEmbeddings(db, { lib, hosts, home, contact, directory, con
       if (row.spaceFile) {
         return sql.get`SELECT 1 FROM lib_space_files WHERE itemId=${row.itemId} AND revisionId=${row.id} AND deleted=0 AND dataless=0`;
       }
-      return sql.get`SELECT 1 FROM lib_revisions WHERE seq=${row.revision} AND revisionId=${row.id} AND spaceId IS NOT NULL`;
+      return sql.get`SELECT 1 FROM lib_revisions WHERE seq=${row.revision} AND id=${JSON.parse(row.thread).threadId} AND revisionId=${row.id} AND spaceId IS NOT NULL`;
     };
     let rows = [], chars = 0;
     async function flush() {

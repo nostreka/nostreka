@@ -14,7 +14,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { contextDescription, contextInput } from "../shared/context-tool.mjs";
 import { z } from "zod";
-import { SOURCE_HINT, SOURCE_REVISION_HINT } from "../shared/agent-files.mjs";
+import { documentCollection, searchDocuments, SOURCE_HINT, SOURCE_REVISION_HINT } from "../shared/agent-files.mjs";
 import { readPrivateBridgeFile } from "../shared/bridge.mjs";
 
 const HELP = `\
@@ -228,7 +228,8 @@ async function runStdioMcp(env = process.env) {
   const failed = text => ({ isError: true, content: [{ type: "text", text }] });
 
   async function callMcpTool(tool, args) {
-    const endpoint = env.NOSTREKA_MCP_OWNER_TURN === "1" ? turnBridge(env) : resolveFilesBridgeEndpoint(env);
+    const ownerOnly = tool === "search_documents" || args.collection === "saved" || args.collection === "delivery";
+    const endpoint = ownerOnly || env.NOSTREKA_MCP_OWNER_TURN === "1" ? turnBridge(env) : resolveFilesBridgeEndpoint(env);
     if (!endpoint) return failed("Space documents are available here only in the owner's own conversations and their subagents.");
     const body = {
       jsonrpc: "2.0",
@@ -268,6 +269,7 @@ async function runStdioMcp(env = process.env) {
   }
 
   const server = new McpServer({ name: "nostreka", version: "3" });
+  server.registerTool("search_documents", searchDocuments, args => callMcpTool("search_documents", args));
   server.registerTool(
     "list_documents",
     {
@@ -281,7 +283,7 @@ async function runStdioMcp(env = process.env) {
     "read_document",
     {
       description: "Read a text or small file (<= 4 MiB), its stable itemId (when available) and revision ID from any permitted Space by path or itemId. Pass revisionId to read a specific version and compare against currentRevisionId. For larger files, use `nostreka-ai files get`.",
-      inputSchema: z.strictObject({ space, name: nameOpt, itemId: itemIdOpt, revisionId: revisionIdOpt }),
+      inputSchema: z.strictObject({ space, name: nameOpt, itemId: itemIdOpt, revisionId: revisionIdOpt, collection: documentCollection }),
       annotations: { readOnlyHint: true },
     },
     args => callMcpTool("read_document", args),

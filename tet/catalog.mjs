@@ -40,7 +40,7 @@ function saved(row, identity = catalogRef(row)) {
 }
 
 // `readers` also has the person's computers reached through Connect. `matterSpace` names the Space of Tet's matter in a thread.
-export function createCatalog(lib, hosts, readers = hosts, matterSpace = () => null) {
+export function createCatalog(lib, hosts, readers = hosts, matterSpace = () => null, readStored = null) {
   function requireAccess(spaceId, ref) {
     available(lib.canRead(spaceId, ref));
     return ref.source === "seszat" ? online(hosts, ref.environmentId) : null;
@@ -68,11 +68,17 @@ export function createCatalog(lib, hosts, readers = hosts, matterSpace = () => n
       createdAt: target.createdAt.toJSON?.() ?? target.createdAt };
   }
 
-  function document(spaceId, id, revisionId) {
+  async function document(spaceId, id, revisionId) {
     const row = available(lib.item(spaceId, id, revisionId));
     if (row.kind === "note") return { ...saved(row, lib.reference(row)), name: row.name + ".txt",
       mime: "text/plain", base64: Buffer.from(row.text).toString("base64") };
-    return { ...saved(row, lib.reference(row)), name: row.name, mime: row.mime, base64: row.base64 };
+    let { base64 } = row;
+    if (row.stored) {
+      base64 = (await available(readStored)(row)).toString("base64");
+      // Access or the version itself can end while the bytes are on their way.
+      available(lib.item(spaceId, id, row.revisionId));
+    }
+    return { ...saved(row, lib.reference(row)), name: row.name, mime: row.mime, base64 };
   }
 
   async function file(spaceId, ref) {

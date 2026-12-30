@@ -182,6 +182,9 @@ export function createAgentFilesBackend({
   onLocalMutate = null,
   // (method, params, signal) => the home's answer to a method in HOME_ROUTES.
   callHome = null,
+  // This computer's outbox for files from conversations, and (hostId, run) => a direct client of a storage host.
+  deliveries = null,
+  storage = null,
 }) {
   async function resolveTarget(space, ctx, signal) {
     if (typeof space !== "string" || !space.trim()) fail(400, "Space is required.");
@@ -341,6 +344,36 @@ export function createAgentFilesBackend({
       revisionId: read.revisionId,
       stream: Readable.from([bytes]),
     };
+  }
+
+  // One exact version from the library. The home checks access for every ticket, the bytes come from storage.
+  async function openVersion({ itemId, revisionId, ctx, signal }) {
+    if (!callHome) fail(503, "Your Tet home is unavailable here.");
+    const ask = (op, params) => callHome("spaceFilesDelivery", { op, itemId, revisionId, threadId: ctx?.threadId ?? null, parentThreadId: ctx?.parentThreadId ?? null, ...params }, signal);
+    let grant = await ask("read");
+    const { name, mime, size } = grant;
+    async function part(offset, length) {
+      if (grant.home) return Buffer.from((await ask("readChunk", { offset, length })).base64, "base64");
+      return storage(grant.hostId, async client => {
+        const { stream } = await client.libraryRead(grant.ticket, { offset, length, signal });
+        return Buffer.concat(await Array.fromAsync(stream));
+      });
+    }
+    async function* parts() {
+      for (let offset = 0; offset < size;) {
+        const length = Math.min(DOWNLOAD_CHUNK_BYTES, size - offset);
+        const bytes = await part(offset, length).catch(async error => {
+          // A slow reader can outlast its ticket.
+          if (grant.home || error.status !== 404) throw error;
+          grant = await ask("read");
+          return part(offset, length);
+        });
+        if (bytes.length !== length) fail(502, "Short read from storage host.");
+        yield bytes;
+        offset += length;
+      }
+    }
+    return { name, mime, length: size, revisionId, stream: Readable.from(parts()) };
   }
 
   // The Space can be hidden while the bytes arrive, so its access is checked again by ID before the file
@@ -595,6 +628,7 @@ export function createAgentFilesBackend({
     list,
     stat,
     openDownload,
+    openVersion,
     uploadStream,
     mkdir,
     move,
@@ -603,6 +637,7 @@ export function createAgentFilesBackend({
     readDocument,
     writeDocument,
     callHome,
+    deliveries,
   };
 }
 
@@ -751,6 +786,23 @@ export async function handleAgentFilesHttp(request, response, backend, { signal 
       response.writeHead(204, { "Cache-Control": "no-store" });
       return response.end();
     }
+    const delivery = /^\/files\/deliveries(?:\/([\w-]+)(\/retry)?)?$/.exec(url.pathname);
+    if (delivery) {
+      const { deliveries } = backend;
+      if (!deliveries) fail(404, "Files from conversations are not kept here yet.");
+      const [, id, again] = delivery;
+      if (!id && request.method === "GET")
+        return sendJson(response, 200, { enabled: await deliveries.support(signal), deliveries: await deliveries.list() });
+      if (again && request.method === "POST") return sendJson(response, 200, await deliveries.retry(id));
+      if (id && !again && request.method === "GET") return sendJson(response, 200, await deliveries.status(id));
+      if (id && !again && request.method === "DELETE") return sendJson(response, 200, await deliveries.cancel(id, signal));
+      if (id && !again && request.method === "PUT") {
+        const { "content-length": length } = request.headers;
+        return sendJson(response, 200, await deliveries.capture(id, Object.fromEntries(url.searchParams), ctx, request,
+          { size: /^\d+$/.test(length ?? "") ? Number(length) : null, signal }));
+      }
+      return sendJson(response, 405, { error: "Method not allowed." });
+    }
     if (url.pathname === "/files/spaces" && request.method === "GET") {
       return sendJson(response, 200, await backend.listSpaces({ ctx, signal }));
     }
@@ -770,7 +822,9 @@ export async function handleAgentFilesHttp(request, response, backend, { signal 
       const space = url.searchParams.get("space") ?? "";
       const path = url.searchParams.get("path") ?? "";
       if (request.method === "GET") {
-        const opened = await backend.openDownload({ space, path, ctx, signal });
+        const itemId = url.searchParams.get("itemId"), revisionId = url.searchParams.get("revisionId");
+        const opened = itemId && revisionId ? await backend.openVersion({ itemId, revisionId, ctx, signal })
+          : await backend.openDownload({ space, path, ctx, signal });
         const headers = {
           "Content-Type": opened.mime || "application/octet-stream",
           "Cache-Control": "no-store",

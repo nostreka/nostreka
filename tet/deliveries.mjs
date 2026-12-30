@@ -1,0 +1,220 @@
+// SPDX-License-Identifier: MPL-2.0
+// Turns bytes captured on a computer into a numbered version of a document. The computer keeps its copy until the
+// answer here is `confirmed`. Everything before that is `pending`, whatever has already arrived in storage.
+import { createHash, randomBytes } from "node:crypto";
+import { fail } from "../shared/seszat.mjs";
+import { MAX_INLINE_READ_BYTES } from "./space-files.mjs";
+
+const MAX_CHUNK_BYTES = 4 * 1024 * 1024;
+const text = (value, max) => typeof value === "string" && value.trim() && value.length <= max && !/\p{Cc}/u.test(value);
+const optional = value => value === undefined || value === null || text(value, 128);
+
+// `resolve(caller, space)` answers with the Space only while the calling conversation may use it.
+export function createDeliveries(db, { rootId, lib, storage, resolve, changed }) {
+  db.exec(`CREATE TABLE IF NOT EXISTS lib_deliveries (
+    key TEXT PRIMARY KEY, uploadId TEXT UNIQUE NOT NULL, digest TEXT NOT NULL, input TEXT NOT NULL,
+    spaceId TEXT NOT NULL, hostId TEXT NOT NULL, rootId TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'pending',
+    itemId TEXT, revisionId TEXT, version INTEGER, createdAt TEXT NOT NULL);
+    CREATE INDEX IF NOT EXISTS lib_delivery_items ON lib_deliveries(itemId) WHERE itemId IS NOT NULL`);
+  const sql = db.createTagStore();
+  const local = hostId => lib.spaceFiles.isLocalHost(hostId);
+
+  // The storage host answers alike whether it is this computer or another one.
+  async function onStorage(hostId, run) {
+    const { library } = lib.spaceFiles;
+    if (!local(hostId)) return storage.call(hostId, run);
+    if (!library) fail(503, "The files library is not configured on this computer.");
+    return run({ libraryExpect: library.expect, libraryStore: library.store, libraryForget: library.forget, libraryTicket: library.ticket,
+      libraryRead: (ticket, range) => library.open(ticket, range) });
+  }
+
+  // A storage host that needs an update or lost the upload is an outage. The computer keeps its copy and asks again.
+  const delivered = (hostId, run) => Promise.resolve(onStorage(hostId, run)).catch(error => {
+    if (![400, 403, 404].includes(error.status)) throw error;
+    fail(503, "Storage cannot take this file yet.");
+  });
+
+  function keyOf({ environmentId, operationId }) {
+    if (!text(environmentId, 256)) fail(403, "Conversation unavailable.");
+    if (typeof operationId !== "string" || !/^[\w-]{8,128}$/.test(operationId)) fail(400, "Invalid operation ID.");
+    return JSON.stringify([environmentId, operationId]);
+  }
+
+  const find = key => sql.get`SELECT * FROM lib_deliveries WHERE key=${key}`;
+  const failed = (reason, message, extra) => ({ state: "failed", reason, message, ...extra });
+
+  // Access is asked again at every step. A lost one is an answer the computer can show, not an outage.
+  function reach(caller, space) {
+    try { return resolve(caller, space); } catch (error) {
+      if ([403, 404].includes(error.status)) return null;
+      throw error;
+    }
+  }
+  const noAccess = () => failed("access", "This conversation can no longer save files there.");
+
+  // The document an update starts from, or why it cannot. Its Space comes from the document, which can have moved.
+  function target(caller, { itemId, baseRevisionId }, spaceId) {
+    if (!itemId) return reach(caller, spaceId) ? { spaceId } : { refused: noAccess() };
+    const [current] = lib.versions("*", itemId);
+    if (!current || !reach(caller, current.spaceId)) return { refused: failed("missing", "This document is not available here.") };
+    if (!current.stored) return { refused: failed("unsupported", "Save this as a new document.") };
+    if (current.revisionId !== baseRevisionId) {
+      return { refused: failed("conflict", "This document has a newer version.", { currentRevisionId: current.revisionId }) };
+    }
+    return { spaceId: current.spaceId, current };
+  }
+
+  // A repeated request answers with its own version, also after newer ones, and never brings a deleted one back.
+  function confirmed(row, caller) {
+    const entry = lib.versions("*", row.itemId).find(version => version.revisionId === row.revisionId);
+    if (!entry) return failed("deleted", "This version was deleted.");
+    if (!reach(caller, entry.spaceId)) return noAccess();
+    const { name, mime, size, sha256, version } = entry;
+    return { state: "confirmed", ...lib.reference(entry), version, name, mime, size, sha256 };
+  }
+
+  function settled(row, caller) {
+    if (row.state === "confirmed") return confirmed(row, caller);
+    if (row.state !== "pending") return failed("cancelled", "This delivery was cancelled.");
+  }
+
+  async function begin(caller, p) {
+    const key = keyOf(p);
+    const { space, name, mime, size, sha256, itemId = null, baseRevisionId = null } = p;
+    if (!text(name, 255) || /[/\\]/.test(name) || !text(mime, 255) || !Number.isSafeInteger(size) || size < 0 ||
+        typeof sha256 !== "string" || !/^[a-f0-9]{64}$/.test(sha256) || ![itemId, baseRevisionId].every(optional) ||
+        (space !== undefined && space !== null && !text(space, 255))) fail(400, "Invalid delivery.");
+    if (!itemId !== !baseRevisionId) fail(400, "Name both the document and the version you changed, or neither for a new document.");
+    const input = { name, mime, size, sha256, itemId, baseRevisionId };
+    const digest = createHash("sha256").update(JSON.stringify([p.threadId ?? null, space ?? null, input])).digest("hex");
+    let row = find(key);
+    if (row && ["pending", "confirmed"].includes(row.state) && row.digest !== digest) {
+      return failed("reused", "This operation ID was already used for something else.");
+    }
+    const done = row && settled(row, caller);
+    if (done) return done;
+    const chosen = row ? { id: row.spaceId } : reach(caller, space);
+    if (!chosen) return noAccess();
+    const { refused, spaceId } = target(caller, input, chosen.id);
+    if (refused) return refused;
+    if (!row) {
+      const { storageHostId } = lib.spaceFiles.effectiveBinding(lib.space(spaceId));
+      sql.run`INSERT INTO lib_deliveries(key, uploadId, digest, input, spaceId, hostId, rootId, createdAt)
+        VALUES (${key}, ${randomBytes(32).toString("base64url")}, ${digest}, ${JSON.stringify(input)}, ${spaceId}, ${storageHostId}, ${rootId}, ${new Date().toISOString()})`;
+      row = find(key);
+    }
+    const { uploadId, hostId } = row;
+    const { offset } = await delivered(hostId, client => client.libraryExpect({ rootId: row.rootId, uploadId, sha256, size }));
+    return { state: "pending", upload: { uploadId, offset, ...(local(hostId) ? { home: true } : { hostId }) } };
+  }
+
+  function pending(p) {
+    const row = find(keyOf(p));
+    if (!row) fail(404, "Delivery not found.");
+    return row;
+  }
+
+  // Only when the home itself stores the files. Any other storage host receives them directly.
+  async function chunk(caller, p) {
+    const row = pending(p);
+    if (row.state !== "pending" || !local(row.hostId)) fail(409, "This delivery takes no data here.");
+    const bytes = Buffer.from(typeof p.base64 === "string" ? p.base64 : "", "base64");
+    if (!bytes.length || bytes.length > MAX_CHUNK_BYTES) fail(413, "Upload chunk size out of bounds.");
+    return lib.spaceFiles.library.append(row.uploadId, p.offset, [bytes]);
+  }
+
+  async function commit(caller, p) {
+    const row = pending(p);
+    const input = JSON.parse(row.input);
+    const early = settled(row, caller) ?? target(caller, input, row.spaceId).refused;
+    if (early) return early;
+    const { stored, offset, damaged } = await delivered(row.hostId, client => client.libraryStore(row.uploadId));
+    if (!stored) return { state: "pending", ...(damaged && { damaged }), upload: { uploadId: row.uploadId, offset, ...(local(row.hostId) ? { home: true } : { hostId: row.hostId }) } };
+    // Access, deletion, the current version and this very request can all have changed while the bytes were verified.
+    // One transaction checks them again and allocates the version.
+    const result = lib.atomic(() => {
+      const fresh = find(row.key);
+      const done = settled(fresh, caller);
+      if (done) return done;
+      const { refused, spaceId, current } = target(caller, input, row.spaceId);
+      if (refused) return refused;
+      let entry = current;
+      if (current?.sha256 !== input.sha256) {
+        // A version removed since keeps its number.
+        const last = current ? sql.get`SELECT max(version) n FROM lib_deliveries WHERE itemId=${current.id}`.n : 0;
+        entry = lib.deliver(spaceId, { ...(current && { id: current.id, baseRevisionId: current.revisionId }), saveKey: "delivery:" + row.key,
+          name: input.name, mime: input.mime, sha256: input.sha256, size: input.size, version: last + 1, stored: { hostId: row.hostId, rootId: row.rootId } });
+      }
+      sql.run`UPDATE lib_deliveries SET state='confirmed', itemId=${entry.id}, revisionId=${entry.revisionId}, version=${entry.version} WHERE key=${row.key}`;
+      return confirmed(find(row.key), caller);
+    });
+    if (result.state === "confirmed") changed?.();
+    return result;
+  }
+
+  async function cancel(caller, p) {
+    const key = keyOf(p), row = find(key);
+    if (row?.state === "confirmed") return confirmed(row, caller);
+    // A first request still on its way must find the cancellation too.
+    if (!row) sql.run`INSERT INTO lib_deliveries(key, uploadId, digest, input, spaceId, hostId, rootId, state, createdAt)
+      VALUES (${key}, ${randomBytes(32).toString("base64url")}, '', '', '', '', '', 'forgotten', ${new Date().toISOString()})`;
+    if (row?.state === "pending") sql.run`UPDATE lib_deliveries SET state='cancelled' WHERE key=${key}`;
+    void sweep();
+    return failed("cancelled", "This delivery was cancelled.");
+  }
+
+  // What a cancelled delivery left behind goes once the catalog says so. Age alone never counts.
+  async function sweep() {
+    for (const { key, uploadId, hostId } of sql.all`SELECT key, uploadId, hostId FROM lib_deliveries WHERE state='cancelled'`) {
+      try {
+        await onStorage(hostId, client => client.libraryForget(uploadId));
+        sql.run`UPDATE lib_deliveries SET state='forgotten' WHERE key=${key}`;
+      } catch { /* The storage host is away. The next cancellation or start tries again. */ }
+    }
+  }
+
+  function version(caller, { itemId, revisionId }) {
+    if (!text(itemId, 128) || !text(revisionId, 128)) fail(400, "Name the document and its version.");
+    const entry = lib.versions("*", itemId).find(row => row.revisionId === revisionId);
+    if (!entry?.stored || !reach(caller, entry.spaceId)) fail(404, "This version is unavailable here.");
+    return entry;
+  }
+
+  // The reader fetches the bytes from storage itself, with a ticket for this one version.
+  async function read(caller, p) {
+    const { name, mime, size, sha256, stored: { hostId, rootId } } = version(caller, p);
+    const about = { name, mime, size, sha256 };
+    if (local(hostId)) return { ...about, home: true };
+    const { ticket } = await onStorage(hostId, client => client.libraryTicket(rootId, sha256));
+    version(caller, p);
+    return { ...about, hostId, ticket };
+  }
+
+  async function readChunk(caller, p) {
+    const { sha256, stored } = version(caller, p);
+    if (!local(stored.hostId) || !(p.length > 0 && p.length <= MAX_CHUNK_BYTES)) fail(400, "Invalid range.");
+    const { stream } = await lib.spaceFiles.library.openFile(stored.rootId, sha256, { offset: p.offset, length: p.length });
+    return { base64: Buffer.concat(await Array.fromAsync(stream)).toString("base64") };
+  }
+
+  // For the person's own reading in the app, up to what the app opens at once.
+  async function bytes({ sha256, size, stored: { hostId, rootId } }) {
+    if (size > MAX_INLINE_READ_BYTES) fail(413, "This file is too large to open here.");
+    const content = await onStorage(hostId, async client => {
+      const { ticket } = await client.libraryTicket(rootId, sha256);
+      const { stream } = await client.libraryRead(ticket, {});
+      return Buffer.concat(await Array.fromAsync(stream));
+    });
+    if (createHash("sha256").update(content).digest("hex") !== sha256) fail(502, "This version is damaged in storage.");
+    return content;
+  }
+
+  const operations = { begin, chunk, commit, cancel, read, readChunk };
+  return {
+    bytes, sweep,
+    call(p) {
+      if (!Object.hasOwn(operations, p.op)) fail(400, "Unknown delivery operation.");
+      return operations[p.op]({ environmentId: p.environmentId, threadId: p.threadId, parentThreadId: p.parentThreadId }, p);
+    },
+  };
+}

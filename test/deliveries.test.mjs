@@ -1,0 +1,496 @@
+// SPDX-License-Identifier: MPL-2.0
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
+import { once } from "node:events";
+import fs from "node:fs";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test, { after } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
+import { DatabaseSync } from "node:sqlite";
+import { createAgentFilesBackend, handleAgentFilesHttp } from "../build/seszat/shared/agent-files.mjs";
+import { createDeliveryOutbox } from "../build/seszat/shared/delivery-outbox.mjs";
+import { guidanceGrant } from "../build/seszat/shared/guidance.mjs";
+import { serveStorage, storageClient } from "../build/seszat/shared/storage-protocol.mjs";
+import { createStorageStore } from "../build/seszat/storage/store.mjs";
+import { createDeliveries } from "../build/seszat/tet/deliveries.mjs";
+import { createLibrary } from "../build/seszat/tet/library.mjs";
+import { createHome } from "../build/seszat/tet/service.mjs";
+
+const tempRoot = fs.mkdtempSync(join(tmpdir(), "nostreka-deliveries-"));
+after(() => fs.rmSync(tempRoot, { recursive: true, force: true }));
+const sha = bytes => createHash("sha256").update(bytes).digest("hex");
+const offline = () => { throw Object.assign(new Error("Offline."), { status: 503 }); };
+const thread = "thread-1";
+
+function channels() {
+  const [a, b] = [0, 1].map(() => ({ active: true, binary: true, path: "direct", limitedUntil: 0 }));
+  for (const [from, to] of [[a, b], [b, a]]) {
+    from.send = async msg => {
+      if (!from.active) throw new Error("Disconnected.");
+      const copy = JSON.parse(JSON.stringify(msg));
+      setImmediate(() => to.onmessage?.(copy));
+    };
+    from.sendBinary = async (id, bytes) => {
+      if (!from.active) throw new Error("Disconnected.");
+      await to.onbinary?.(id, Buffer.from(bytes));
+    };
+    from.close = code => {
+      if (!from.active) return;
+      a.active = b.active = false;
+      a.onclose?.(code);
+      b.onclose?.(code);
+    };
+  }
+  return [a, b];
+}
+
+// A home, a storage host "nas" and a work host "laptop", with every link between them breakable.
+function world(t, { fs: fsImpl, local = false } = {}) {
+  const dir = fs.mkdtempSync(join(tempRoot, "world-"));
+  for (const name of ["Spaces", "Library", "HomeLibrary", "tet"]) fs.mkdirSync(join(dir, name));
+  const root = name => ({ id: "library", path: join(dir, name), stagingDir: join(dir, name + "-staging") });
+  const w = { dir, library: join(dir, local ? "HomeLibrary" : "Library", "files"), staging: join(dir, (local ? "HomeLibrary" : "Library") + "-staging"), calls: [] };
+  const store = createStorageStore({ home: join(dir, "nas"), hostId: "nas", name: "NAS",
+    storageRoots: [{ id: "bulk", path: join(dir, "Spaces"), stagingDir: join(dir, "Spaces-staging") }], libraryRoots: [root("Library")], ...(fsImpl && { fs: fsImpl }) });
+  t.after(() => store.close());
+  const link = home => {
+    const [client, server] = channels();
+    serveStorage(server, store, { hostId: "nas", backupWriter: home });
+    return storageClient(client);
+  };
+  w.store = store;
+  w.link = link;
+  const fromHome = link(true);
+  w.fromLaptop = link(false);
+  let db, deliveries;
+  w.startHome = () => {
+    db?.close();
+    db = new DatabaseSync(join(dir, "tet/tet.sqlite"));
+    w.db = db;
+    w.hidden = false;
+    w.lib = createLibrary(db, undefined, { storage: { tetDir: join(dir, "tet"), localHostId: "home", nostrekaHome: null, seszatHome: null, libraryRoots: [root("HomeLibrary")] } });
+    if (!local) db.prepare("UPDATE lib_spaces SET storageHostId='nas', storageRootId='bulk' WHERE id='personal'").run();
+    deliveries = w.deliveries = createDeliveries(db, { rootId: "library", lib: w.lib,
+      storage: { call: (_, run) => w.storageAway ? offline() : run(fromHome) },
+      resolve: (caller, space) => {
+        if (w.hidden) throw Object.assign(new Error("Not visible."), { status: 403 });
+        return w.lib.space(space ?? "personal");
+      } });
+  };
+  w.startHome();
+  t.after(() => { w.lib.spaceFiles.close(); db.close(); });
+  w.home = async params => {
+    if (w.homeAway) offline();
+    if (params.op === "support") return { enabled: true };
+    w.calls.push(params.op);
+    await w.before?.(params);
+    const answer = await deliveries.call({ ...params, environmentId: "laptop" });
+    await w.after?.(params, answer);
+    return answer;
+  };
+  w.toStorage = async (hostId, run) => {
+    assert.equal(hostId, "nas");
+    if (w.storageAway) offline();
+    return run(w.sender?.(w.fromLaptop) ?? w.fromLaptop);
+  };
+  w.startOutbox = () => {
+    w.outbox?.close();
+    w.outbox = createDeliveryOutbox({ dir: join(dir, "outbox"), home: w.home, storage: w.toStorage, firstRetryMs: 5 });
+    return w.outbox;
+  };
+  w.startOutbox();
+  t.after(() => w.outbox.close());
+  w.capture = (id, bytes, input = {}) => w.outbox.capture(id, { name: "Quote.pdf", mime: "application/pdf", ...input }, { threadId: thread },
+    (async function* () { yield* Array.isArray(bytes) ? bytes : [bytes]; })());
+  w.settled = async (id, state = "confirmed") => {
+    for (let i = 0; i < 1000; i++) {
+      const status = await w.outbox.status(id);
+      if (status.state !== "pending") return assert.equal(status.state, state, JSON.stringify(status)), status;
+      await delay(5);
+    }
+    assert.fail("Still pending.");
+  };
+  w.rows = () => db.prepare("SELECT id, revisionId, data->>'version' version FROM lib_revisions ORDER BY seq").all();
+  w.kept = () => fs.readdirSync(join(dir, "outbox")).filter(name => name.endsWith(".bin")).length;
+  return w;
+}
+
+const bytesOf = async (w, { fileRef }) => w.deliveries.bytes(w.lib.item("personal", fileRef.itemId, fileRef.revisionId));
+
+test("a confirmed version is readable after its computer is gone, and old versions stay as they were", async t => {
+  const w = world(t);
+  const first = randomBytes(5 * 1024 * 1024 + 7), second = randomBytes(1000);
+  assert.equal((await w.capture("operation-1", first)).state, "pending");
+  const one = await w.settled("operation-1");
+  assert.deepEqual([one.version, one.fileRef.delivery, one.fileRef.currentRevisionId], [1, "confirmed", one.fileRef.revisionId]);
+  await w.capture("operation-2", second, { name: "Quote, 3 racks.pdf", itemId: one.fileRef.itemId, baseRevisionId: one.fileRef.revisionId });
+  const two = await w.settled("operation-2");
+  assert.deepEqual([two.version, two.fileRef.itemId === one.fileRef.itemId], [2, true]);
+  assert.equal(w.kept(), 0);
+  w.outbox.close();
+  fs.rmSync(join(w.dir, "outbox"), { recursive: true });
+  w.fromLaptop = null;
+  assert.deepEqual(await bytesOf(w, one), first);
+  assert.deepEqual(await bytesOf(w, two), second);
+  assert.deepEqual(fs.readdirSync(w.library).sort(), [sha(first), sha(second)].sort());
+  assert.deepEqual(fs.readdirSync(w.staging), []);
+  // Neither the browsable folder nor a restart's migration sees them.
+  assert.deepEqual(fs.readdirSync(join(w.dir, "Spaces")), []);
+  assert.deepEqual(w.lib.items("personal").map(row => [row.name, row.revisionId]), [["Quote, 3 racks.pdf", two.fileRef.revisionId]]);
+});
+
+for (const op of ["begin", "commit"]) for (const when of ["before", "after"]) {
+  test(`a connection lost ${when} ${op}, with a restart of both sides, gives one version`, async t => {
+    const w = world(t);
+    const bytes = randomBytes(3 * 1024 * 1024);
+    let lost = false;
+    w[when] = params => { if (params.op === op && !lost) { lost = w.homeAway = true; offline(); } };
+    await w.capture("operation-1", bytes);
+    while (!lost) await delay(2);
+    assert.equal((await w.outbox.status("operation-1")).state, "pending");
+    assert.equal(w.rows().length, op === "commit" && when === "after" ? 1 : 0);
+    assert.equal(w.kept(), 1);
+    w.startOutbox();
+    w.lib.spaceFiles.close();
+    w.startHome();
+    w.homeAway = false;
+    await w.outbox.wake();
+    const status = await w.settled("operation-1");
+    assert.deepEqual(w.rows().map(row => row.version), [1]);
+    assert.deepEqual(await bytesOf(w, status), bytes);
+    // Handing the same thing over again is the same delivery.
+    assert.deepEqual(await w.capture("operation-1", bytes), status);
+    await assert.rejects(w.capture("operation-1", randomBytes(5)), { status: 409 });
+    assert.equal(w.rows().length, 1);
+  });
+}
+
+test("an interrupted upload continues where storage stopped", async t => {
+  const w = world(t);
+  const bytes = randomBytes(9 * 1024 * 1024);
+  const offsets = [];
+  w.sender = client => ({ libraryChunk(id, offset, part, signal) {
+    offsets.push(offset);
+    if (offsets.length === 3) { w.fromLaptop = w.link(false); offline(); }
+    return client.libraryChunk(id, offset, part, signal);
+  } });
+  await w.capture("operation-1", [bytes.subarray(0, 100), bytes.subarray(100)]);
+  const status = await w.settled("operation-1");
+  const chunk = 2 * 1024 * 1024;
+  assert.deepEqual(offsets, [0, chunk, 2 * chunk, 2 * chunk, 3 * chunk, 4 * chunk]);
+  assert.deepEqual(await bytesOf(w, status), bytes);
+});
+
+test("a repeated older request answers with its own version and never undoes a newer or deleted one", async t => {
+  const w = world(t);
+  await w.capture("operation-1", Buffer.from("one"));
+  const one = await w.settled("operation-1");
+  const base = { itemId: one.fileRef.itemId, baseRevisionId: one.fileRef.revisionId };
+  let lost = false;
+  w.after = params => { if (params.op === "commit" && !lost) { lost = w.homeAway = true; offline(); } };
+  await w.capture("operation-2", Buffer.from("two"), base);
+  while (!lost) await delay(2);
+  const current = w.rows().at(-1).revisionId;
+  // Another conversation adds version 3 before the first computer hears about its version 2.
+  const other = { environmentId: "phone", threadId: "other", operationId: "operation-9" };
+  const three = { name: "Quote.pdf", mime: "application/pdf", size: 5, sha256: sha("three"), itemId: base.itemId, baseRevisionId: current };
+  const { upload } = await w.deliveries.call({ op: "begin", ...other, ...three });
+  await w.link(false).libraryChunk(upload.uploadId, 0, Buffer.from("three"));
+  const newest = await w.deliveries.call({ op: "commit", ...other });
+  assert.equal(newest.version, 3);
+  w.homeAway = false;
+  await w.outbox.wake();
+  const two = await w.settled("operation-2");
+  assert.deepEqual([two.version, two.fileRef.revisionId, two.fileRef.currentRevisionId], [2, current, newest.fileRef.revisionId]);
+  assert.deepEqual(w.rows().map(row => row.version), [1, 2, 3]);
+  // A stale base is a conflict. Its bytes stay on the computer and nothing changes here.
+  await w.capture("operation-3", Buffer.from("stale"), base);
+  const conflict = await w.settled("operation-3", "failed");
+  assert.deepEqual([conflict.reason, conflict.currentRevisionId], ["conflict", newest.fileRef.revisionId]);
+  assert.deepEqual([w.rows().length, w.kept()], [3, 1]);
+  // The same content again adds nothing.
+  await w.capture("operation-4", Buffer.from("three"), { itemId: base.itemId, baseRevisionId: newest.fileRef.revisionId });
+  assert.equal((await w.settled("operation-4")).fileRef.revisionId, newest.fileRef.revisionId);
+  // A removed version stays removed, and its number is not given out again.
+  w.lib.undo("personal", base.itemId, newest.fileRef.revisionId);
+  assert.equal((await w.deliveries.call({ op: "commit", ...other })).reason, "deleted");
+  await w.capture("operation-5", Buffer.from("four"), { itemId: base.itemId, baseRevisionId: current });
+  assert.equal((await w.settled("operation-5")).version, 4);
+});
+
+test("access lost during the transfer or the last check leaves only the sender's copy", async t => {
+  const w = world(t);
+  w.before = params => { if (params.op === "commit") w.hidden = true; };
+  await w.capture("operation-1", Buffer.from("private"));
+  assert.equal((await w.settled("operation-1", "failed")).reason, "access");
+  // Taken away while storage verified the bytes, after the first check had passed.
+  w.before = null;
+  w.hidden = false;
+  const { store } = w.store.spaceFiles.library;
+  w.store.spaceFiles.library.store = async id => { const answer = await store(id); w.hidden = true; return answer; };
+  await w.capture("operation-2", Buffer.from("also private"));
+  assert.equal((await w.settled("operation-2", "failed")).reason, "access");
+  assert.deepEqual([w.rows().length, w.kept()], [0, 2]);
+  assert.deepEqual(await w.deliveries.call({ op: "begin", environmentId: "laptop", threadId: thread, operationId: "operation-3", name: "a", mime: "b/c", size: 1, sha256: sha("a") })
+    .then(answer => answer.reason), "access");
+  w.store.spaceFiles.library.store = store;
+  w.hidden = false;
+  await w.outbox.retry("operation-1");
+  await w.outbox.retry("operation-2");
+  const status = await w.settled("operation-1");
+  await w.settled("operation-2");
+  await assert.doesNotReject(w.deliveries.call({ op: "read", environmentId: "laptop", threadId: thread, ...status.fileRef }));
+  w.hidden = true;
+  await assert.rejects(w.deliveries.call({ op: "read", environmentId: "laptop", threadId: thread, ...status.fileRef }), { status: 404 });
+});
+
+test("a document deleted during the transfer does not come back", async t => {
+  const w = world(t);
+  await w.capture("operation-1", Buffer.from("one"));
+  const { fileRef: { itemId, revisionId } } = await w.settled("operation-1");
+  w.before = params => { if (params.op === "commit") w.lib.undo("personal", itemId, revisionId); };
+  await w.capture("operation-2", Buffer.from("two"), { itemId, baseRevisionId: revisionId });
+  assert.equal((await w.settled("operation-2", "failed")).reason, "missing");
+  assert.equal(w.rows().length, 0);
+});
+
+test("a full disk on either side is never reported as saved, and the transfer goes on once there is room", async t => {
+  let full = false, room = 1e12;
+  const promises = { ...fs.promises,
+    statfs: async () => ({ bavail: room, bsize: 1 }),
+    async open(path, ...rest) {
+      const file = await fs.promises.open(path, ...rest);
+      if (path.endsWith(".part")) {
+        const append = file.appendFile.bind(file);
+        // A real disk fills up in the middle of a write.
+        file.appendFile = async bytes => {
+          if (!full) return append(bytes);
+          await append(bytes.subarray(0, 100));
+          throw Object.assign(new Error("no space"), { code: "ENOSPC" });
+        };
+      }
+      return file;
+    } };
+  const w = world(t, { fs: { ...fs, promises } });
+  const bytes = randomBytes(3 * 1024 * 1024);
+  full = true;
+  await w.capture("operation-1", bytes);
+  while (w.calls.length < 3) await delay(2);
+  assert.deepEqual([(await w.outbox.status("operation-1")).state, w.rows().length, w.kept()], ["pending", 0, 1]);
+  full = false;
+  room = 1000;
+  const calls = w.calls.length;
+  while (w.calls.length < calls + 2) await delay(2);
+  assert.equal(w.rows().length, 0);
+  room = 1e12;
+  assert.deepEqual(await bytesOf(w, await w.settled("operation-1")), bytes);
+  // The sender's own disk: nothing was accepted, so nothing is left behind.
+  t.mock.method(fs.promises, "statfs", async () => ({ bavail: 10, bsize: 1 }));
+  await assert.rejects(w.capture("operation-2", bytes), { status: 503, code: "storage_full" });
+  await assert.rejects(w.outbox.status("operation-2"), { status: 404 });
+  assert.equal(fs.readdirSync(join(w.dir, "outbox")).some(name => name.startsWith("operation-2")), false);
+});
+
+test("content damaged on the way is sent again, and a damaged copy is never confirmed", async t => {
+  const w = world(t);
+  let spoil = true;
+  w.sender = client => ({ libraryChunk(id, offset, part, signal) {
+    if (!spoil) return client.libraryChunk(id, offset, part, signal);
+    spoil = false;
+    return client.libraryChunk(id, offset, Buffer.alloc(part.length), signal);
+  } });
+  await w.capture("operation-1", Buffer.from("right content"));
+  assert.equal((await bytesOf(w, await w.settled("operation-1"))).toString(), "right content");
+  w.homeAway = true;
+  await w.capture("operation-2", Buffer.from("second"));
+  fs.writeFileSync(join(w.dir, "outbox/operation-2.bin"), "sXcond");
+  w.homeAway = false;
+  assert.equal((await w.settled("operation-2", "failed")).reason, "damaged");
+  assert.equal(w.rows().length, 1);
+  // A file changed or lost in storage later is reported, never handed out as the version.
+  const [version] = w.lib.items("personal");
+  fs.writeFileSync(join(w.library, version.sha256), "wrong content");
+  await assert.rejects(w.deliveries.bytes(version), { status: 502 });
+  fs.rmSync(join(w.library, version.sha256));
+  await assert.rejects(w.deliveries.bytes(version), { status: 404 });
+});
+
+test("a storage host without the library, or one that lost the upload, only delays the delivery", async t => {
+  const w = world(t);
+  const { library } = w.store.spaceFiles;
+  w.store.spaceFiles.library = null;
+  await w.capture("operation-1", Buffer.from("early"));
+  while (w.calls.length < 3) await delay(2);
+  assert.equal((await w.outbox.status("operation-1")).state, "pending");
+  w.before = params => { if (params.op === "commit") { w.before = null; w.store.db.exec("DELETE FROM lib_library_uploads"); fs.rmSync(w.staging, { recursive: true }); } };
+  w.store.spaceFiles.library = library;
+  assert.equal((await bytesOf(w, await w.settled("operation-1"))).toString(), "early");
+});
+
+test("a cancelled delivery never becomes a file, and only the catalog lets its upload go", async t => {
+  const w = world(t);
+  w.sender = () => ({ libraryChunk: offline });
+  await w.capture("operation-1", Buffer.from("draft"));
+  while (!w.calls.includes("begin")) await delay(2);
+  w.db.prepare("UPDATE lib_deliveries SET createdAt='2001-01-01T00:00:00.000Z'").run();
+  const { uploadId } = w.db.prepare("SELECT uploadId FROM lib_deliveries").get();
+  await w.link(false).libraryChunk(uploadId, 0, Buffer.from("dra"));
+  const old = new Date(0);
+  fs.utimesSync(join(w.staging, `library-${uploadId}.part`), old, old);
+  await w.deliveries.sweep();
+  assert.equal(fs.readdirSync(w.staging).length, 1);
+  w.storageAway = true;
+  assert.equal((await w.outbox.cancel("operation-1")).reason, "cancelled");
+  assert.deepEqual([w.kept(), fs.readdirSync(w.staging).length], [0, 1]);
+  w.storageAway = false;
+  await w.deliveries.sweep();
+  assert.deepEqual([fs.readdirSync(w.staging).length, w.rows().length], [0, 0]);
+  assert.equal((await w.deliveries.call({ op: "commit", environmentId: "laptop", threadId: thread, operationId: "operation-1" })).reason, "cancelled");
+  // The cancellation can overtake the first request.
+  const call = op => w.deliveries.call({ op, environmentId: "laptop", threadId: thread, operationId: "operation-2", name: "a", mime: "b/c", size: 1, sha256: sha("a") });
+  await call("cancel");
+  assert.equal((await call("begin")).reason, "cancelled");
+});
+
+test("a copy without its record is dropped at start, an acknowledged one waits for a home that is away", async t => {
+  const w = world(t);
+  await w.outbox.support();
+  w.homeAway = true;
+  await w.capture("operation-1", Buffer.from("kept"));
+  w.outbox.close();
+  for (const name of ["operation-2.bin", "operation-3.x.tmp"]) fs.writeFileSync(join(w.dir, "outbox", name), "half");
+  w.startOutbox();
+  assert.deepEqual((await w.outbox.list()).map(row => [row.operationId, row.state]), [["operation-1", "pending"]]);
+  assert.equal(w.kept(), 1);
+  await w.capture("operation-4", Buffer.from("while away"));
+  w.homeAway = false;
+  await w.outbox.wake();
+  await w.settled("operation-1");
+  await w.settled("operation-4");
+  await assert.rejects(w.outbox.capture("operation-5", { name: "a", mime: "b/c" }, {}, [Buffer.from("cut")], { size: 9 }), { status: 400 });
+});
+
+test("only the home opens, confirms and reads the library, and one upload ID reaches one file", async t => {
+  const w = world(t);
+  const file = { rootId: "library", uploadId: "u".repeat(43), sha256: sha("abc"), size: 3 };
+  for (const run of [c => c.libraryExpect(file), c => c.libraryStore(file.uploadId), c => c.libraryForget(file.uploadId), c => c.libraryTicket("library", file.sha256)]) {
+    await assert.rejects(run(w.fromLaptop), { status: 403 });
+  }
+  await assert.rejects(w.fromLaptop.libraryChunk(file.uploadId, 0, Buffer.from("abc")), { status: 404 });
+  const home = w.link(true);
+  await home.libraryExpect(file);
+  await assert.rejects(home.libraryExpect({ ...file, sha256: sha("other") }), { status: 409 });
+  await assert.rejects(w.fromLaptop.libraryChunk(file.uploadId, 0, Buffer.from("abcd")), { status: 413 });
+  await assert.rejects(w.fromLaptop.libraryRead("guess"), { status: 404 });
+  assert.deepEqual(w.store.spaceFiles.storageStatusSnapshot([]).roots.map(root => root.id), ["bulk"]);
+  const nested = path => () => createStorageStore({ home: join(w.dir, "other"), hostId: "x", storageRoots: [{ id: "a", path: join(w.dir, "Spaces") }],
+    libraryRoots: [{ id: "library", path, stagingDir: join(w.dir, "s") }] });
+  fs.mkdirSync(join(w.dir, "Spaces/inside"));
+  const inside = nested(join(w.dir, "Spaces/inside"))();
+  await assert.rejects(inside.spaceFiles.library.expect(file), { status: 403 });
+  inside.close();
+});
+
+test("without a library root nothing is created and hosts are told that files are not kept", async t => {
+  const dir = fs.mkdtempSync(join(tempRoot, "off-"));
+  const home = createHome(join(dir, "tet.sqlite"), { owner: "owner", homeEnvironmentId: "home",
+    hosts: [{ environmentId: "home", name: "Home", url: "http://127.0.0.1:1", auth: { type: "bearer", token: "x" } }] }, () => {});
+  t.after(() => home.close());
+  const call = params => home.call("spaceFilesDelivery", "personal", { environmentId: "laptop", threadId: thread, ...params }, t.signal, true);
+  assert.deepEqual(await call({ op: "support" }), { enabled: false });
+  await assert.rejects(call({ op: "begin" }), { status: 503 });
+  assert.deepEqual(home.db.prepare("SELECT name FROM sqlite_schema WHERE name LIKE 'lib_deliver%' OR name LIKE 'lib_library%'").all(), []);
+  const outbox = createDeliveryOutbox({ dir: join(dir, "outbox"), home: call, storage: offline });
+  await assert.rejects(outbox.capture("operation-1", { name: "a", mime: "b/c" }, {}, [Buffer.from("a")]), { status: 404 });
+  assert.equal(fs.existsSync(join(dir, "outbox")), false);
+});
+
+// The real home behind the grant of a paired computer, storing the files itself.
+test("a paired computer hands a file over and another conversation reads that version over HTTP", async t => {
+  const dir = fs.mkdtempSync(join(tempRoot, "http-"));
+  for (const name of ["Library", "tet"]) fs.mkdirSync(join(dir, name));
+  const start = () => createHome(join(dir, "tet/tet.sqlite"), { owner: "owner", homeEnvironmentId: "home", library: { rootId: "library" },
+    libraryRoots: [{ id: "library", path: join(dir, "Library"), stagingDir: join(dir, "staging") }],
+    hosts: [{ environmentId: "home", name: "Home", url: "http://127.0.0.1:1", auth: { type: "bearer", token: "x" } }] }, () => {});
+  let home = start();
+  t.after(() => home.close());
+  const grant = guidanceGrant({ homeEnvironmentId: "home", async guidance({ method, spaceId, params }, signal) {
+    try { return { status: 200, data: { value: await home.call(method, spaceId, params, signal, true) } }; } catch (error) {
+      return { status: error.status ?? 502, data: { error: error.message } };
+    }
+  } }, { device: "laptop", guidance: { access: "sync", homeEnvironmentId: "home", spaceId: "personal", environmentId: "laptop" }, current: () => true, signal: t.signal });
+  const callHome = async (method, params, signal) => {
+    const { status, data } = await grant({ method, spaceId: "personal", params }, signal);
+    if (status !== 200) throw Object.assign(new Error(data.error), { status });
+    return data.value;
+  };
+  const outbox = createDeliveryOutbox({ dir: join(dir, "outbox"), storage: offline, home: (params, signal) => callHome("spaceFilesDelivery", params, signal) });
+  t.after(() => outbox.close());
+  const backend = createAgentFilesBackend({ callHome, deliveries: outbox, storage: offline });
+  const server = createServer((request, response) => void handleAgentFilesHttp(request, response, backend, {})).listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => server.close());
+  const ask = (path, init) => fetch(`http://127.0.0.1:${server.address().port}/files/${path}`, { ...init, headers: { "x-seszat-thread-id": thread } });
+  const bytes = randomBytes(5 * 1024 * 1024 + 3);
+  assert.deepEqual(await (await ask("deliveries")).json(), { enabled: true, deliveries: [] });
+  const query = new URLSearchParams({ name: "Zażółć.xlsx", mime: "application/vnd.ms-excel" });
+  assert.equal((await (await ask(`deliveries/operation-1?${query}`, { method: "PUT", body: bytes })).json()).state, "pending");
+  let status;
+  do { await delay(10); status = await (await ask("deliveries/operation-1")).json(); } while (status.state === "pending");
+  assert.deepEqual([status.state, status.version], ["confirmed", 1]);
+  const { itemId, revisionId } = status.fileRef;
+  // The next start runs the old migration into Space folders. The version has to stay out of it.
+  await home.close();
+  home = start();
+  const response = await ask(`content?${new URLSearchParams({ itemId, revisionId })}`);
+  assert.equal(response.status, 200);
+  assert.deepEqual(Buffer.from(await response.arrayBuffer()), bytes);
+  const opened = await home.call("openSaved", "personal", { id: itemId, versionId: revisionId }, t.signal, true);
+  assert.deepEqual([opened.name, opened.fileRef.delivery, sha(Buffer.from(opened.base64, "base64"))], ["Zażółć.xlsx", "confirmed", sha(bytes)]);
+  assert.equal(fs.existsSync(join(dir, "tet/spaces/Personal/Zażółć.xlsx")), false);
+  assert.equal(home.db.prepare("SELECT count(*) n FROM lib_file_migrations").get().n, 0);
+});
+
+// The process people run, killed while it holds a file and started again.
+test("on a single computer Tet finishes a delivery after it was killed", async t => {
+  const dir = fs.mkdtempSync(join(tempRoot, "main-"));
+  const tet = join(dir, "home/userdata/secrets/tet");
+  fs.mkdirSync(tet, { recursive: true, mode: 0o700 });
+  fs.mkdirSync(join(dir, "Library"));
+  const config = { owner: "local:home", homeEnvironmentId: "home", socket: join(dir, "s"), devices: [randomBytes(32).toString("base64url")], library: { rootId: "library" },
+    hosts: [{ environmentId: "home", name: "Desk", url: "http://127.0.0.1:1", auth: { type: "bearer", token: randomBytes(32).toString("base64url") } }] };
+  const main = new URL("../build/seszat/tet/main.mjs", import.meta.url).pathname;
+  let child;
+  async function start(libraryRoots) {
+    fs.writeFileSync(join(tet, "config.json"), JSON.stringify({ ...config, libraryRoots }), { mode: 0o600 });
+    fs.rmSync(join(tet, "tasks-local.json"), { force: true });
+    fs.rmSync(config.socket, { force: true });
+    child = spawn(process.execPath, [main, join(tet, "config.json")], { env: { PATH: process.env.PATH, HOME: join(dir, "home"), NOSTREKA_HOME: join(dir, "home") }, stdio: ["ignore", "ignore", "pipe"] });
+    let errors = "";
+    child.stderr.on("data", data => { errors += data; });
+    for (let i = 0; !fs.existsSync(join(tet, "tasks-local.json")); i++) {
+      assert.ok(i < 1000 && child.exitCode === null, errors || "Tet did not start.");
+      await delay(10);
+    }
+    const { url, token } = JSON.parse(fs.readFileSync(join(tet, "tasks-local.json"), "utf8"));
+    return async (path, init) => (await fetch(url.replace(/tasks$/, "files/") + path, { ...init, headers: { authorization: `Bearer ${token}`, "x-seszat-thread-id": thread } }));
+  }
+  const kill = async () => { if (child.exitCode === null && child.signalCode === null) { child.kill("SIGKILL"); await once(child, "exit"); } };
+  t.after(kill);
+  // Without its root the file is accepted on this computer and has to wait.
+  let ask = await start([]);
+  const bytes = randomBytes(3 * 1024 * 1024);
+  const query = new URLSearchParams({ name: "Quote.pdf", mime: "application/pdf" });
+  assert.equal((await (await ask(`deliveries/operation-1?${query}`, { method: "PUT", body: bytes })).json()).state, "pending");
+  await kill();
+  ask = await start([{ id: "library", path: join(dir, "Library"), stagingDir: join(dir, "staging") }]);
+  let status;
+  for (let i = 0; i < 500 && status?.state !== "confirmed"; i++) { await delay(10); status = await (await ask("deliveries/operation-1")).json(); }
+  assert.deepEqual([status.state, status.version], ["confirmed", 1]);
+  const response = await ask(`content?${new URLSearchParams({ itemId: status.fileRef.itemId, revisionId: status.fileRef.revisionId })}`);
+  assert.deepEqual(Buffer.from(await response.arrayBuffer()), bytes);
+  assert.deepEqual(fs.readdirSync(join(tet, "deliveries")).sort(), ["done", "enabled"]);
+});

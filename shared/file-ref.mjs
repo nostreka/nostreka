@@ -50,5 +50,7 @@ export function jobRef(spaceId, eventId, file) {
 
 // A stored proof's internal fileRef is its original message locator, even after a rename.
 export function catalogRef(row, currentRevisionId) {
-  return legacyRef(row.spaceId, row.fileRef?.fileId ? "saved" : "file", row.id, row.revisionId, currentRevisionId);
+  const { fileRef } = legacyRef(row.spaceId, row.fileRef?.fileId ? "saved" : "file", row.id, row.revisionId, currentRevisionId);
+  // Only a version in the library was verified there before the catalog named it.
+  return fileRef ? { fileRef: row.stored ? { ...fileRef, delivery: "confirmed" } : fileRef } : {};
 }

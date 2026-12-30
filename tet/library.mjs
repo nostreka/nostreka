@@ -1276,6 +1276,13 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
     });
   }
 
+  // A delivered version lives in a library root. The catalog keeps where, never the bytes. Its save key also keeps
+  // `migrateFromSqlite` in this and earlier releases from copying it into the Space folder.
+  function deliver(s, { id, baseRevisionId, saveKey, name, mime, sha256, size, version, stored }) {
+    check(valid(saveKey) && valid(name) && valid(mime) && stored);
+    return append(s, { id, baseRevisionId }, { kind: 'document', name, mime, sha256, size, searchable: 'name', version, stored }, '', null, saveKey);
+  }
+
   function reference(row) {
     // The row has already passed the reader's access check. Only look up its head in that same Space.
     const live = spaceFiles?.enabled && sql.get`SELECT revisionId FROM lib_space_files
@@ -1481,6 +1488,6 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
 
   return { spaces, space, allSpaces, assignments, lookupOff, setLookupOff, lookupsOff, reserveHandoff, finishHandoff, moveContinuation, handoffs, linkProjects, renameProject, createSpace, updateSpace, spaceDeletePreview, deleteSpace, move, assign, keep, unplaced, place, spaceOf, environmentOf, canRead, canReadRestored, page,
     continuation, linkContinuation, importConversation, inventory, remove, threads, open, file, fileSize,
-    search, readHit, items, item, reference, documents, versions, versionHistory, note, save, undo,
+    search, readHit, items, item, reference, documents, versions, versionHistory, note, save, deliver, undo, atomic,
     spaceFiles, reconcileSpaceFiles, storageBindings, storageStatus, setDefaultStorage, setSpaceStorage, recreateSpaceFolder, uncreatedSpaces, markSpaceFolderCreated };
 }

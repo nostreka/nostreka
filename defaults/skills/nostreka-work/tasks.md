@@ -104,6 +104,16 @@ ntsk --project <project> meta set <ref> nostreka.now --json-value \
   `text` what you chose. Do yourself what your tools can do. Before you ask,
   make sure the task is still worth it, and put everything you will need from
   them in that one question.
+- When you make a decision the person might notice within a week and want
+  differently, or one that is hard to reverse or departs from their words,
+  record it with the reason in `nostreka.decisions` so it stays visible in
+  the daily report even if `nostreka.now` changes later the same day.
+  Preserve existing entries when adding another:
+
+  ```sh
+  ntsk --project <project> meta set <ref> nostreka.decisions --json-value \
+    '[{"choice":"What was decided.","reason":"Why.","at":"<UTC time>"}]'
+  ```
 - For `decide` write one question in `next` with your recommendation, and give
   the answers in `options`, the one you recommend first. The person picks one
   with a single tap and can add a note or answer in their own words. Give two

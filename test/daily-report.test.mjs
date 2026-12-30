@@ -15,7 +15,7 @@ function setup(t) {
     spaces.push({ id, name: id, visibleToOthers: id !== "hidden", archived: id === "archived" },
       { id: id + "-project", parentId: id, kataProject: id, visibleToOthers: true });
   }
-  const state = { time: at("29T06:00"), spaces, reads: [], prompts: [], sent: [], events: [closed],
+  const state = { time: at("29T06:00"), spaces, reads: [], prompts: [], sent: [], events: [closed], reports: [],
     settings: { items: { report: "daily" }, spaces: {}, levels: { balanced: { report: "off" }, high: { report: "daily" } } },
     quietHours: { timeZone: "Europe/Warsaw", start: "22:00", end: "08:00" } };
   state.open = () => createDailyReport(db, {
@@ -23,7 +23,11 @@ function setup(t) {
     care: row => ({ mode: row.id === "off" ? "off" : "work" }), quietHours: state.quietHours,
     async events(rows) {
       state.reads.push(rows.map(row => row.kataProject));
-      return { events: new Map(rows.map(row => [row.id, state.events])), partial: state.partial };
+      return { events: new Map(rows.map(row => [row.id, state.eventsByProject?.get(row.id) ?? state.events])), partial: state.partial };
+    },
+    async reports(holders, options) {
+      if (state.readReports) return state.readReports(holders, options);
+      return { reports: state.reports, partial: state.reportsPartial };
     },
     async write(prompt) {
       state.prompts.push(prompt);
@@ -114,14 +118,180 @@ test("a standing question alone stays quiet, new decisions arrive without thread
   assert.deepEqual(s.prompts, []);
   s.time = at("30T06:00");
   s.events.push({ ...question, issue_uid: "second", created_at: "2026-03-29T08:30:00Z" });
-  s.text = "too long".repeat(200);
-  await report.check();
-  assert.equal(s.sent.length, 0);
-  s.text = "A or B?";
+  s.text = "A or B? [Question](nostreka://task/second)";
   await report.check();
   assert.match(s.prompts.at(-1), /A or B/);
   assert.doesNotMatch(s.prompts.at(-1), /Rollback after|private-thread/);
   assert.equal(s.sent.length, 1);
+});
+
+test("0 items passing the test sends no message and marks the day done", async t => {
+  const s = setup(t), report = s.open();
+  s.events = [{ issue_uid: "routine", type: "issue.metadata_updated", actor: "seszat", created_at: "2026-03-28T15:00:00Z",
+    payload: { title: "Routine build", diff: { "nostreka.now": { to: { state: "working", text: "Running tests." } } } } }];
+  s.text = "   ";
+  await report.check();
+  assert.equal(s.prompts.length, 1);
+  assert.equal(s.sent.length, 0);
+  // Same morning: does not call the model again.
+  await report.check();
+  assert.equal(s.prompts.length, 1);
+  assert.equal(s.sent.length, 0);
+});
+
+test("3 items: recorded decision survives same-day state changes, stuck work and serious friction report", async t => {
+  const s = setup(t), report = s.open();
+  const uid1 = "01MB3NZ02F25KFP7M9Q22X0001";
+  const uid2 = "01MB3NZ02F25KFP7M9Q22X0002";
+  s.eventsByProject = new Map([
+    ["one-project", [
+      // Earlier decision from yesterday must not be re-reported when a second decision is added today.
+      { issue_uid: uid1, type: "issue.created", actor: "seszat", created_at: "2026-03-27T10:00:00Z",
+        payload: { title: "Zmiana harmonogramu kopii", metadata: {
+          "nostreka.decisions": [{ choice: "Stara decyzja z wczoraj", reason: "Wczorajszy powód", at: "2026-03-27T10:00:00Z" }],
+        } } },
+      { issue_uid: uid1, type: "issue.metadata_updated", actor: "seszat", created_at: "2026-03-28T10:00:00Z",
+        payload: { diff: {
+          "nostreka.decisions": { to: [
+            { choice: "Stara decyzja z wczoraj", reason: "Wczorajszy powód", at: "2026-03-27T10:00:00Z" },
+            { choice: "Kopie nocne startują o 03:00 zamiast 02:00", reason: "Omija okno restartu hosta", at: "2026-03-28T10:00:00Z" },
+          ] },
+          "nostreka.now": { to: { state: "working", text: "Wdrażam nowy harmonogram." } },
+        } } },
+      // Later state updates and close the same day must not erase the recorded decision.
+      { issue_uid: uid1, type: "issue.metadata_updated", actor: "seszat", created_at: "2026-03-28T14:00:00Z",
+        payload: { diff: { "nostreka.now": { to: { state: "live", text: "Wdrożone." } } } } },
+      { issue_uid: uid1, type: "issue.closed", actor: "seszat", created_at: "2026-03-28T16:00:00Z",
+        payload: { reason: "done", message: "Sprawdzone po wdrożeniu." } },
+      { issue_uid: uid2, type: "issue.metadata_updated", actor: "seszat", created_at: "2026-03-28T18:00:00Z",
+        payload: { title: "Odnowienie certyfikatu bramy", diff: {
+          "nostreka.now": { to: { state: "waiting", text: "Stoi od 2 dni, dostawca DNS odrzuca token." } },
+        } } },
+    ]],
+    ["two-project", []],
+  ]);
+  s.reports = [{
+    id: "rep-serious-1",
+    space: "one",
+    symptom: "Brak kopii bazy z 2 nocy",
+    impact: "Ryzyko utraty danych przy awarii dysku",
+    verdict: "confirmed",
+    conclusion: "Zadanie kopii kończyło się błędem uprawnień.",
+    serious: true,
+    link: "t3-thread://v1/thread-backup-risk",
+    at: "2026-03-28T19:00:00Z",
+  }];
+  s.text = [
+    `- Zmieniono start kopii nocnych na 03:00, żeby ominąć restart hosta: [Zmiana harmonogramu kopii](nostreka://task/${uid1}).`,
+    `- Odnowienie certyfikatu stoi, bo dostawca DNS odrzuca token: [Odnowienie certyfikatu bramy](nostreka://task/${uid2}).`,
+    `- Poważne ryzyko: brak kopii bazy z 2 nocy z powodu błędnych uprawnień ([zgłoszenie](t3-thread://v1/thread-backup-risk)).`,
+  ].join("\n");
+
+  await report.check();
+  assert.equal(s.prompts.length, 1);
+  assert.match(s.prompts[0], /Kopie nocne startują o 03:00/);
+  assert.match(s.prompts[0], /Omija okno restartu hosta/);
+  assert.doesNotMatch(s.prompts[0], /Stara decyzja z wczoraj/);
+  assert.match(s.prompts[0], new RegExp(`nostreka://task/${uid1}`));
+  assert.match(s.prompts[0], new RegExp(`nostreka://task/${uid2}`));
+  assert.match(s.prompts[0], /t3-thread:\/\/v1\/thread-backup-risk/);
+  assert.equal(s.sent.length, 1);
+  assert.equal(s.sent[0].text, s.text);
+});
+
+test("30 items grouped by matter are delivered without length or line limits", async t => {
+  const s = setup(t), report = s.open();
+  const parents = [1, 2, 3].map(n => ({
+    uid: `01MB3NZ02F25KFP7M9Q22P000${n}`,
+    title: `Sprawa numer ${n}`,
+  }));
+  const events = parents.map(parent => ({
+    issue_uid: parent.uid, type: "issue.created", actor: "seszat", created_at: "2026-03-20T09:00:00Z",
+    payload: { title: parent.title },
+  }));
+  const lines = [];
+  for (let i = 0; i < 30; i++) {
+    const parent = parents[i % 3];
+    const uid = `01MB3NZ02F25KFP7M9Q22C${String(i + 1).padStart(4, "0")}`;
+    events.push(
+      { issue_uid: uid, type: "issue.created", actor: "seszat", created_at: "2026-03-28T09:00:00Z",
+        payload: { title: `Zadanie ${i + 1}`, parent_uid: parent.uid, metadata: {
+          "nostreka.decisions": [{ choice: `Wybrano wariant B dla zadania ${i + 1}`, reason: `Najprostsza ścieżka #${i + 1}`, at: "2026-03-28T09:00:00Z" }],
+        } } },
+      { issue_uid: uid, type: "issue.closed", actor: "seszat", created_at: "2026-03-28T12:00:00Z",
+        payload: { reason: "done", message: "Gotowe." } },
+    );
+  }
+  for (const parent of parents) {
+    lines.push(`### ${parent.title}`);
+    for (let i = 0; i < 30; i++) {
+      if (parents[i % 3] !== parent) continue;
+      const uid = `01MB3NZ02F25KFP7M9Q22C${String(i + 1).padStart(4, "0")}`;
+      lines.push(`- Wybrano wariant B dla zadania ${i + 1}, bo to najprostsza ścieżka: [Zadanie ${i + 1}](nostreka://task/${uid}).`);
+    }
+  }
+  s.eventsByProject = new Map([["one-project", events], ["two-project", []]]);
+  s.text = lines.join("\n");
+  assert.ok(s.text.length > 3000);
+  assert.ok(s.text.split("\n").length > 30);
+
+  await report.check();
+  assert.equal(s.prompts.length, 1);
+  // Every one of the 30 tasks and its parent matter is present in the prompt.
+  for (const parent of parents) assert.match(s.prompts[0], new RegExp(parent.title));
+  for (let i = 0; i < 30; i++) {
+    assert.match(s.prompts[0], new RegExp(`Wybrano wariant B dla zadania ${i + 1}`));
+  }
+  assert.doesNotMatch(s.prompts[0], /at most 900|12 lines/);
+  assert.equal(s.sent.length, 1);
+  assert.equal(s.sent[0].text, s.text);
+});
+
+test("serious friction reports trigger a report even without projects and respect partial reads", async t => {
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  const spaces = [
+    { id: "personal", name: "Personal", seesOthers: true, visibleToOthers: true },
+    { id: "solo", name: "Solo", seesOthers: true, visibleToOthers: true },
+  ];
+  const prompts = [], sent = [];
+  let partial = true;
+  const daily = createDailyReport(db, {
+    now: () => at("29T06:00"),
+    enabled: () => true,
+    spaces: () => spaces,
+    care: space => ({ mode: space.id === "solo" ? "work" : "off" }),
+    settings: () => ({ items: { report: "daily" }, spaces: {}, levels: { high: { report: "daily" } } }),
+    quietHours: { timeZone: "Europe/Warsaw", start: "22:00", end: "08:00" },
+    events: async () => { throw Error("should not read events when Space has no projects"); },
+    reports: async (holders, options) => {
+      assert.deepEqual(holders.map(space => space.id), ["solo"]);
+      assert.equal(options.viewer.id, "personal");
+      return {
+        partial,
+        reports: [{
+          id: "rep-1", space: "Solo", symptom: "Brak kopii", impact: "Utrata danych",
+          verdict: "confirmed", conclusion: "Brak uprawnień do kopii.", serious: true,
+          link: "t3-thread://v1/th-visible-2", at: "2026-03-28T13:00:00Z",
+        }],
+      };
+    },
+    write: async prompt => {
+      prompts.push(prompt);
+      return { output: { text: "- Poważne ryzyko z kopią ([zgłoszenie](t3-thread://v1/th-visible-2))." } };
+    },
+    deliver: async (id, text) => { sent.push({ id, text }); },
+  });
+
+  await daily.check();
+  assert.equal(prompts.length, 0);
+  assert.equal(sent.length, 0);
+  partial = false;
+  await daily.check();
+  assert.equal(prompts.length, 1);
+  assert.match(prompts[0], /Brak uprawnień do kopii/);
+  assert.match(prompts[0], /"kind":"report"/);
+  assert.equal(sent.length, 1);
 });
 
 test("a busy day fits the tool-free prompt and keeps outcomes ahead of routine updates", async t => {

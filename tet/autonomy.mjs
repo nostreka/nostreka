@@ -36,7 +36,7 @@ const lines = {
   },
   details: {
     ask: "Details of look and behavior that nobody settled: ask.",
-    choose: "Details of look and behavior that nobody settled: choose yourself and say what you chose.",
+    choose: "Details of look and behavior that nobody settled: choose yourself, and record choices they might want to change with the reason in `nostreka.decisions`.",
   },
   acceptance: {
     all: "Finished tasks: check the result yourself, then leave every task for them to accept. Set `accept` in its `nostreka.now` and keep it open, also where another instruction says to close finished work. Duplicates and outdated tasks you still close.",

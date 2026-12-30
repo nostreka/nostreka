@@ -150,7 +150,7 @@ ${reason === "release" ? "" : "Do not release a change on its own. When a tool o
 How much the person leaves to agents in this Space. Their own rules go before it:
 ${autonomy.lines.map(line => "- " + line).join("\n")}
 Whatever stands here, bring it to them ${always}, and when two decisions of theirs contradict each other.
-Decide everything else yourself, and say on the task what you chose. Do yourself what your tools can do, and never ask the person to test what you can test.
+Decide everything else yourself. When you make a choice the person might want to change, record it with the reason in \`nostreka.decisions\` on the task. Do yourself what your tools can do, and never ask the person to test what you can test.
 Their attention costs more than a mistake that is easily repaired, so first make sure that the task is still worth a question. Then ask once: look ahead for whatever else you will need from them and put it all in the same question. Set \`decide\` in \`nostreka.now\` with the question, your recommendation and the answers as \`options\`, and end your turn. The caretaker returns with the answer. Do not ask in this thread, where nobody looks.
 
 Before you end your turn, every task here is closed, paused at the person's word, held by another thread at work, or its \`nostreka.now\` says \`decide\`, \`release\` or \`waiting\`, or \`accept\`${autonomy.acceptsAll ? "" : " where `nostreka.involve` is `accept`"}${reason === "check" ? ", or has no \`state\` because work is left" : ""}. Use \`waiting\` also when you wait for a check that will wake you.`) + `

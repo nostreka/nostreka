@@ -999,5 +999,50 @@ export function createFrictionReports(db, { lib, sourceThread, kata = null, find
     });
   }
 
-  return { record, list, nextBatch, assess, repair, remove, purgeSpace };
+  // Serious risks assessed in `[since, until)` that both `readerSpace` and `viewer` may see, deduplicated per matter.
+  async function serious(readerSpace, { viewer = readerSpace, since, until }, signal) {
+    const state = await load(readerSpace, signal);
+    const seenBy = state.spaces.get(viewer.id);
+    if (!seenBy || !sees(seenBy, state.reader)) return { reports: [], partial: false };
+    const found = assessed(state);
+    const seen = new Set();
+    const reports = [];
+    for (const { row, srcSpace } of state.rows) {
+      if (!sees(seenBy, srcSpace)) continue;
+      const proj = row.projectId ? state.spaces.get(row.projectId) : null;
+      if (row.projectId && (!proj || !sees(seenBy, proj))) continue;
+      const assessment = currentAssessment(row.id, found, state);
+      if (!assessment?.serious || assessment.from) continue;
+      const at = Date.parse(assessment.at);
+      if (!(at >= since && at < until)) continue;
+      if (seen.has(assessment.id)) continue;
+      seen.add(assessment.id);
+      const taskVisible = task => task && sees(seenBy, state.spaces.get(task.projectId));
+      const assessedTask = taskVisible(assessment.task) ? assessment.task : null;
+      const sourceTask = visibleTask(row.taskUid, state);
+      const linkedTask = assessedTask ?? (taskVisible(sourceTask) ? sourceTask : null);
+      const source = formatSource(row);
+      const link = linkedTask?.link ?? source.link;
+      reports.push({
+        id: assessment.id,
+        space: state.reader.name,
+        ...(proj?.kataProject && { project: proj.kataProject }),
+        symptom: row.symptom,
+        impact: row.impact,
+        ...(row.location && { location: row.location }),
+        verdict: assessment.verdict,
+        conclusion: assessment.conclusion,
+        ...(assessment.evidence && { evidence: assessment.evidence }),
+        ...(assessment.missing && { missing: assessment.missing }),
+        ...(assessment.proposal && { proposal: assessment.proposal }),
+        serious: true,
+        ...(linkedTask && { task: { uid: linkedTask.uid, ref: `${linkedTask.project}#${linkedTask.ref}`, title: linkedTask.title, stage: linkedTask.stage, link: linkedTask.link } }),
+        ...(link && { link }),
+        at: assessment.at,
+      });
+    }
+    return { reports, partial: state.tasksUnavailable };
+  }
+
+  return { record, list, nextBatch, assess, repair, remove, purgeSpace, serious };
 }

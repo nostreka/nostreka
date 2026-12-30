@@ -59,7 +59,9 @@ function windowWithTab(remote, broker = async () => true) {
   const prefs = new Map(), subscriptions = [];
   const fleet = { owner: "owner", recipient: "desktop" };
   const sync = { fleet, desktopHost: id => id === "attested" ? "computer" : undefined };
+  const opened = [];
   const sandbox = {
+    openSettings: (_, section) => opened.push(section),
     sync, browserClaimedAt: tab => tab.claimedAt ?? 0,
     host, hostFor: id => id === environmentId ? owner : undefined, allHosts: () => [owner],
     activeBrowserRun: () => true, sharedReference: row => row === parent ? { threadId, environmentId } : null,
@@ -78,6 +80,7 @@ function windowWithTab(remote, broker = async () => true) {
     holdPickers() {}, pagePicker() {}, cancelPicker() {}, forgetFiles() {}, watchDownloads: async () => {}, finishedDownloads: () => [],
     async broker(method, args) {
       if (method === "prepareBrowserTabs") {
+        if (sync.refuses) throw new Error("Browser access requires a permanent host connection.");
         const grant = { ...args, browserId: crypto.randomUUID() };
         subscriptions.push(grant);
         return grant;
@@ -128,7 +131,7 @@ function windowWithTab(remote, broker = async () => true) {
     api.updateBrowserAccess(threadId, owner);
     await setImmediate();
   }
-  return { api, sync, fleet, subscriptions, turn, drop, choose, request, look, click, receive, parent, frame, tab, actor, thread, win, browser, owner };
+  return { api, opened, sync, fleet, subscriptions, turn, drop, choose, request, look, click, receive, parent, frame, tab, actor, thread, win, browser, owner };
 }
 
 for (const remote of [false, true]) {
@@ -465,6 +468,24 @@ test("a shared tab reads and controls visible frames under one revocable permiss
   await choose("Private");
   for (const actor of [top, app.actor, nested.actor]) assert.equal(actor.grant, undefined);
   await assert.rejects(request("command", { op: "inspect" }), { detail: "humanControl" });
+});
+
+test("a shared tab refused for want of the passphrase says so and opens Fleet", async () => {
+  const { api, sync, owner, drop, choose, opened, turn } = windowWithTab(true);
+  owner.routeId = "old";
+  sync.tabsNeedPhrase = true;
+  sync.refuses = true;
+  drop();
+  await setImmediate();
+  assert.equal(api.browserAccess("remote", "thread").failed, true);
+  await assert.rejects(choose("Reconnect"));
+  await choose("Enter passphrase");
+  assert.deepEqual(opened, ["fleet"]);
+  // The upgraded route connects the same tab by itself.
+  sync.tabsNeedPhrase = sync.refuses = false;
+  owner.routeId = "attested";
+  await turn("run");
+  assert.equal(api.browserAccess("remote", "thread").failed, false);
 });
 
 test("standing access needs this Fleet, a capable host, an attested desktop and a live run", async () => {

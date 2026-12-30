@@ -93,6 +93,7 @@ class SidebarSync {
   #directGrants;
   #directPaths = {};
   #desktopHosts = new Map();
+  #unattested = false;
   desktopHost(id) {
     const route = this.#desktopHosts.get(id);
     const fleet = this.fleet;
@@ -100,6 +101,9 @@ class SidebarSync {
       this.#routes.some(r => r.id === id && !r.pending && r.host === route.host && r.device === route.device)
       ? route.host : undefined;
   }
+  // A computer accepts tabs only over a route sealed for an installed browser. An older route gets that mark
+  // when the passphrase is typed. While the owner's access is open, asking again changes nothing.
+  get tabsNeedPhrase() { return !!this.fleet && this.#unattested && !this.#client.authorized; }
   get canUnlockLocal() { return !managed && this.connected && !this.#local.denied && !!(this.#local.localGrant || this.#local.directGrants); }
   get localUnlocked() { return !!(this.#localGrant || this.#directGrants) && !this.fleet; }
   hasLocalHost(id) { return this.#localGrant?.id === id; }
@@ -1041,6 +1045,8 @@ class SidebarSync {
               r.desktop === true && r.fleetUnlocked && !r.web && r.expires === undefined)
             this.#desktopHosts.set(r.id, { owner: fleet.owner, device: r.device, host: r.host });
         }
+        this.#unattested = !!fleet && routes.some(r => r.device === fleet.recipient && r.side === "device" &&
+          r.service === "host" && !this.#desktopHosts.has(r.id));
         // Keep just this computer's permanent grant, without relay credentials or sessions.
         const operator = fleet && await localOperator().catch(() => null);
         const route = operator && routes.find(r => r.host === operator && r.side === "device" && r.service === "host" &&
@@ -1946,6 +1952,7 @@ class SidebarSync {
       Object.assign(fleet, pins);
       await this.#resealLocalGrant();
       await this.#recordPhrase({ checked: Date.now(), typed: true });
+      if (this.#unattested) await this.#members(await this.#client.status()).catch(error => { console.error(error); });
       if (saved && (remember || previousSalt !== this.#client.fleetSalt)) {
         this.#local.autoUnlock = true;
         this.#remembered = protectLocal(saved);

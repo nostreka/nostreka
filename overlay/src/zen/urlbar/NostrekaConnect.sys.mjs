@@ -1226,6 +1226,9 @@ export class Connect {
     Object.assign(vault, { hosts, devices, key, salt, previous });
     this.#authorize({ manager, until });
     await this.#recordSystem().catch(() => {});
+    if (fleet.installed && !this.#credentials.web && !this.#credentials.mobile) {
+      await this.#attestDesktop(status, () => requireValid(this.#fleet === fleet, 403)).catch(() => {});
+    }
     return { changed, ...this.#fleetView(status) };
   }
 
@@ -1879,33 +1882,7 @@ export class Connect {
         check();
         await manager.#request("grant", route);
       }
-      // Replace pre-attestation installed desktop host routes. Connect swaps the route in one step.
-      if (desktop && status.routes.some(r => !r.pending && r.device === target.id && r.service === "host")) {
-        const own = await this.routes(await this.status());
-        check();
-        const attested = new Set(own.filter(r => r.service === "host" && r.side === "device" &&
-          r.device === target.id && r.desktop === true).map(r => r.host));
-        for (const prior of own) {
-          if (prior.service !== "host" || prior.side !== "device" || prior.device !== target.id || prior.desktop === true) continue;
-          if (!hosts.some(h => h.id === prior.host && serves(h.services, "host"))) continue;
-          if (!status.devices.some(d => d.id === prior.host && !d.blocked && !d.pending && d.operator &&
-              d.approvedBy === manager.id && serves(d.services, "host"))) continue;
-          if (!attested.has(prior.host) && !selected.some(s => s.host === prior.host && s.service === "host")) {
-            const route = await manager.#route(status.devices, target, { host: prior.host, service: "host", desktop: true });
-            check();
-            try {
-              await manager.#request("grant", route);
-            } catch (error) {
-              // An older Connect server keeps the current route. It still works, so it must not stop the unlock.
-              if (error.status !== 409) throw error;
-              continue;
-            }
-            attested.add(prior.host);
-          }
-          check();
-          await manager.revoke(prior.id).catch(error => { if (error.status !== 404) throw error; });
-        }
-      }
+      if (desktop) await this.#attestDesktop(status, check, selected);
     }
     check();
     // Without this route the session still works. The next reconciliation adds it.
@@ -1935,6 +1912,39 @@ export class Connect {
       this.#fleet = { owner: manager.id, hosts: scope, web, edits: web ? new Map() : undefined, vault };
     }
     return this.status(undefined, web ? { sessionManage: 1 } : {});
+  }
+
+  // Replace host routes from before Connect attested installed browsers. Without that mark a computer keeps
+  // its agents out of the tabs here. Automatic unlock can't grant, so this waits for a typed passphrase.
+  // Connect swaps the route in one step.
+  async #attestDesktop(status, check, selected = []) {
+    const manager = this.#manager, { hosts } = this.#fleet;
+    const target = status.devices.find(d => d.id === this.id);
+    if (!status.routes.some(r => !r.pending && r.device === target.id && r.service === "host")) return;
+    const own = await this.routes(await this.status());
+    check();
+    const attested = new Set(own.filter(r => r.service === "host" && r.side === "device" &&
+      r.device === target.id && r.desktop === true).map(r => r.host));
+    for (const prior of own) {
+      if (prior.service !== "host" || prior.side !== "device" || prior.device !== target.id || prior.desktop === true) continue;
+      if (!hosts.some(h => h.id === prior.host && serves(h.services, "host"))) continue;
+      if (!status.devices.some(d => d.id === prior.host && !d.blocked && !d.pending && d.operator &&
+          d.approvedBy === manager.id && serves(d.services, "host"))) continue;
+      if (!attested.has(prior.host) && !selected.some(s => s.host === prior.host && s.service === "host")) {
+        const route = await manager.#route(status.devices, target, { host: prior.host, service: "host", desktop: true });
+        check();
+        try {
+          await manager.#request("grant", route);
+        } catch (error) {
+          // An older Connect server keeps the current route. It still works, so it must not stop the unlock.
+          if (error.status !== 409) throw error;
+          continue;
+        }
+        attested.add(prior.host);
+      }
+      check();
+      await manager.revoke(prior.id).catch(error => { if (error.status !== 404) throw error; });
+    }
   }
 
   // The first computer used to be the owner itself. It continues under a new

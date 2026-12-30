@@ -4652,7 +4652,7 @@ export function settingsContext(browser) {
 }
 
 // A section can name one of its parts, as in "integrations-agents".
-async function openSettings(win, section = "fleet", context) {
+export async function openSettings(win, section = "fleet", context) {
   if (!windows.has(win)) return;
   ensureClient();
   if (win.gURLBar.hasAttribute("zen-newtab")) closeBar(win);

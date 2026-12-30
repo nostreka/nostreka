@@ -2653,6 +2653,48 @@ test("only manager-attested installed desktop host routes open the agent browser
   assert.ok(probe(afterUpgrade[0])?.id);
 });
 
+// Automatic unlock never grants, so a browser paired before the attestation kept its old route and every tab
+// it shared was refused until somebody locked Fleet and typed the passphrase again.
+test("typing the passphrase in an open Fleet attests a browser that unlocks automatically", async t => {
+  const { origin, owner, host, phrase } = await fleet(t, ["host"]);
+  const laptop = await Connect.begin(origin, "Laptop");
+  await laptop.unlockFleet(phrase);
+  await laptop.allowFleet({ recipient: laptop.id });
+  let unlock;
+  await laptop.unlockFleet(phrase, undefined, { installed: true, remember: key => { unlock = key; } });
+  const hostRoutes = async () => (await host.routes(await host.status(), owner.id))
+    .filter(r => r.device === laptop.id && r.service === "host");
+
+  let profile = { credentials: laptop.credentials(), local: { active: true, paused: true, issued: {} } }, tick;
+  const sync = await desktopSync({
+    connectRoutes: async () => true,
+    setTimeout(fn, delay) { if (!delay) tick = fn; },
+    IOUtils: {
+      async getChildren() { return []; }, async setPermissions() {},
+      async exists(file) { return file.includes("device") || !!unlock; },
+      async readJSON(file) { return { value: file.includes("device") ? profile : unlock }; },
+      async writeJSON(file, { value }) {
+        if (file.includes("device")) profile = value;
+        else unlock = value;
+      },
+      async remove() { unlock = undefined; },
+    },
+  });
+  await tick();
+  assert.ok(sync.fleet);
+  const [before] = await hostRoutes();
+  assert.equal(before.desktop, undefined);
+  assert.equal(sync.tabsNeedPhrase, true);
+  assert.equal(sync.desktopHost(before.id), undefined);
+
+  await sync.confirmFleet(phrase);
+  const after = await hostRoutes();
+  assert.equal(after.length, 1);
+  assert.equal(after[0].desktop, true);
+  assert.equal(sync.desktopHost(after[0].id), host.id);
+  assert.equal(sync.tabsNeedPhrase, false);
+});
+
 test("a standing choice travels only on the scoped subscription and never retries a dropped stream", async () => {
   const { serveTabs } = await import("../build/seszat/client/browser.mjs");
   const scope = { threadId: "work", runId: "run", access: "control" };

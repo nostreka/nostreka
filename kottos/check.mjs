@@ -44,7 +44,7 @@ const RULES = [
     match: /^client\/view\/(space-editor\.jsx|space-edit-session\.js|document\.jsx)$|^tet\/space-files\.mjs$/ },
   { area: "new task form", coverage: "partial", scenarios: ["s5"], match: /^client\/view\/task-create\.js$/ },
   { area: "Space details", coverage: "partial", scenarios: ["s3", "s4", "s5"],
-    match: /^client\/view\/(space-(files|home|lines|links|path)|project|task-list|task-board|task-table|files|file-links|document-links)\.(js|css)$|^client\/home\.mjs$|^shared\/spaces\.mjs$|^tet\/(kata|tasks|task-board|documents)\.mjs$/ },
+    match: /^client\/view\/(space-(files|home|lines|links|path)|project|task-list|task-board|task-table|files|file-links|file-collection|document-links)\.(js|css)$|^client\/home\.mjs$|^shared\/spaces\.mjs$|^tet\/(kata|tasks|task-board|documents)\.mjs$/ },
 
   { area: "desktop browser", coverage: "none",
     match: /^(browser|patches)\/|^client\/view\/(index\.html|bridge\.js|file\.(html|js|css))$|^host\/macos\/|^seszat\/client\/|^(build|build-linux|build-macos|package|run)\.sh$|^(sources\.py|zen\.rev)$/ },

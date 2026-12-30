@@ -224,11 +224,21 @@ async function checkedWrite(beforeWrite, write, signal) {
   }
 }
 
+// Only a successful claim identifies the thread doing the work. Comments also add thread links.
+function ownership(record, method, path, headers, status, raw) {
+  if (!record || method !== "POST" || status < 200 || status >= 300) return;
+  const action = /\/actions\/(claim|unassign|assign|close|delete)$/.exec(path)?.[1];
+  if (!action) return;
+  let issue;
+  try { issue = JSON.parse(raw).issue; } catch { return; }
+  if (issue?.uid) record(issue.uid, action === "claim" ? headers?.["x-seszat-thread-id"] : undefined);
+}
+
 export async function proxyTasksRequest(request, response, tasks, {
   signal,
   prefix = "/tasks",
   onProjectMutation,
-  beforeWrite,
+  beforeWrite, onOwnership,
   reasonsIn,
 } = {}) {
   const method = request.method ?? "";
@@ -363,6 +373,7 @@ export async function proxyTasksRequest(request, response, tasks, {
       await upstream.body?.cancel().catch(() => {});
     }
     if (signal?.aborted) return;
+    ownership(onOwnership, method, parsed.pathname, request.headers, upstream.status, raw);
     response.writeHead(upstream.status, outHeaders);
     if (method === "HEAD" || upstream.status === 204 || upstream.status === 304) {
       response.end();
@@ -379,7 +390,7 @@ export async function proxyTasksRequest(request, response, tasks, {
   }
 }
 
-export async function proxyTasksRpc(params, tasks, { signal, onProjectMutation, beforeWrite, reasonsIn } = {}) {
+export async function proxyTasksRpc(params, tasks, { signal, onProjectMutation, beforeWrite, onOwnership, reasonsIn } = {}) {
   if (!tasks) fail(503, "Tasks ledger is unavailable.");
   const { method, pathname, search = "", headers: rawHeaders = {}, bodyBase64 } = params ?? {};
   if (typeof method !== "string" || typeof pathname !== "string" ||
@@ -450,6 +461,7 @@ export async function proxyTasksRpc(params, tasks, { signal, onProjectMutation, 
   } else {
     await upstream.body?.cancel().catch(() => {});
   }
+  ownership(onOwnership, method, pathname, rawHeaders, upstream.status, raw);
   if (upstream.status >= 200 && upstream.status < 300 && isProjectMutation(method, pathname)) {
     onProjectMutation?.();
   }

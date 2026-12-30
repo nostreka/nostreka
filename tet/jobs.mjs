@@ -150,6 +150,12 @@ function runReport(runs, run) {
   return owner?.id === run.id ? workReport(asked.output.value) : undefined;
 }
 
+// A schedule can reuse a conversation. Only the current turn determines the origin.
+export function scheduledTurn({ thread, runs, messages }) {
+  const run = thread.activeRunId && runs.find(row => row.id === thread.activeRunId);
+  return !!run && messages.some(row => row.threadId === thread.id && row.id === run.userMessageId && row.scheduledTaskId);
+}
+
 // Seszat also delivers system notices, scheduled tasks and other agents' messages with role "user".
 export function personMessage(message) {
   return message.role === "user" && message.createdBy === "user" && !message.senderThreadId && !message.scheduledTaskId;

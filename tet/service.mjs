@@ -8,6 +8,7 @@ import { chunkSize } from "../client/space-download.mjs";
 import { addonState } from "./addon-state.mjs";
 import { available, createCatalog } from "./catalog.mjs";
 import { awaitsPerson, caseWrite } from "./task-board.mjs";
+import { taskOrigin } from "./task-origin.mjs";
 import { spaceReport } from "./space-report.mjs";
 import { createPullDelivery } from "./pull-delivery.mjs";
 import { createPullHandovers } from "./pull-handovers.mjs";
@@ -680,6 +681,14 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
     },
   });
 
+  const origin = taskOrigin(db, {
+    tasks, assigned: (environmentId, threadId) => caretaker.assigned(environmentId, threadId),
+    snapshot(environmentId, threadId) {
+      const host = readers.get(environmentId);
+      if (listed(host, threadId)) return host.client.threads.getSnapshot(threadId, { bounded: true });
+    },
+  });
+  const taskHostOf = threadId => lib.environmentOf(threadId) ?? homeEnvironmentId;
   const dailyReport = caretaker && createDailyReport(db, {
     spaces: () => lib.spaces(), care: space => caretaker.read(space), settings: assistant.autonomy.settings,
     enabled: () => granted(home) && home.ready && assistant.backgroundWork.enabled, quietHours, now: config.now,
@@ -712,10 +721,13 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
 
   async function checkTaskWrite(write, signal) {
     const threadId = write.headers["x-seszat-thread-id"];
-    const environmentId = write.environmentId ?? lib.environmentOf(threadId) ?? homeEnvironmentId;
+    const { environmentId } = write;
     await meetThread({ environmentId, threadId });
     const body = await documentLinks.taskWrite(write, signal);
-    const changed = await caseWrite(tasks, { ...write, body: body ?? write.body }, signal, questionReasons, async id => {
+    // Resolve the parent first so a new part inherits the conversation of its case.
+    const grouped = await origin.apply({ ...write, body: body ?? write.body }, signal);
+    const changed = await caseWrite(tasks, { ...write, body: grouped ?? body ?? write.body }, signal, questionReasons, async id => {
+      if (grouped) return;
       const host = readers.get(environmentId);
       if (!host?.ready) return;
       const row = (await listThreads(host).catch(() => [])).find(row => row.id === id);
@@ -724,7 +736,7 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
           caretaker.owns(id)) return;
       return { environmentId, threadId: id };
     });
-    return changed ?? body;
+    return changed ?? grouped ?? body;
   }
 
   // The Space of the calling conversation, or of its parent for a subagent. Archiving it changes nothing here.
@@ -1141,6 +1153,7 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
             if (assistant.kata && !projectSync.signal.aborted) void discoverProjects();
           },
           beforeWrite: write => checkTaskWrite({ ...write, environmentId: p.environmentId }, signal),
+          onOwnership: (uid, threadId) => origin.record(p.environmentId, uid, threadId),
         });
       }
       if (method === "agentLookupContext" || method === "agentContextAccess") {
@@ -2186,7 +2199,8 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
       fail(400, "Unknown document tool.");
     },
     questionReasons,
-    checkTaskWrite,
+    checkTaskWrite: (write, signal) => checkTaskWrite({ ...write, environmentId: taskHostOf(write.headers["x-seszat-thread-id"]) }, signal),
+    onOwnership: (uid, threadId) => origin.record(taskHostOf(threadId), uid, threadId),
     refreshProjects() {
       if (assistant.kata && !projectSync.signal.aborted) void discoverProjects();
     },

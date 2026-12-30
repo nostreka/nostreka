@@ -18,6 +18,11 @@ decisions. During an implementation task, use planning only for decisions that
 need it, then continue the authorized work. Selecting this skill does not turn
 an implementation request into a mandatory interview or an approval gate.
 
+Include an approval step only when the person requested it and quote
+their words. Standing rules apply without a step in the plan. Use access
+you already have to check the facts without asking. This does not grant
+permission to read someone else's private content.
+
 A bounded change may need only a brief explanation of the approach. A substantial
 architectural or product change benefits from a durable plan. Use `wayfinding`
 when the destination is known but the work is too uncertain to plan as one

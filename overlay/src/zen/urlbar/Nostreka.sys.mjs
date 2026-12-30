@@ -1521,7 +1521,7 @@ async function handle(entry, method, params, current = () => valid(entry)) {
       view.taskSource = task?.source;
       return task;
     }
-    if (method.startsWith("spaceFiles") || ["spaceTasks", "spaceDocuments", "spaceTopics", "editSpaceTopics", "spaceDecisions", "documentDecisions", "projectTasks", "projectDocuments", "resolveTaskProposal", "documentLinks", "citedSource", "taskBoard", "createTask", "changeTasks", "answerTask", "caretaker", "delivery", "frictionReports"].includes(method))
+    if (method.startsWith("spaceFiles") || ["library", "previewSaved", "spaceTasks", "spaceDocuments", "spaceTopics", "editSpaceTopics", "spaceDecisions", "documentDecisions", "projectTasks", "projectDocuments", "resolveTaskProposal", "documentLinks", "citedSource", "taskBoard", "createTask", "changeTasks", "answerTask", "caretaker", "delivery", "frictionReports"].includes(method))
       return call(method, params);
     if (method === "openTet" && view.mode === "space") {
       const target = params.spaceId && listedSpace(params.spaceId) ? params.spaceId : spaceId;

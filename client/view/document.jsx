@@ -28,7 +28,7 @@ async function loadDocument(name, revisionId) {
   return file;
 }
 
-async function htmlPreview(text, name) {
+export async function htmlPreview(text, name) {
   const page = new DOMParser().parseFromString(text, "text/html");
   const images = [...page.querySelectorAll("img[src]")];
   await Promise.all(images.map(async image => {
@@ -210,7 +210,8 @@ function ProjectDocument({ state }) {
   const [raw, setRaw] = useState(false);
   const [decisionState, setDecisionState] = useState(null);
   const available = !!space && !state.offline && (!source || !!cited);
-  const folder = parentPath(name);
+  // The list the file was opened from can show more than its folder.
+  const from = state.fileList?.folder ?? parentPath(name);
   const openDocument = doc => request("openSpace", {
     spaceId,
     document: doc?.name && !doc.returnTo
@@ -274,12 +275,12 @@ function ProjectDocument({ state }) {
     ? request("openSpace", { spaceId: returnTo.spaceId, show: returnTo })
     : returnTo?.type === "document"
       ? request("openSpace", { spaceId: returnTo.spaceId, document: { name: returnTo.name, anchor: returnTo.anchor, revisionId: returnTo.revisionId, cited: returnTo.cited } })
-      : openDocument({ folder, fileList: state.fileList });
+      : openDocument({ folder: from, fileList: state.fileList });
   const backLabel = returnTo?.tab === "topics"
     ? (returnTo.view === "decisions" ? t("Decisions", "Decyzje") : t("Topics", "Tematy"))
     : returnTo?.type === "document"
       ? returnTo.name.split("/").at(-1)
-      : (folder || space?.name || "Space");
+      : from || t("Files", "Pliki");
   const backAriaLabel = returnTo?.tab === "topics"
     ? (returnTo.view === "decisions" ? t("Back to decisions", "Wróć do decyzji") : t("Back to topics", "Wróć do tematów"))
     : undefined;

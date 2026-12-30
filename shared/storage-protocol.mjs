@@ -357,7 +357,7 @@ export function serveStorage(channel, store, {
       if (action === "list") {
         const sp = resolveRef(msg.space);
         ensureTracked(sp);
-        const value = spaceFiles.list(sp, msg.path ?? "");
+        const value = spaceFiles.list(sp, msg.path ?? "", { recursive: msg.recursive === true });
         await sendJson({ id, ok: true, value });
         return;
       }

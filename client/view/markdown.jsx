@@ -287,7 +287,7 @@ function ImageLink({ src, alt }) {
   if (!links) return label;
   const fallback = <Link href={src}>{label}</Link>;
   if (links.openDocument && src) {
-    const position = documentImage(src, links.path, links.project);
+    const position = links.images !== false && documentImage(src, links.path, links.project);
     return position ? <InlineImage key={src} position={position} links={links} alt={label} fallback={fallback} /> : fallback;
   }
   if (!links.images || !links.canRead(links.source)) return fallback;

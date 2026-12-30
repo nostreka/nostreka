@@ -60,6 +60,8 @@ async function checkArea(page, space, area, expected, { timeout, signal, phase }
 async function openDocument(page, space) {
   await openSpaceArea(page, "Files");
   await page.locator(".file-list").getByText(space.document, { exact: true }).click();
+  await page.locator(".file-pane").getByText(space.text).waitFor();
+  await page.locator(".file-pane").getByRole("button", { name: "Open full page to edit", exact: true }).click();
   await page.locator(".document-heading").waitFor();
   await page.locator(".file-preview .markdown p").first().waitFor();
 }

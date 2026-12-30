@@ -2807,6 +2807,8 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       await transfer.write(bytes);
       return metadata;
     }
+    if (method === "library") return library(method, spaceId, {}, v.cancel.signal);
+    if (method === "previewSaved") return library("openSaved", spaceId, { id: params.id, versionId: params.versionId }, v.cancel.signal);
     if (method === "resolveTask") return library(method, spaceId, { uid: params.uid, paused: params.paused }, v.cancel.signal);
     if (method === "spaceStorageBindings") return library(method, spaceId, {}, v.cancel.signal);
     if (method === "spaceStorageStatus" || method === "recreateSpaceFolder") return storageCall(v, method, {});

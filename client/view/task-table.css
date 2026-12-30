@@ -37,7 +37,7 @@
 .ticket-open:hover:enabled { background: none; color: var(--blue); }
 .ticket-open small { font-size: 11.5px; margin-top: 3px; }
 .ticket-subject:has(.tool) .ticket-open { font-weight: 640; }
-.ticket-grid .task-stage { justify-self: start; font-size: 12px; gap: 4px; padding-inline: 6px; }
+.ticket-grid .task-stage { white-space: normal; justify-self: start; font-size: 12px; gap: 4px; padding-inline: 6px; }
 .ticket-grid .task-stage svg { width: 13px; height: 13px; }
 .ticket-grid time { font-size: 12.5px; color: var(--muted); text-align: end; }
 .ticket-priority { position: relative; display: flex; align-items: center; justify-content: center; gap: 5px; min-height: 34px; font-size: 12.5px; border-radius: 7px; }

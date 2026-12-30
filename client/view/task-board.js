@@ -43,8 +43,13 @@ function time(iso, className) {
   return node;
 }
 
+function stageInfo(task) {
+  if (task.consulting && task.stage === "waiting") return [t("Waiting for case owner", "Czeka na opiekuna sprawy"), "background", "orange"];
+  return stages[stageOf(task)];
+}
+
 export function stageMark(task) {
-  const [label, symbol, tone] = stages[stageOf(task)];
+  const [label, symbol, tone] = stageInfo(task);
   return el("span", "task-stage " + (tone ?? ""), icon(symbol), label);
 }
 
@@ -112,17 +117,22 @@ function settingsForm(values, change, { canTrust, plan, trustedPlan } = {}) {
       el("label", "option", el("span", "grow", el("strong", "", t("Priority", "Priorytet")),
         el("small", "", t("Agents take the first in line before anything else.", "Agenci biorą zadania z pierwszeństwem przed resztą."))), priority),
       flag("deep", deepLabel, t("Agents compare solutions and check assumptions.", "Agenci porównają rozwiązania i sprawdzą założenia.")),
+      values.inheritedPause ? el("small", "", t("Resume the parent task to lift this pause.", "Aby zdjąć tę pauzę, wznów zadanie nadrzędne.")) :
       flag("paused", t("Paused", "Wstrzymane"), t("Agents leave it alone until you resume it.", "Agenci nie ruszą tego, dopóki nie wznowisz."))));
 }
 
-const valuesOf = tasks => Object.fromEntries(settings.map(key => [key, common(tasks, key)]));
+function valuesOf(tasks) {
+  const editable = tasks.filter(task => !task.inheritedPause);
+  return { ...Object.fromEntries(settings.map(key => [key, common(key === "paused" ? editable : tasks, key)])),
+    inheritedPause: !editable.length };
+}
 
 // What the details of a task say about the work, with everything the person can do there. `reread` gets the task anew.
 export function taskWork(task, { changed, start, caretaker, close, reread, canTrust, replies = pendingReplies() }) {
   const node = el("div", "stack task-work");
   const adopt = next => {
     Object.assign(task, { text: undefined, next: undefined, options: undefined, at: undefined, asked: undefined, children: undefined, priority: undefined, watch: undefined, deep: undefined,
-      paused: undefined, involve: undefined, together: undefined, trust: undefined }, next);
+      paused: undefined, inheritedPause: undefined, consulting: undefined, involve: undefined, together: undefined, trust: undefined }, next);
     draw();
     changed();
   };
@@ -260,7 +270,7 @@ function ordered(tasks, view, nameOf, folded) {
   const { sort, asc, tree, query } = view;
   const base = visibleTasks(tasks, { ...view, query: tree ? "" : query, sort: "recent" }, nameOf)
     .filter(task => !view.watch || task.watch);
-  const value = task => sort === "stage" ? stages[stageOf(task)][0] : sort === "priority" ? task.priority ?? 9 : task[sort];
+  const value = task => sort === "stage" ? stageInfo(task)[0] : sort === "priority" ? task.priority ?? 9 : task[sort];
   function compare(a, b) {
     const diff = sort === "updatedAt" ? a.time - b.time : sort === "priority" ? value(a.task) - value(b.task) :
       collator.compare(value(a.task), value(b.task));
@@ -416,7 +426,7 @@ export function taskBoard({ keyed, openTask, newTask, place }) {
     const subject = el("span", "grow", el("span", "truncate", task.title), meta, extra && el("small", "truncate", extra));
     const open = button(subject, () => openTask(task), "ticket-open");
     open.title = project + ref + " · " + task.title;
-    open.ariaLabel = [open.title, stages[stageOf(task)][0], extra].filter(Boolean).join(" · ");
+    open.ariaLabel = [open.title, stageInfo(task)[0], extra].filter(Boolean).join(" · ");
     let fold;
     if (expanded !== undefined) {
       fold = tool((expanded ? t("Collapse subtasks", "Zwiń podzadania") : t("Expand subtasks", "Rozwiń podzadania")) + " " + ref,

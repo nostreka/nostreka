@@ -30,17 +30,20 @@ function answers(value) {
   return rows.size ? [...rows.values()].slice(0, ANSWERS) : undefined;
 }
 
-function now(value) {
+function now(value, updatedAt) {
   if (typeof value === "string") return { text: line(value) };
   if (!value || typeof value !== "object" || Array.isArray(value)) return {};
   // An unzoned time would move the check when the home runs in a different time zone.
-  const wake = value.state === "waiting" && typeof value.wakeAt === "string" && /T.*(Z|[+-]\d\d:\d\d)$/.test(value.wakeAt)
+  const at = Date.parse(value.at ?? (value.consulting ? updatedAt : undefined));
+  const consulting = value.state === "waiting" && value.consulting === true && Number.isFinite(at);
+  const wake = consulting ? at + 3600000 : value.state === "waiting" && typeof value.wakeAt === "string" && /T.*(Z|[+-]\d\d:\d\d)$/.test(value.wakeAt)
     ? Date.parse(value.wakeAt) : NaN;
   return { stage: reported.has(value.state) ? value.state : undefined, text: line(value.text), next: line(value.next),
+    ...(consulting && { consulting }),
     ...(value.state === "decide" && { options: answers(value.options) }), ...(Number.isFinite(wake) && { wakeAt: new Date(wake).toISOString() }),
     // The tool that wrote this after a merge or a release. What an agent writes over it has none.
     ...(line(value.by) && { by: line(value.by) }),
-    at: Number.isNaN(Date.parse(value.at)) ? undefined : new Date(value.at).toISOString() };
+    at: Number.isNaN(at) ? undefined : new Date(at).toISOString() };
 }
 
 // Labels come as text in a list and as records in a single task.
@@ -56,15 +59,21 @@ export function askedOf(issue) {
   return digest([stage, text, next, text || next ? null : issue.body, issue.metadata?.["nostreka.answered"]?.at, ...(options ? [options] : [])]);
 }
 
+function caseOwner(metadata) {
+  const owner = metadata?.["nostreka.caseOwner"];
+  if (line(owner?.threadId) && line(owner.environmentId)) return { threadId: owner.threadId, environmentId: owner.environmentId };
+}
+
 export function taskState(issue) {
   const metadata = issue.metadata ?? {};
-  const { stage, ...said } = now(metadata["nostreka.now"]);
+  const { stage, ...said } = now(metadata["nostreka.now"], issue.updated_at);
   const labels = labelsOf(issue);
-  const involve = metadata["nostreka.involve"];
+  const involve = metadata["nostreka.involve"], owner = caseOwner(metadata);
   return {
     stage: issue.status === "closed" ? "done" : metadata["nostreka.paused"] === true ? "paused" :
       labels.includes("needs-decision") ? "decide" : stage ?? (issue.blocked ? "blocked" : issue.owner ? "assigned" : "ready"),
     ...said,
+    ...(owner && { caseOwner: owner.threadId }),
     priority: Number.isInteger(issue.priority) ? issue.priority : undefined,
     ...Object.fromEntries(flags.filter(key => metadata["nostreka." + key] === true).map(key => [key, true])),
     involve: involvements.includes(involve) ? involve : undefined,
@@ -124,7 +133,31 @@ async function plansAbove(tasks, rows, project, signal) {
   return { nearest, any: [...plans.values()].some(plan => plan.together || plan.trust) };
 }
 
-export async function underPlans(tasks, rows, project, signal) {
+export async function inheritPause(tasks, rows, signal) {
+  // Keep an explicit pause intact when the parent resumes. A closed or remote parent can be absent from this board.
+  const known = new Map(rows.map(row => [row.uid, row]));
+  for (const row of rows) {
+    if (row.stage === "done") continue;
+    const seen = new Set([row.uid]);
+    for (let uid = row.parent; uid && !seen.has(uid);) {
+      seen.add(uid);
+      if (!known.has(uid)) {
+        const { data } = await tasks.request("GET", `/api/v1/issues/${encodeURIComponent(uid)}`, { signal });
+        const parent = data?.links?.find(link => link.type === "parent" && link.from?.uid === uid)?.to?.uid;
+        known.set(uid, { paused: data?.issue?.metadata?.["nostreka.paused"] === true, parent });
+      }
+      const plan = known.get(uid);
+      if (plan.paused) {
+        Object.assign(row, { paused: true, inheritedPause: true, stage: "paused" });
+        break;
+      }
+      uid = plan.parent;
+    }
+  }
+}
+
+export async function underPlans(tasks, rows, project, signal, care = false) {
+  if (care) await inheritPause(tasks, rows, signal);
   const { nearest, any } = await plansAbove(tasks, rows, project, signal);
   if (any) for (const row of rows) {
     const { together, trust } = await nearest(row);
@@ -168,6 +201,48 @@ async function linkedTask(tasks, issues, ref, signal) {
 
 const refuse = (code, message) => ({ status: 409, error: { code, message: "Nothing was saved. " + message } });
 
+// Only a conversation with the person can start a case. Workers inherit its address when adding parts.
+// ntsk appends the thread on claims and comments alike. The owner can do the work alone,
+// but a comment from it must never displace another worker, even on a standalone task.
+export async function caseWrite(tasks, { method, pathname, body, headers }, signal, reasonsIn, conversation) {
+  const [, issues, ref] = method === "POST" && questioning.exec(pathname) || [];
+  if (!issues || pathname.endsWith("/labels")) return;
+  let input;
+  try { input = JSON.parse(body); } catch { return; }
+  const metadata = ref ? input?.patch : input?.metadata;
+  const ids = metadata?.["seszat.threads"];
+  const threadId = headers?.["x-seszat-thread-id"];
+  if (ref ? !Array.isArray(ids) || ids.length < 2 : !threadId && !input?.links?.length) return;
+  const project = (await tasks.request("GET", "/api/v1/projects", { signal })).data?.projects?.find(row => String(row.id) === issues.split("/")[4]);
+  if (!project || !reasonsIn(project.uid)) return;
+  let owner;
+  if (ref) {
+    const { data } = await tasks.request("GET", `${issues}/${ref}`, { signal });
+    owner = caseOwner(data?.issue?.metadata);
+    if (!owner || !ids.includes(owner.threadId)) return;
+  } else {
+    const link = Array.isArray(input?.links) && input.links.find(link => link?.type === "parent");
+    const parent = typeof link?.to_ref === "string" && await linkedTask(tasks, issues, link.to_ref, signal);
+    owner = caseOwner(parent?.metadata) ?? (threadId && await conversation(threadId, metadata));
+    if (!owner) return;
+    input.metadata = { ...metadata, "nostreka.caseOwner": owner };
+  }
+  if (Array.isArray(ids) && ids.some(id => id !== owner.threadId)) {
+    (ref ? input.patch : input.metadata)["seszat.threads"] = ids.filter(id => id !== owner.threadId);
+  }
+  return Buffer.from(JSON.stringify(input));
+}
+
+// How to ask the conversation that leads a matter, for the tasks where it can still answer.
+export function consultation(lead, name) {
+  if (!lead) return "";
+  return `The conversation t3-thread://v1/${lead.threadId} leads the matter of ${name}. Ask it only about a choice that changes other parts, contradicts what was agreed or needs what the person meant. ` +
+    `First set \`nostreka.now\` to {"state":"waiting","consulting":true,"text":"<question and options>","next":"<your recommendation>","at":"<UTC time now>"}. Then call \`seszat_thread_send\` with ` +
+    JSON.stringify({ environmentId: lead.environmentId, threadId: lead.threadId, message: `${name}: <question, options, your recommendation>. Reread the case record. Answer with seszat_thread_send to thread <your thread ID>.` }) +
+    " and end your turn once nothing else can go on. The home does not forward the question. The answer comes to your thread. After an hour of silence you are told to go on with your recommendation. " +
+    "Ask once. A late answer changes the work only when it shows harm or contradicts the person's words. Its consent is not the person's consent, so never record it as theirs. Send it no news of progress.\n\n";
+}
+
 // An agent's question needs a serious reason where a caretaker is on and on every task the person handed over. Only the
 // person's answer in Nostreka makes a task `answered`. The home's own writes do not come this way. `reasonsIn` tells the
 // reasons that count in a project by its UID, and nothing where no caretaker is on.
@@ -194,17 +269,20 @@ export async function needsNoQuestion(tasks, method, pathname, body, signal, rea
   } else {
     const link = Array.isArray(input?.links) && input.links.find(link => link?.type === "parent");
     issue = { metadata: input?.metadata };
-    parent = typeof link?.to_ref === "string" ? (await linkedTask(tasks, issues, link.to_ref, signal))?.uid : undefined;
+    const plan = typeof link?.to_ref === "string" ? await linkedTask(tasks, issues, link.to_ref, signal) : undefined;
+    parent = plan?.uid;
+    if (caseOwner(plan?.metadata)) issue.metadata = { ...issue.metadata, "nostreka.caseOwner": caseOwner(plan.metadata) };
   }
   if (!issue) return;
   const setting = await settingOf(tasks, issue, parent, signal);
-  if (setting.trust !== undefined) return refuse("handed_over", "The person does not want to be asked about this. " + trusted);
+  const advice = () => "\n\n" + consultation(caseOwner(issue.metadata), found.name + "#" + (issue.short_id ?? "new"));
+  if (setting.trust !== undefined) return refuse("handed_over", "The person does not want to be asked about this. " + trusted + (reasons ? advice() : ""));
   // The person asked to take part in these.
   if (!reasons || setting.together !== undefined || setting.asks) return;
   if (!labelled && reasons.includes(said.reason) && (said.reason !== "product" || (typeof said.notice === "string" && said.notice.trim()))) return;
   return refuse("needs_reason", (labelled ? "The label `needs-decision` has no place for a reason, so ask with `decide` in `nostreka.now`. " :
     said.reason === "product" ? "`product` needs `notice` beside it: one sentence on what the person would notice. If there is nothing to say there, decide yourself. " : "This question has no reason that counts here. ") +
-    "Decide it yourself. Record a choice the person might want to change, with the reason, in `nostreka.decisions`. If it changes other parts of the same matter, ask the conversation that leads it. " + questions(reasons));
+    "Decide it yourself. Record a choice the person might want to change, with the reason, in `nostreka.decisions`. If it changes other parts of the same matter, ask the conversation that leads it. " + questions(reasons) + advice());
 }
 
 const closing = /^(\/api\/v1\/projects\/[^/]+\/issues\/[^/]+)\/actions\/close$/;

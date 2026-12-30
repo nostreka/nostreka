@@ -188,7 +188,7 @@ export function createBackup(dir, { storageHostId, rootId, libraryRootId }, { cl
       ...conversations.filter(row => !here.has(row.name)).map(row => "conversations/" + row.name)];
     const createdAt = new Date().toISOString().slice(0, 19) + "Z";
     const spaceFiles = await live(store.points.read(ids, "spaceIndex", undefined, signal));
-    for (const file of spaceFiles) if (file.dataless) missing.push("spaces/" + file.syncHash);
+    for (const file of spaceFiles) if (file.dataless || file.unavailable) missing.push("spaces/" + file.syncHash);
     const bytes = Buffer.from(JSON.stringify({ version: 1, createdAt, storageHostId, libraryRootId, library: folders.library, databases,
       backupRootId: rootId, spaceFiles, deletedThreads: state.deletedThreads,
       conversations, documents: documents.map(({ stored, ...row }) => row), files: needed, ...access, missing }) + "\n");
@@ -205,12 +205,13 @@ export function createBackup(dir, { storageHostId, rootId, libraryRootId }, { cl
     const last = state.cloud ?? {};
     const confirmed = points.find(point => point.name === last.point);
     if (last.point && (!confirmed || confirmed.missing)) delete last.point;
-    if (Date.now() - last.triedAt < hour || (last.point === newest.name && Date.now() - last.at < day)) return;
+    const unchanged = last.point === newest.name && last.spaceStamp === newest.spaceStamp;
+    if (Date.now() - last.triedAt < hour || (unchanged && Date.now() - last.at < day)) return;
     const next = { triedAt: Date.now() };
     try {
       const there = new Map();
       const listed = new Set();
-      for (const { name, missing } of points.toReversed()) {
+      for (const { name, missing, spaceStamp } of points.toReversed()) {
         const expected = await live(store.points.read(ids, "hashes", name, signal));
         let absent = 0;
         for (const [path, size, hash] of expected) {
@@ -225,7 +226,7 @@ export function createBackup(dir, { storageHostId, rootId, libraryRootId }, { cl
         }
         if (name === newest.name) next.missing = Math.max(absent, missing);
         if (absent || missing) continue;
-        Object.assign(next, { point: name, at: Date.now() });
+        Object.assign(next, { point: name, spaceStamp, at: Date.now() });
         break;
       }
     } catch (error) {

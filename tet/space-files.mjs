@@ -3279,23 +3279,23 @@ export function createSpaceFiles(db, options = {}) {
   }
 
   // Reconcile disk directory against lib_space_files (lstat-only on unchanged / dataless / binary).
-  function reconcileSpace(space) {
+  function reconcileSpace(space, { strict = false } = {}) {
     let resolved;
     try { resolved = resolveSpaceDir(space, { requireWritable: false }); }
-    catch { return false; }
+    catch (error) { if (strict) throw error; return false; }
     const { spaceDir } = resolved;
     const seen = new Set();
     let changed = false;
 
     function walk(dir, prefix) {
       let names;
-      try { names = fs.readdirSync(dir); } catch { return; }
+      try { names = fs.readdirSync(dir); } catch (error) { if (strict) throw error; return; }
       for (const rawName of names) {
         const name = rawName.normalize("NFC");
         if (isIgnoredName(name) || isConflictName(name)) continue;
         const full = join(dir, rawName);
         let st;
-        try { st = fs.lstatSync(full, { bigint: true }); } catch { continue; }
+        try { st = fs.lstatSync(full, { bigint: true }); } catch (error) { if (strict) throw error; continue; }
         if (st.isSymbolicLink()) continue;
         const relPath = prefix ? `${prefix}/${name}` : name;
         if (seen.has(relPath)) continue;
@@ -3669,15 +3669,22 @@ export function createSpaceFiles(db, options = {}) {
 
   const cloudHashes = new Map();
   async function spaceIndex(parent, forCloud = false) {
-    const files = [];
+    const files = [], scanned = new Set(), unavailable = new Set();
     for (const space of sql.all`SELECT * FROM lib_spaces WHERE folderName IS NOT NULL`) {
       const binding = effectiveBinding(space);
-      if (!isLocalHost(binding.storageHostId) || !roots.has(binding.storageRootId)) continue;
-      if (!isSameOrInside(roots.get(binding.storageRootId).path, parent)) continue;
+      if (!isLocalHost(binding.storageHostId)) continue;
+      const root = roots.get(binding.storageRootId);
+      if (root && !isSameOrInside(root.path, parent)) continue;
       let spaceDir;
-      try { ({ spaceDir } = resolveSpaceDir(space)); }
-      catch (error) { if (error.status === 404) continue; throw error; }
-      reconcileSpace(space);
+      try {
+        ({ spaceDir } = resolveSpaceDir(space));
+        reconcileSpace(space, { strict: true });
+      } catch (error) {
+        if (error.status !== 404 && error.status !== 503 && error.code !== "ENOENT") throw error;
+        unavailable.add(space.id);
+        continue;
+      }
+      scanned.add(space.id);
       for (const row of sql.all`SELECT relPath,itemId,revisionId,sha256,diskMtimeNs,diskSize,dataless FROM lib_space_files
           WHERE spaceId=${space.id} AND deleted=0`) {
         const { relPath, itemId, revisionId } = row;
@@ -3703,7 +3710,7 @@ export function createSpaceFiles(db, options = {}) {
           ...(row.dataless ? { dataless: true } : forCloud && { cloud: [path, row.diskSize, cloudHashes.get(sha256)] }) });
       }
     }
-    return files;
+    return { files, scanned, unavailable };
   }
 
   function pendingRestore(spaceId) {

@@ -2,7 +2,7 @@
 // Recovery points on a storage host. The backup root and the library root sit side by side in one synchronized
 // folder. Every object is named after its content and never changes. A point is a manifest of the objects it needs,
 // so sync may deliver them in any order and an earlier point stays whole while the next one arrives.
-import { createHash } from "node:crypto";
+import { createHash, hash } from "node:crypto";
 import { basename, dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
@@ -176,16 +176,25 @@ export function createBackupPoints(db, { backupRoots, libraryRoots, verify, lock
 
   async function read(ids, what, name) {
     const at = folders(ids);
-    if (what === "spaceIndex") return spaceIndex(dirname(at.backup.realPath));
+    if (what === "spaceIndex") {
+      const { files, unavailable } = await spaceIndex(dirname(at.backup.realPath));
+      // A temporarily missing volume must not erase the only mapping from the next point.
+      if (unavailable.size) {
+        const previous = (await pointsOf(at)).at(-1)?.value;
+        for (const row of previous?.spaceFiles ?? []) {
+          if (unavailable.has(row.spaceId)) files.push({ ...row, unavailable: true });
+        }
+      }
+      return files;
+    }
     if (what === "point") return (await manifest(at, name)).value;
     const held = (await entries(at)).map(entry => ({ ...entry, checked: intact(entry) })).filter(entry => entry.checked);
     check(what === "state" || what === "hashes", 400, "Unknown backup reading.");
     const present = new Map(held.map(entry => [entry.kind + "/" + entry.name, entry]));
     const points = what === "hashes" ? [{ name, ...await manifest(at, name) }] : await pointsOf(at);
-    const spaces = new Map();
-    if (points.some(point => point.value.spaceFiles?.length)) {
-      for (const row of await spaceIndex(dirname(at.backup.realPath), what === "hashes")) spaces.set(row.syncHash, row);
-    }
+    const index = points.some(point => point.value.spaceFiles?.length)
+      ? await spaceIndex(dirname(at.backup.realPath), what === "hashes") : null;
+    const spaces = new Map(index?.files.map(row => [row.syncHash, row]));
     // Count from the manifest. Listing only what survived silently drops lost objects.
     function inventory({ name, needs, value }) {
       const rows = [...needs, "points/" + name].map(key => {
@@ -194,7 +203,9 @@ export function createBackupPoints(db, { backupRoots, libraryRoots, verify, lock
       });
       for (const row of value.spaceFiles ?? []) {
         const local = spaces.get(row.syncHash);
-        rows.push(!local?.dataless && row.sha256 && local?.sha256 === row.sha256 ? local.cloud ?? true : undefined);
+        // Space folders are mutable. A completed scan distinguishes a move or deletion from a missing mount.
+        if (!local && index.scanned.has(row.spaceId)) continue;
+        rows.push(local && !local.dataless ? local.cloud ?? true : undefined);
       }
       return rows;
     }
@@ -202,7 +213,9 @@ export function createBackupPoints(db, { backupRoots, libraryRoots, verify, lock
     const names = kind => held.filter(entry => entry.kind === kind).map(entry => entry.name);
     const legacy = await fs.promises.readdir(join(at.backup.realPath, "threads")).catch(missing) ?? [];
     return { folders: { backup: basename(at.backup.realPath), library: basename(at.library.realPath) },
-      points: points.map(point => ({ name: point.name, missing: inventory(point).filter(row => !row).length })),
+      points: points.map(point => ({ name: point.name, missing: inventory(point).filter(row => !row).length,
+        // In manifest order, so only a change to the files checked for this point expires the daily check.
+        spaceStamp: hash("sha256", JSON.stringify(point.value.spaceFiles?.map(row => spaces.get(row.syncHash)?.sha256) ?? [])) })),
       databases: names("databases"), conversations: names("conversations"),
       files: held.filter(entry => entry.kind === "files").map(entry => [entry.name, entry.size]),
       legacy: legacy.map(file => /^([a-f0-9]{64})\.json$/.exec(file)?.[1]).filter(Boolean) };

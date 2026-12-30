@@ -193,6 +193,76 @@ for (const local of [false, true]) test(`Space document links survive a folder-o
   await assert.rejects(read(moved.itemId));
 });
 
+test("synchronized edits, moves and removals keep recovery points current", async t => {
+  const w = world(t, { local: true }), sp = w.lib.space("personal");
+  const folder = w.nas.ensureSpaceFolder(sp);
+  for (const name of ["plan.md", "old.md", "move.md"]) await w.nas.write(sp, name, { text: "original" });
+  await w.run();
+  const check = async () => {
+    w.pass(3_600_001);
+    const { points, error } = await w.run();
+    assert.equal(error, null);
+    assert.deepEqual([points.missing, points.cloud.missing, points.cloud.at], [0, 0, points.at]);
+    return points.at;
+  };
+  w.sync();
+  const first = await check();
+  fs.writeFileSync(join(folder, "plan.md"), "revision");
+  fs.unlinkSync(join(folder, "old.md"));
+  fs.renameSync(join(folder, "move.md"), join(folder, "moved.md"));
+  w.sync();
+  assert.equal(await check(), first);
+
+  // The host changed again but OneDrive still has the preceding bytes.
+  fs.writeFileSync(join(folder, "plan.md"), "unsynced");
+  w.pass(3_600_001);
+  const lag = (await w.run()).points;
+  assert.deepEqual([lag.missing, lag.cloud.missing, lag.cloud.at], [0, 1, null]);
+  w.sync();
+  assert.equal(await check(), first);
+
+  let previous = first;
+  for (let i = 0; i < 5; i++) {
+    w.pass();
+    const current = (await w.run()).points;
+    assert.equal(current.cloud.at, previous);
+    assert.ok(current.at > previous);
+    assert.deepEqual(w.points().map(p => Date.parse(p.createdAt)), [previous, current.at]);
+    w.sync();
+    fs.writeFileSync(join(folder, "plan.md"), "revision " + i);
+    w.sync();
+    previous = await check();
+    assert.deepEqual(w.points().map(p => Date.parse(p.createdAt)), [current.at]);
+  }
+});
+
+test("an unavailable Space folder or storage root does not look like a file removal", async t => {
+  const w = world(t, { local: true }), sp = w.lib.space("personal");
+  const folder = w.nas.ensureSpaceFolder(sp);
+  await w.nas.write(sp, "plan.md", { text: "plan" });
+  await w.run();
+  w.sync();
+  w.pass(3_600_001);
+  let whole = (await w.run()).points.cloud.at;
+  assert.ok(whole);
+  for (const path of [folder, dirname(folder)]) {
+    fs.renameSync(path, path + "-offline");
+    w.pass(3_600_001);
+    const missing = (await w.run()).points;
+    assert.deepEqual([missing.missing, missing.cloud.at], [1, null]);
+    w.pass();
+    const next = await w.run();
+    assert.equal(next.points.missing, 1);
+    assert.ok(w.points().some(point => Date.parse(point.createdAt) === whole));
+    fs.renameSync(path + "-offline", path);
+    w.sync();
+    w.pass(3_600_001);
+    const back = (await w.run()).points;
+    assert.deepEqual([back.missing, back.cloud.at], [0, back.at]);
+    whole = back.at;
+  }
+});
+
 test("a delayed Space folder keeps the point incomplete and registration can resume", async t => {
   const w = world(t), sp = w.lib.space("personal");
   await w.nas.ensureSpace(sp, { exclusive: false });

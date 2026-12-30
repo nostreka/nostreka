@@ -511,10 +511,16 @@ for (const web of [false, true]) test(`a new conversation reuses an older versio
   assert.deepEqual(reads, []);
   const image = { name: "photo.png", mime: "image/png", base64: "YQ==" };
   await app.call("pick", "send", { text: "Compare", ...(web ? { files: [image], revisions: [revision] } :
-    { files: [image, { revision }] }) });
+    { files: [image, { revision }] }), selected: [{ name: "original.pdf", space: "personal", collection: "delivery", itemId: "item", revisionId: "first", version: 1, attached: true },
+    { name: "Umowy/najem.md", space: "personal", collection: "folder", revisionId: "folder-1", attached: false }] });
   assert.deepEqual(reads, [{ id: "item", versionId: "first" }]);
   assert.deepEqual(created[0].initialMessage.attachments.map(({ name, reuse }) => [name, reuse]),
     [["photo.png", undefined], ["original.pdf", { itemId: "item", revisionId: "first" }]]);
+  // The agent learns which versions these are. A file from a folder stays where it is.
+  const { context: { records: [{ kind, label, payload }] } } = created[0].initialMessage;
+  assert.deepEqual([kind, label, payload.text], ["selection", "Selected files", "Umowy/najem.md"]);
+  assert.deepEqual(payload.files.map(file => [file.itemId, file.revisionId, file.attached]), [["item", "first", true], [undefined, "folder-1", false]]);
+  await assert.rejects(app.call("pick", "send", { text: "Again", selected: [{ name: "x", space: "gone", collection: "folder", revisionId: "1" }] }), { status: 409 });
 });
 
 // Catches the desktop app sending only the names of the photos it takes along from an imported chat.

@@ -10,6 +10,7 @@ const words = text => text.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase(
 
 export const folderKey = path => "folder:" + path;
 export const savedKey = id => "saved:" + id;
+export const projectKey = (spaceId, path) => JSON.stringify([spaceId, path]);
 
 const folderFile = (spaceId, entry) => ({ key: folderKey(entry.path), kind: "folder", spaceId, name: entry.name, path: entry.path,
   revisionId: entry.revisionId, at: entry.mtimeMs, size: entry.size, entry });
@@ -30,7 +31,7 @@ export function collection({ space, projects = [], listing, library = [], docume
   // The library also lists what it knows from folders. The folder itself answers for this Space, so only the projects count here.
   const others = new Map([...library.filter(inFolder).map(item => ({ spaceId: item.spaceId, name: item.title, revisionId: item.revisionId, updatedAt: item.createdAt })),
     ...documents].filter(row => names.has(row.spaceId)).map(row => {
-    const key = JSON.stringify([row.spaceId, row.name]);
+    const key = projectKey(row.spaceId, row.name);
     return [key, { key, kind: "project", spaceId: row.spaceId, project: names.get(row.spaceId), name: row.name.split("/").at(-1), path: row.name,
       revisionId: row.revisionId, at: Date.parse(row.updatedAt) }];
   }));
@@ -80,7 +81,9 @@ export function selection(changed, initial = []) {
       changed();
     },
     clear() { chosen.clear(); changed(); },
-    // What is gone from a complete list cannot stay chosen.
-    keep(keys) { for (const key of [...chosen.keys()]) if (!keys.has(key)) chosen.delete(key); },
+    // Another version of a file that is chosen already takes its place.
+    change(file) { if (chosen.has(file.key)) { chosen.set(file.key, file); changed(); } },
+    // What is gone from a complete list cannot stay chosen. The list says nothing about files found elsewhere.
+    keep(keys) { for (const [key, file] of [...chosen]) if (!keys.has(key) && !file.outside) chosen.delete(key); },
   };
 }

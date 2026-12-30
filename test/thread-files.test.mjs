@@ -294,6 +294,12 @@ test("people and agents find the same exact photo by a live message, until the s
   assert.equal(previous.match.kind, "previousName");
   assert.equal(previous.fileRef.currentRevisionId, next.fileRef.revisionId);
   assert.equal(previous.revisionId, revisionId);
+  // A device that found the message on a computer of its own only learns which versions it may see.
+  const known = params => w.call("fileSearch", { visibleThreads: [], ...params }).then(page => page.items.map(item => item.revisionId));
+  assert.deepEqual(await known({ revisionIds: [revisionId, "unknown"] }), [revisionId]);
+  assert.deepEqual((await known({ revisionIds: [revisionId, next.fileRef.revisionId] })).sort(), [revisionId, next.fileRef.revisionId].sort());
+  assert.deepEqual(await known({ revisionIds: [revisionId], query: "dom" }), []);
+  await assert.rejects(known({ revisionIds: [revisionId], path: "" }), { status: 400 });
   const split = await w.call("separateFile", { id, revisionId, operationId: "correction-1" });
   const page = await search("", { limit: 1 });
   assert.equal(page.nextOffset, 1);
@@ -383,7 +389,9 @@ test("hidden Spaces supply neither results nor gaps, even for an agent asking fo
   assert.deepEqual(page.items, []);
   assert.equal(page.nextOffset, null);
   assert.ok(page.gaps.every(row => row.spaceId !== hidden));
-  assert.equal((await w.call("fileSearch", { query: "private" }, hidden)).items.length, 1);
+  const { items: [item] } = await w.call("fileSearch", { query: "private" }, hidden);
+  assert.ok(item);
+  assert.deepEqual((await w.call("spaceFilesDelivery", { ...input, query: "", revisionIds: [item.revisionId] })).items, []);
 });
 
 test("history waits for a remote parent at begin and commit and follows its Space", async t => {

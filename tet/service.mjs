@@ -2061,7 +2061,7 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
           return [{ spaceId, issue: ref, title: shown(spaceId) ? title : undefined, ...(threadIds && { threadIds }),
             ...(closed && { closed }), ...(accept && { accept }) }];
         };
-        return changedParts({ owner, homeEnvironmentId: contactId, tetOnly: contactOnly, postCheckpoints: true, tetQuestions: true, continuationsFollow: true, fileRefVersion,
+        return changedParts({ owner, homeEnvironmentId: contactId, tetOnly: contactOnly, postCheckpoints: true, tetQuestions: true, continuationsFollow: true, fileRefVersion, fileSearchVersion: 1,
           ...(deliveries && { fileDeliveryVersion: 1, savedChunkVersion: 1 }), spaces, handoffs, assignments, history, files,
           defaultStorageHostId: lib.spaceFiles?.getDefaultBinding().storageHostId,
           canManageStorage: ownerRequest, guidanceSync: ownerRequest && work.syncOptions()
@@ -2133,7 +2133,8 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
       }
       case "askMemory": return memoryContext(await memory.ask(s, p.question, { thread: p.thread, visibleThreads: p.visibleThreads, signal }));
       case "fileSearch": {
-        const visible = ref => ref.source !== "seszat" || (ownerRequest && (!p.visibleThreads ||
+        // A device lists the threads it can open. Tet's own conversation comes with the home.
+        const visible = ref => ref.source !== "seszat" || (ownerRequest && (!p.visibleThreads || conversation.isContact(ref) ||
           p.visibleThreads.some(row => row.environmentId === ref.environmentId && row.threadId === ref.threadId)));
         const scope = fileScope(() => lib.spaces().find(row => row.id === s), p, visible);
         return searchFiles(scope, { ...p, thread: p.thread && { environmentId: homeEnvironmentId, ...p.thread } }, signal);

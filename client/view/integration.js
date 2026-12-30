@@ -507,3 +507,10 @@ export function snoozeChoices(presets, locale, pl) {
   }
   return [...choices.values()].sort((a, b) => a.wake - b.wake);
 }
+
+// A version chosen in Files is in a draft only once.
+export const chosenKey = ({ spaceId, itemId, path, revisionId }) => JSON.stringify([spaceId, itemId ?? path, revisionId]);
+export function addChosen(files = [], added) {
+  const known = new Set(files.filter(file => file.revision).map(file => chosenKey(file.revision)));
+  return [...files, ...added.filter(file => !known.has(chosenKey(file.revision)))];
+}

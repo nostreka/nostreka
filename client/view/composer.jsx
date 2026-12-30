@@ -3,11 +3,13 @@ import { useCallback, useImperativeHandle, useLayoutEffect, useRef, useState } f
 import { AppWindow, ChevronLeft, ChevronRight, FileText, Layers, MapPin, NotebookText, Trash2, X } from "lucide-react";
 import { ComposerFrame } from "../t3/ComposerFrame.jsx";
 import { ComposerPrimaryActions } from "../t3/ComposerPrimaryActions.jsx";
-import { button, dialog, el, flash, hostError, noConfirmation, report, request, run, sendLater, t } from "./ui.js";
+import { flash, hostError, noConfirmation, report, request, run, sendLater, t } from "./ui.js";
 import { fileLabel, previewFile } from "./content.js";
-import { readFile } from "./file-links.js";
+import { readFile, threadFiles } from "./file-links.js";
 import { chooseSpace, currentSpace, onlySpaces } from "./spaces.js";
-import { spaceLabel } from "./integration.js";
+import { addChosen, spaceLabel } from "./integration.js";
+import { chosenDraft, fromSelected, splitChosen } from "../chosen-files.mjs";
+import { chooseFiles } from "./file-picker.js";
 import { guidanceAction } from "./guidance.js";
 import { useDictation } from "./dictation.jsx";
 import { useFiles } from "./files.js";
@@ -199,14 +201,16 @@ export function Composer({ ref, state, pro, history, sent, preview, onPoint, jum
   const hasContext = !!(draft.reply || draft.quote || files.length || (draft.source && include));
   const empty = !draft.text.trim() && !hasContext;
   const destination = state.spaceMove ?? state;
-  const canAttachRevision = destination.canAttachRevision;
+  const { canAttachRevision, canChooseFiles } = destination;
   const composing = tet || (!state.threadId && !state.recordKind);
   const space = composing && currentSpace(state);
   const missingSpace = composing && destination.spaceId && destination.spaceId !== "personal" && !space;
   const showSpace = composing && (missingSpace || space && (space.archived || space.id !== "personal" ||
     onlySpaces(destination.spaces).filter(s => !s.archived).length > 1));
   const problem = (missingSpace && t("Space unavailable. Choose another Space.", "Space niedostępny. Wybierz inny Space.")) ||
-    fileError(files, web) || (draft.text.length > 120000 && t("Shorten your message to 120,000 characters.", "Skróć wiadomość do 120 000 znaków."));
+    fileError(files, web) ||
+    !state.canReferenceFiles && splitChosen(files, destination).selected.some(row => !row.attached) &&
+      t("Update Nostreka AI on this computer to ask about the chosen files.", "Zaktualizuj Nostreka AI na tym komputerze, żeby zapytać o wybrane pliki.") || (draft.text.length > 120000 && t("Shorten your message to 120,000 characters.", "Skróć wiadomość do 120 000 znaków."));
   const focus = useCallback(() => prompt.current?.focus(), []);
   const pending = useRef(null);
   // Only errors marked `offline` are out of date once the connection returns. An unknown outcome still needs checking.
@@ -257,33 +261,20 @@ export function Composer({ ref, state, pro, history, sent, preview, onPoint, jum
     change({ files: files.filter(f => f.id !== file.id) });
   }
   function attachRevision({ spaceId, itemId, revisionId, name }) {
-    if (!canAttachRevision || spaceId !== destination.spaceId || !itemId || !revisionId || !name ||
-        blocked || submitting.current || adding) return false;
-    const current = latest.current.files ?? [];
-    if (!current.some(f => f.revision?.revisionId === revisionId && f.revision.itemId === itemId && f.revision.spaceId === spaceId))
-      change({ files: [...current, { id: crypto.randomUUID(), name, mime: "application/octet-stream",
-        revision: { spaceId, itemId, revisionId } }] });
+    if (!canAttachRevision || spaceId !== destination.spaceId || !itemId || !revisionId || !name) return false;
+    return attachChosen([chosenDraft({ spaceId, itemId, revisionId, name, collection: "delivery" })]);
+  }
+  function attachChosen(chosen) {
+    if (blocked || submitting.current || adding) return false;
+    change({ files: addChosen(latest.current.files, chosen) });
     focus();
     return true;
   }
-  async function chooseRevision() {
-    const items = await request("library");
-    const choices = el("div", "stack");
-    for (const item of items) {
-      if (item.spaceId !== destination.spaceId || item.fileRef?.delivery !== "confirmed") continue;
-      for (const version of item.versions) {
-        const name = version.name + " · " + (version.version ? "v" + version.version : new Date(version.createdAt).toLocaleString());
-        const revision = { itemId: item.id, revisionId: version.id, spaceId: item.spaceId };
-        choices.append(button(name, () => {
-          box.close();
-          if (!attachRevision({ ...revision, name }))
-            flash(t("Couldn’t attach this version.", "Nie udało się dołączyć tej wersji."));
-        }, "choice"));
-      }
-    }
-    if (!choices.childElementCount) return flash(t("No files available.", "Brak dostępnych plików."));
-    const box = dialog(t("Choose a version", "Wybierz wersję"), choices);
-  }
+  const chooseRevision = () => chooseFiles({ spaceId: destination.spaceId ?? "personal", spaces: destination.spaces ?? [],
+    thread: threadFiles(state), everywhere: tet, searches: !!canChooseFiles,
+    add(chosen) {
+      if (!attachChosen(chosen)) flash(t("Couldn’t attach these files.", "Nie udało się dołączyć tych plików."));
+    } });
   async function add(incoming) {
     if (blocked) return setError({ offline: t("Reconnect before attaching files.", "Połącz się ponownie, żeby dołączyć pliki.") });
     const warning = fileError([...files, ...incoming], web);
@@ -342,6 +333,8 @@ export function Composer({ ref, state, pro, history, sent, preview, onPoint, jum
       }
       if (!restored) return setError(queuedRunId ?
         t("Withdrawn. Your current draft was kept.", "Wycofano. Bieżący szkic pozostał bez zmian.") : occupied);
+      const pointed = fromSelected(message.selected);
+      if (pointed.length) change({ files: addChosen(latest.current.files, pointed) });
       // Save the complete draft before irreversibly discarding any history.
       if (rewind !== undefined) {
         const { runId, latestRunId, checkpointId } = message.rewind;
@@ -397,7 +390,8 @@ export function Composer({ ref, state, pro, history, sent, preview, onPoint, jum
       return requestAnimationFrame(focus);
     }
     const sentDraft = latest.current;
-    const payload = { ...sentDraft, text, queue, targetRunId: queue ? undefined : steer, freshContext: fresh };
+    // The agent learns which version each chosen file is. Those that cannot travel again go along as references.
+    const payload = { ...sentDraft, ...splitChosen(sentDraft.files, { canAttachRevision, spaceId: destination.spaceId }), text, queue, targetRunId: queue ? undefined : steer, freshContext: fresh };
     if (!include) delete payload.source;
     setError("");
     submitting.current = true;
@@ -539,7 +533,7 @@ export function Composer({ ref, state, pro, history, sent, preview, onPoint, jum
           {files.map(file => <div key={file.id} className={"draft-file row" + (file.missing ? " warning" : "")} title={fileLabel(file)}>
             {imageType(file.mime) && !file.missing ? <button className="preview-draft" onClick={() => setPreviewId(file.id)}
               aria-label={t("Preview ", "Podgląd ") + file.name}><Thumbnail file={file} draft /></button> :
-              <><FileText /><span className="grow truncate">{fileLabel(file)}</span></>}
+              <><FileText /><span className="grow truncate">{fileLabel(file)}{file.revision?.version ? " · v" + file.revision.version : ""}</span></>}
             <Tool icon={X} label={t("Remove ", "Usuń ") + file.name}
               action={() => { removeFile(file); focus(); }} />
           </div>)}
@@ -561,8 +555,8 @@ export function Composer({ ref, state, pro, history, sent, preview, onPoint, jum
       onOpenPicker: () => { flushDraft(); return request("attach"); },
       alternateSend: canQueue && steer && !empty && !disabled && !problem && !unavailable ?
         () => submit(undefined, true) : undefined,
-      more: (canAttachRevision || guidance || (tet && !web)) ? <>
-        {canAttachRevision && <Tool role="menuitem" icon={FileText} label={t("Choose from Files", "Wybierz z Plików")}
+      more: (canChooseFiles || canAttachRevision || guidance || (tet && !web)) ? <>
+        {(canChooseFiles || canAttachRevision) && <Tool role="menuitem" icon={FileText} label={t("Choose from Files", "Wybierz z Plików")}
           action={chooseRevision}>{t("Choose from Files", "Wybierz z Plików")}</Tool>}
         {guidance ? <GuidanceButton state={state} editor={guidance} disabled={sending || choosing} /> :
         tet && !web ? <Tool role="menuitem" icon={AppWindow} label={t("Attach from this page", "Dołącz z tej strony")}

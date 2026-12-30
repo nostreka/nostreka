@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { randomUUID } from "node:crypto";
 import { busy, checkReplyModel, contextMessage, fail, granted, liveRef, online, refuseTaken, send } from "../shared/seszat.mjs";
-import { jobRef, wireRef } from "../shared/file-ref.mjs";
+import { jobRef, selectedFiles, wireRef } from "../shared/file-ref.mjs";
 import { readHosts } from "../shared/transport.mjs";
 import { belongsToThread, outgoing, replySelection } from "../client/transcript.mjs";
 import { listThreads } from "./lineage.mjs";
@@ -314,8 +314,9 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
     const { commandId, origin, quote, source, preview, files = [] } = params;
     const reply = kind === "work" ? undefined : replySelection(params.reply);
     if (params.reply != null && !reply) fail(400, "Select a message to reply to.");
+    const selected = kind === "work" ? undefined : selectedFiles(params.selected);
     let { text = "" } = params;
-    if (typeof text !== "string" || !(text.trim() || files.length || quote || reply)) fail(400, "Your message is empty.");
+    if (typeof text !== "string" || !(text.trim() || files.length || quote || reply || selected)) fail(400, "Your message is empty.");
     if (kind === "tet") text = text.trim();
     const targetRunId = kind === "archive" ? params.targetRunId : undefined;
     const asking = params.askMemory;
@@ -381,6 +382,7 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
       context.push(["selection", "Shared selection", { text: quote || "", ...(source && { source }) }]);
     }
     if (preview) context.push(["selection", "Preview feedback", preview]);
+    if (selected) context.push(selected);
     if (kind === "work" && params.requireResult) text = workBrief(text, messageId, files, params.consultation, s);
     const message = contextMessage(text, context);
     if (kind === "work" && params.requireResult) message.outputSchema = reportSchema;

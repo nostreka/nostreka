@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { button, confirm, date, dialog, el, field, hostError, icon, locale, notice, report, request, t, tool } from "./ui.js";
-import { collection, folderKey, match, savedKey, selection, series, sorted } from "./file-collection.js";
+import { collection, folderKey, match, projectKey, savedKey, selection, series, sorted } from "./file-collection.js";
+import { chosenFile, draftOf, findFiles, foundFile, foundKey, gapText, reason, scopeKey, scopeSelect } from "./file-finder.js";
 import { childPath, parentPath } from "./space-path.js";
 import { downloadStream } from "../space-download.mjs";
 import { createLink, showLinks } from "./space-links.js";
@@ -139,10 +140,18 @@ function compare(conflict, entries) {
 
 const pageSize = 100;
 
+// Where the person was in Files before a message or a new thread opened from there. Coming back uses it once.
+const left = new Map();
+export function forgetFilePlaces() { left.clear(); }
+
 // `projects` gives the projects of this Space and `all` the Spaces, on the page of every Space. `pane` holds the reader.
 // `about` tells where the files are kept. `keepsDeliveries` says that the home keeps the files of conversations.
-export function spaceFiles(container, space, { folder: initial, fileList, pane, refreshStorage = () => {}, projects = () => [], all, about, keepsDeliveries,
+export function spaceFiles(container, space, { folder: initial, fileList, pane, refreshStorage = () => {}, projects = () => [], all, about, keepsDeliveries, searches, parent, thread = () => {}, access, holder = id => id,
   moved = () => {} } = {}) {
+  const spot = all ? "all" : space.id;
+  const before = left.get(spot);
+  left.delete(spot);
+  if (!fileList && before?.access === access) fileList = before;
   const filter = field("");
   filter.type = "search";
   filter.value = fileList?.filter ?? "";
@@ -164,12 +173,81 @@ export function spaceFiles(container, space, { folder: initial, fileList, pane, 
   const area = el("div", "stack file-area", actions, crumbs, status, gaps, conflicts, picked, places, heading, table);
   container.replaceChildren(area);
   let undoPath;
-  let folder = initial ?? "", listing, library, documents, generation = 0, uploading = false, limit = fileList?.limit ?? pageSize;
+  let folder = initial ?? fileList?.folder ?? "", listing, library, documents, generation = 0, uploading = false, limit = fileList?.limit ?? pageSize;
   // Recent files start with the newest, a folder with the first name.
   let order = fileList?.order, direction = fileList?.direction, wanted = fileList?.open;
   const expanded = new Set(fileList?.expanded);
   const chosen = selection(() => drawChosen(), fileList?.chosen);
   let reader, opened, version, shownRows = [];
+  // What the home found, for the words and the scope it was asked about. The names on the page answer meanwhile.
+  const here = () => folder ? { kind: "folder", path: folder, name: t("This folder", "Ten folder") } : all ? { kind: "all", name: t("All Spaces", "Wszystkie Spaces") } :
+    { kind: "here", name: parent ? t("This project", "Ten projekt") : t("This Space", "Ten Space") };
+  let scope = fileList?.scope ?? here(), found, finding, searchTimer, searchError, lookups = 0;
+  const scoped = () => scopeKey(scope) !== scopeKey(here());
+  const scopes = () => [here(), ...(thread() ? [{ ...thread(), kind: "thread", name: t("This conversation", "Ta rozmowa") }] : []),
+    ...(folder ? [{ kind: "space", id: space.id, name: space.name }] : []), ...(parent ? [{ kind: "space", id: parent.id, name: parent.name }] : []),
+    ...(all ? [] : [{ kind: "all", name: t("All Spaces", "Wszystkie Spaces") }]),
+    ...projects().map(({ id, name }) => ({ kind: "project", id, name }))];
+  const scopeBox = el("span", "file-scope-box");
+  actions.append(scopeBox);
+  function drawScope() {
+    if (!searches) return;
+    const options = scopes();
+    if (!options.some(option => scopeKey(option) === scopeKey(scope))) options.push(scope);
+    const at = scopeBox.contains(document.activeElement);
+    scopeBox.replaceChildren(...(options.length > 1 ? [scopeSelect(options, scope, next => { scope = next; limit = pageSize; found = undefined; look(0); render(); })] : []));
+    if (at) scopeBox.firstChild?.focus({ preventScroll: true });
+  }
+  const asks = () => !!searches && (!!filter.value.trim() || scoped());
+  // Late answers belong to words that are gone.
+  function look(delay = 250) {
+    clearTimeout(searchTimer);
+    const current = ++lookups;
+    searchError = undefined;
+    finding = asks();
+    if (!finding) { found = undefined; return drawGaps(); }
+    searchTimer = setTimeout(() => void lookUp(current), delay);
+    drawGaps();
+  }
+  async function lookUp(current, offset = 0) {
+    const query = filter.value.trim();
+    try {
+      const result = await findFiles({ query, scope, offset });
+      if (current !== lookups || !area.isConnected) return;
+      if (offset) result.items = [...found.items, ...result.items];
+      if (offset) result.gaps = [...found.gaps, ...result.gaps], result.missed = found.missed, result.early = found.early, result.incomplete ||= found.incomplete;
+      found = { ...result, query };
+    } catch (error) {
+      if (current !== lookups || !area.isConnected || error.name === "AbortError") return;
+      searchError = error;
+    }
+    finding = false;
+    render();
+    drawGaps();
+  }
+  const spaceNames = () => new Map([[space.id, space.name], ...(parent ? [[parent.id, parent.name]] : []), ...projects().map(({ id, name }) => [id, name]),
+    ...(all ? all().map(({ id, name }) => [id, name]) : [])]);
+  let loadGaps = "";
+  function drawGaps() {
+    const names = spaceNames();
+    const text = asks() ? searchError ? t("Files could be searched only by the names on this page. ", "Udało się przeszukać tylko nazwy z tej strony. ") + hostError(searchError.message) :
+      found ? gapText(found, id => names.get(id)) : "" : "";
+    gaps.replaceChildren(...(text ? [text + " ", button(t("Retry", "Spróbuj ponownie"), () => look(0), "accent")] : loadGaps ? [loadGaps] : []));
+  }
+  // What the search found joins the files of the page. The same file appears once, with the version that matched.
+  function listed(query) {
+    const own = files();
+    if (!asks()) return own.filter(file => !query || match(file, query));
+    const known = new Map(own.map(file => [file.key, file])), names = spaceNames(), rows = new Map();
+    const inScope = file => !scoped() || scope.kind === "all" || (scope.kind === "project" ? file.spaceId === scope.id : scope.kind === "space" && scope.id === file.spaceId);
+    if (query || scope.kind === "project") for (const file of own) if (inScope(file) && (!query || match(file, query))) rows.set(file.key, file);
+    for (const item of found?.items ?? []) {
+      if (item.kind === "folder" || (scope.kind === "folder" && item.spaceId !== space.id)) continue;
+      const key = foundKey(item, all ? undefined : space.id);
+      rows.set(key, foundFile(item, { spaceId: all ? undefined : space.id, project: names.get(item.spaceId), known: known.get(key) }));
+    }
+    return [...rows.values()];
+  }
   // Only what the person opened or closed lasts.
   const unfolded = {};
   const home = () => !folder;
@@ -182,9 +260,13 @@ export function spaceFiles(container, space, { folder: initial, fileList, pane, 
       order = direction = undefined;
       limit = pageSize;
       listing = null;
+      folder = path;
+      scope = here();
     }
     folder = path;
     drawPath();
+    drawScope();
+    look(0);
     if (!listing) {
       conflicts.replaceChildren();
       heading.replaceChildren();
@@ -226,11 +308,12 @@ export function spaceFiles(container, space, { folder: initial, fileList, pane, 
         table.replaceChildren(el("p", "warning", hostError(broken.message)), button(t("Retry", "Spróbuj ponownie"), () => load(), "secondary"));
       else render();
     }
-    gaps.replaceChildren(...[broken && !home() ? "" : broken ? t("The folders of this Space couldn’t be loaded. ", "Nie udało się wczytać folderów tego Space. ") + hostError(broken.message) :
+    loadGaps = [broken && !home() ? "" : broken ? t("The folders of this Space couldn’t be loaded. ", "Nie udało się wczytać folderów tego Space. ") + hostError(broken.message) :
       failed.length || listing?.nestedTruncated ? t("Not every file could be loaded, so something can be missing here.", "Nie wszystkie pliki udało się wczytać, więc czegoś może tu brakować.") :
       !path && listing && !listing.nested && listing.entries.some(entry => entry.kind === "directory") ?
         t(`Files in subfolders aren’t included until Nostreka on ${computerName()} is updated.`,
-          `Bez plików z podfolderów, dopóki Nostreka na komputerze ${computerName()} nie zostanie zaktualizowana.`) : ""].filter(Boolean));
+          `Bez plików z podfolderów, dopóki Nostreka na komputerze ${computerName()} nie zostanie zaktualizowana.`) : ""].filter(Boolean).join(" ");
+    drawGaps();
     if (!broken && !failed.length && home() && !listing?.nestedTruncated) chosen.keep(new Set(files().map(file => file.key)));
     if (listing || all) render();
     if (wanted) {
@@ -244,13 +327,13 @@ export function spaceFiles(container, space, { folder: initial, fileList, pane, 
     }
   }
 
-  const files = () => all ? (documents ?? []).map(row => ({ key: JSON.stringify([row.spaceId, row.name]), kind: "space", spaceId: row.spaceId,
+  const files = () => all ? (documents ?? []).map(row => ({ key: projectKey(row.spaceId, row.name), kind: "space", spaceId: row.spaceId,
     project: all().find(({ id }) => id === row.spaceId)?.name, name: row.name, path: row.name, revisionId: row.revisionId, at: Date.parse(row.updatedAt) })) :
     collection({ space, projects: projects(), listing, ...(home() && { library, documents }) });
 
   function drawPath() {
     crumbs.hidden = home();
-    filter.placeholder = filter.ariaLabel = all ? t("Filter recent documents and Spaces", "Filtruj ostatnie dokumenty i Spaces") : home() ? t("Search files", "Szukaj w plikach") : t("Filter this folder", "Filtruj ten folder");
+    filter.placeholder = filter.ariaLabel = all && !searches ? t("Filter recent documents and Spaces", "Filtruj ostatnie dokumenty i Spaces") : home() || searches ? t("Search files", "Szukaj w plikach") : t("Filter this folder", "Filtruj ten folder");
     let parent = "";
     const names = folder ? folder.split("/") : [];
     crumbs.replaceChildren(button(t("Files", "Pliki"), () => load(""), "accent"), ...names.flatMap(name => {
@@ -270,8 +353,8 @@ export function spaceFiles(container, space, { folder: initial, fileList, pane, 
   }
 
   // The list as it stands, for the way back from a full page.
-  const place = () => ({ folder, filter: filter.value, order, direction, limit, expanded: [...expanded], scroll: scroller()?.scrollTop,
-    chosen: chosen.files(), open: opened && { key: opened.key, versionId: version } });
+  const place = () => ({ access, scope, folder, filter: filter.value, order, direction, limit, expanded: [...expanded], scroll: scroller()?.scrollTop,
+    chosen: chosen.files(), open: opened && { key: opened.key, versionId: version, file: opened.outside ? opened : undefined } });
   const scroller = () => area.closest?.(".scroll");
 
   const computerName = () => listing?.computer?.name || t("the storage computer", "komputerze z plikami");
@@ -770,12 +853,16 @@ export function spaceFiles(container, space, { folder: initial, fileList, pane, 
   // One menu for a file, wherever it is listed. A folder has only the actions of its entry.
   function actionsFor(file) {
     const { entry } = file;
-    if (file.kind === "project") return [[t("Open in the project", "Otwórz w projekcie"), () => openPage(file), "open"]];
-    if (file.kind === "saved") return [[downloadLabel, () => save(file), "down"],
-      ...(delivered(file) ? [[t("Versions…", "Wersje…"), () => kept.versions(file, opened?.key === file.key ? version : undefined), "history"],
+    const source = file.hit?.match?.ref;
+    const about = [source && [t("Go to the message", "Przejdź do wiadomości"), () => openSource(source), "threads"],
+      searches && entry?.kind !== "directory" && [t("Ask about this file…", "Zapytaj o ten plik…"), () => ask([exact(file)]), "threads"]].filter(Boolean);
+    if (file.kind === "project" || file.kind === "space") return [...about, [file.kind === "space" ? t("Open in its Space", "Otwórz w jego Space") : t("Open in the project", "Otwórz w projekcie"), () => openPage(file), "open"]];
+    if (file.kind === "saved") return [...about, [downloadLabel, () => save(file), "down"],
+      ...(delivered(file) && !file.outside ? [[t("Versions…", "Wersje…"), () => kept.versions(file, opened?.key === file.key ? version : undefined), "history"],
         [removeLabel + "…", () => kept.remove(file), undefined, true]] : [])];
     const directory = entry.kind === "directory";
     return [
+      ...about,
       !directory && [t("Open full page", "Otwórz na całej stronie"), () => openPage(file), "open"],
       !directory && [downloadLabel, () => download(entry), "down"],
       !directory && home() && parentPath(entry.path) && [t("Show in its folder", "Pokaż w folderze"), () => load(parentPath(entry.path)), "folder"],
@@ -787,6 +874,25 @@ export function spaceFiles(container, space, { folder: initial, fileList, pane, 
     ].filter(Boolean);
   }
 
+  // The version on the screen, when this file is open.
+  const exact = file => chosenFile(file, opened?.key === file.key ? version : undefined);
+  const leave = async (method, params) => {
+    // The desktop opens a tab of its own and leaves this page as it is.
+    if (!document.documentElement.hasAttribute("data-desktop")) left.set(spot, place());
+    // Another view takes over before the answer arrives, and that is no failure.
+    try { await request(method, params); } catch (error) { if (error.name !== "AbortError") left.delete(spot); throw error; }
+  };
+  const openSource = ref => leave("openFileSource", { ref });
+
+  // Opens a draft. Nothing is sent, and the files stay where they are.
+  function ask(rows) {
+    const homes = new Set(rows.map(file => holder(file.spaceId)));
+    if (homes.size > 1) return void dialog(t("Files from several Spaces", "Pliki z kilku Spaces"), el("p", "",
+      t("A thread belongs to one Space, and its agent may not see the others. Choose files from one Space.",
+        "Wątek należy do jednego Space, a jego agent może nie widzieć pozostałych. Wybierz pliki z jednego Space.")));
+    return leave("askFiles", { spaceId: [...homes][0], files: rows.map(draftOf) });
+  }
+
   function menu(file) {
     const box = dialog(file.name, file.entry && file.entry.kind !== "directory" && details(file.entry),
       ...actionsFor(file).map(([label, action, symbol, danger]) => button(label, () => {
@@ -796,9 +902,13 @@ export function spaceFiles(container, space, { folder: initial, fileList, pane, 
       }, "choice" + (danger ? " danger" : ""), symbol)));
   }
 
+  const saveVersion = async (id, versionId) => saveBytes(await request("previewSaved", { id, versionId }));
   async function save(file, ask = true) {
     if (file.kind !== "saved") return download(file.entry, undefined, ask);
-    const data = await request("previewSaved", { id: file.item.id, versionId: file.revisionId });
+    if (file.chosen) return saveVersion(file.item.id, file.chosen.revisionId);
+    return saveVersion(file.item.id, exact(file).chosen.revisionId);
+  }
+  function saveBytes(data) {
     const link = el("a");
     link.download = data.name;
     link.href = URL.createObjectURL(new Blob([Uint8Array.fromBase64(data.base64)], { type: "application/octet-stream" }));
@@ -808,12 +918,13 @@ export function spaceFiles(container, space, { folder: initial, fileList, pane, 
 
   // What can be done with everything chosen at once.
   function bulkActions(rows) {
-    const own = rows.every(file => file.kind === "folder");
+    const own = rows.every(file => file.kind === "folder" && file.spaceId === space.id);
     // The desktop asks where to save each file of a folder, one window after another.
     const asks = document.documentElement.hasAttribute("data-desktop") && rows.some(file => file.kind === "folder") && rows.length > 1;
     return [
+      searches && [t("Ask about these", "Zapytaj o wybrane"), () => ask(rows), "threads"],
       own && [t("Move", "Przenieś"), () => edit(rows.map(file => file.entry), true), "folder"],
-      !asks && rows.every(file => file.kind !== "project") && [downloadLabel, async () => {
+      !asks && rows.every(file => file.kind === "folder" || file.kind === "saved") && [downloadLabel, async () => {
         const failed = [];
         for (const file of rows) {
           try { await save(file, rows.length === 1); } catch (error) {
@@ -827,12 +938,18 @@ export function spaceFiles(container, space, { folder: initial, fileList, pane, 
     ].filter(Boolean);
   }
 
+  function chosenLabel(file) {
+    const { name, version, current, at } = (file.chosen ? file : chosenFile(file)).chosen;
+    return name.split("/").at(-1) + (version && (!current || file.versions?.length > 1) ? " v" + version : !current && at ? " · " + shortDate.format(at) : "");
+  }
+
   function drawChosen() {
     const rows = chosen.files();
     area.classList.toggle("choosing", !!rows.length);
     picked.hidden = !rows.length;
     const at = picked.contains(document.activeElement);
-    picked.replaceChildren(...(rows.length ? [el("strong", "grow", t("Selected: ", "Wybrano: ") + rows.length),
+    picked.replaceChildren(...(rows.length ? [el("span", "grow file-picked-names", el("strong", "", t("Selected: ", "Wybrano: ") + rows.length),
+        el("small", "", rows.map(chosenLabel).join(", "))),
       ...bulkActions(rows).map(([label, action, symbol]) => button(label, action, "secondary", symbol)),
       button(t("Clear", "Wyczyść"), () => chosen.clear(), "accent")] : []));
     for (const box of table.querySelectorAll("input[type=checkbox]")) box.checked = chosen.has(box.closest("[data-file]").dataset.file);
@@ -841,27 +958,31 @@ export function spaceFiles(container, space, { folder: initial, fileList, pane, 
 
   const kindIcon = file => /\.(?:png|jpe?g|gif|webp|avif|bmp|svg|heic)$/i.test(file.name) ? "picture" : "file";
   function origin(file) {
-    if (file.kind === "folder") return home() && parentPath(file.path);
+    if (file.kind === "folder") return (home() || file.hit) && parentPath(file.path);
     return [file.project, file.kind !== "saved" && parentPath(file.path), file.kind === "saved" && t("From a conversation", "Z rozmowy")].filter(Boolean).join(" · ");
   }
 
   function fileRow(file) {
     const { key, name, versions, at, size } = file;
-    const facts = [origin(file), shortDate.format(at), size !== undefined && sizeLabel(size), versions?.length > 1 &&
+    const { hit } = file;
+    const facts = [origin(file), shortDate.format(at), size !== undefined && sizeLabel(size), hit?.older ?
+      (hit.version ? t("Older version v" + hit.version, "Starsza wersja v" + hit.version) : t("Older version", "Starsza wersja")) : versions?.length > 1 &&
       (versions[0].version != null ? "v" + versions[0].version : t(versions.length + " versions", "Wersje: " + versions.length)), file.entry?.dataless && cloud];
     const before = filter.value.trim() && match(file, filter.value)?.before;
+    const why = filter.value.trim() && (reason(hit?.match) ?? (before && t("Earlier name: ", "Dawna nazwa: ") + before));
     const openRow = button(el("span", "file-tile"), () => open(file), "file-open");
     openRow.firstChild.dataset.type = /\.(\w{1,4})$/.exec(name)?.[1].toLowerCase() ?? "";
     openRow.firstChild.append(icon(kindIcon(file)));
     openRow.append(el("span", "grow", el("span", "file-name", name), el("small", "", facts.filter(Boolean).join(" · ")),
-      before && el("small", "", t("Earlier name: ", "Dawna nazwa: ") + before)));
+      why && el("small", "file-why", why)));
     openRow.title = file.path ?? name;
     if (opened?.key === key) openRow.ariaCurrent = "true";
     const pick = Object.assign(el("input"), { type: "checkbox", checked: chosen.has(key) });
     pick.ariaLabel = t("Select ", "Wybierz ") + name;
-    pick.onchange = () => chosen.toggle(file, pick.checked);
-    const line = el("div", "file-row", !all && el("label", "file-pick", pick), openRow,
-      !all && tool(t("Actions", "Opcje") + " · " + name, "more", () => menu(file)));
+    pick.onchange = () => chosen.toggle(exact(file), pick.checked);
+    const line = el("div", "file-row", (!all || searches) && el("label", "file-pick", pick), openRow,
+      hit?.match?.ref && filter.value.trim() && tool(t("Go to the message", "Przejdź do wiadomości") + " · " + name, "threads", () => openSource(hit.match.ref)),
+      (!all || searches) && tool(t("Actions", "Opcje") + " · " + name, "more", () => menu(file)));
     line.dataset.file = key;
     return line;
   }
@@ -913,21 +1034,22 @@ export function spaceFiles(container, space, { folder: initial, fileList, pane, 
       group("folders", t("Folders", "Foldery"), folders, entry => el("span", "file-folder",
         button(el("span", "truncate", entry.name), () => load(entry.path), "file-place", "folder"), folderMenu(entry))),
     ].filter(Boolean);
-    places.hidden = !groups.length;
+    // Elsewhere, such as in one conversation, they would lead away from what is listed.
+    places.hidden = !groups.length || scoped();
     places.replaceChildren(...groups);
   }
 
   function render() {
     const query = filter.value.trim();
-    const matches = files().filter(file => !query || match(file, query));
+    const matches = listed(query);
     const by = sorting();
     const list = sorted(matches, by.order, by.direction, compareNames.compare);
-    const folders = home() ? [] : (listing?.entries ?? []).filter(entry => entry.kind === "directory" && (!query || match(entry, query)))
+    const folders = home() || scoped() ? [] : (listing?.entries ?? []).filter(entry => entry.kind === "directory" && (!query || match(entry, query)))
       .sort((a, b) => (by.order === "name" ? by.direction : 1) * compareNames.compare(a.name, b.name));
     drawPlaces(query);
     const active = document.activeElement, held = table.contains(active) && active.closest("[data-file]")?.dataset.file;
     const part = held && ["input", ".file-open", ".tool"].find(part => active.matches(part));
-    const rows = home() && !query && by.order === "at" ? series(list, expanded) : list;
+    const rows = home() && !query && !scoped() && by.order === "at" ? series(list, expanded) : list;
     shownRows = rows.slice(0, limit);
     const sort = (key, label) => {
       const current = by.order === key;
@@ -940,10 +1062,12 @@ export function spaceFiles(container, space, { folder: initial, fileList, pane, 
       choice.ariaPressed = String(current);
       return choice;
     };
-    heading.replaceChildren(el("h2", "grow", query ? t("Results", "Wyniki") : home() ? t("Recent", "Ostatnie") : folder.split("/").at(-1),
-      el("small", "", String(list.length + folders.length))),
+    heading.replaceChildren(el("h2", "grow", query ? t("Results", "Wyniki") : scoped() ? scope.name : home() ? t("Recent", "Ostatnie") : folder.split("/").at(-1),
+      el("small", "", list.length + folders.length + (asks() && finding ? t(" · searching…", " · szukam…") : ""))),
       ...(list.length ? [sort("at", t("Date", "Data")), sort("name", t("Name", "Nazwa")), ...(all ? [] : [sort("size", t("Size", "Rozmiar"))])] : []));
-    const more = rows.length > limit && button(t("Show more", "Pokaż więcej"), () => {
+    const further = asks() && !finding && found?.nextOffset != null;
+    const more = (rows.length > limit || further) && button(t("Show more", "Pokaż więcej"), async () => {
+      if (rows.length <= limit) await lookUp(lookups, found.nextOffset);
       const next = shownRows.length + folders.length;
       limit += pageSize;
       render();
@@ -951,16 +1075,26 @@ export function spaceFiles(container, space, { folder: initial, fileList, pane, 
     }, "space-more");
     const loading = home() && [!all && library, (all || !space.kataProject) && documents].includes(undefined);
     table.replaceChildren(...folders.map(folderRow), ...shownRows.map(row => row.series ? seriesRow(row) : fileRow(row)), ...(more ? [more] : []));
-    if (!list.length && !folders.length) table.append(el("p", "muted", loading ? t("Loading…", "Wczytywanie…") :
+    if (!list.length && !folders.length) table.append(el("p", "muted", asks() && finding ? t("Searching…", "Szukam…") : loading ? t("Loading…", "Wczytywanie…") :
+      asks() && (searchError || found?.incomplete) ? t("Nothing found in what could be searched.", "Nic nie znaleziono w tym, co udało się przeszukać.") :
+      asks() ? t("Nothing found. ", "Nic nie znaleziono. ") :
       query && all ? t("No matches among recent documents. Open a Space to search all its files.",
         "Brak wyników wśród ostatnich dokumentów. Otwórz Space, żeby przeszukać wszystkie jego pliki.") :
       query ? t("No matches. Try another word from the name.", "Brak wyników. Spróbuj innego słowa z nazwy.") :
       !home() ? t("This folder is empty.", "Ten folder jest pusty.") : all ? t("No recent documents.", "Nie ma ostatnich dokumentów.") :
       t("Nothing here yet. Upload a file, or drop one here.", "Tu jeszcze nic nie ma. Prześlij plik albo upuść go tutaj.")));
+    const step = asks() && !finding && !list.length && wider();
+    if (step) table.lastElementChild.append(step);
     if (held) [...table.children].find(node => node.dataset?.file === held)?.querySelector(part || ".file-open")?.focus({ preventScroll: true });
     drawChosen();
   }
-  filter.oninput = () => { limit = pageSize; render(); };
+  // One step out of a narrow scope.
+  function wider() {
+    const next = scope.kind === "all" ? undefined : scope.kind === "here" && !parent || scope.kind === "space" ? scopes().find(option => option.kind === "all") :
+      scopes().find(option => option.kind === "space") ?? (home() && !parent ? here() : scopes().find(option => option.kind === "all"));
+    return next && button(t("Search in: ", "Szukaj w: ") + next.name, () => { scope = next; found = undefined; drawScope(); look(0); render(); filter.focus({ preventScroll: true }); }, "accent");
+  }
+  filter.oninput = () => { limit = pageSize; found = undefined; look(); render(); };
 
   // Up and down move between the files, also with the reader open beside them.
   area.onkeydown = event => {
@@ -1009,7 +1143,7 @@ export function spaceFiles(container, space, { folder: initial, fileList, pane, 
     // The home reads only the plain documents of a project from here. The others open where they are.
     if (file.kind === "space" || !pane || file.kind === "project" && !/^[^/]+\.(?:md|html|png|jpe?g|svg|pdf)$/i.test(file.path)) return openPage(file);
     opened = file;
-    version = chosenVersion ?? file.revisionId;
+    version = chosenVersion ?? chosen.files().find(row => row.key === file.key)?.chosen?.revisionId ?? file.hit?.revisionId ?? file.revisionId;
     mark();
     if (!reader) {
       const { fileReader } = await import("./file-reader.jsx");
@@ -1030,7 +1164,7 @@ export function spaceFiles(container, space, { folder: initial, fileList, pane, 
     const file = opened;
     const openDocument = position => request("openSpace", { spaceId: file.spaceId, document: { ...position, fileList: place() } });
     reader.show({ file, version, close,
-      change(next) { version = next; draw(); },
+      change(next) { version = next; chosen.change(exact(file)); draw(); },
       openPage: file.kind === "saved" ? undefined : () => openPage(file),
       more: file.kind === "project" ? undefined : () => menu(file),
       save: file.kind === "folder" ? () => download(file.entry) : () => openPage(file),
@@ -1059,7 +1193,7 @@ export function spaceFiles(container, space, { folder: initial, fileList, pane, 
   // From a link, a card in a conversation or the way back from a full page.
   function reveal(target) {
     const key = target.key ?? (target.id ? savedKey(target.id) : folderKey(target.path));
-    const file = files().find(row => row.key === key || (target.id && row.entry?.itemId === target.id));
+    const file = files().find(row => row.key === key || (target.id && row.entry?.itemId === target.id)) ?? target.file;
     if (!file) return notice(t("This file isn’t in Files any more, or you can’t open it from here.", "Tego pliku nie ma już w Plikach albo nie można go stąd otworzyć."));
     void open(file, { version: target.versionId });
     rowOf(file.key)?.scrollIntoView({ block: "nearest" });
@@ -1179,11 +1313,14 @@ export function spaceFiles(container, space, { folder: initial, fileList, pane, 
   };
   let restored = fileList?.scroll;
   return {
+    // The conversation that led here can change while the page stays open.
+    drawScope,
     async load(target) {
       if (target) {
         wanted = target;
         folder = "";
         filter.value = "";
+        scope = here();
       }
       await load();
       if (restored) scroller().scrollTop = restored;
@@ -1193,6 +1330,8 @@ export function spaceFiles(container, space, { folder: initial, fileList, pane, 
     close,
     dispose() {
       generation++;
+      lookups++;
+      clearTimeout(searchTimer);
       window.removeEventListener("resize", fit);
       window.removeEventListener("keydown", onKey);
       window.removeEventListener("popstate", onBack);

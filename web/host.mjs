@@ -319,7 +319,7 @@ export function connect({ hosts, tet, storageHosts, standaloneLibrary, remote = 
     const waiting = thread?.workState == null ? thread?.pendingRuntimeRequest : thread.workState === "waiting";
     const inbox = { contact, unread: catalog?.unread ?? 0, notices: catalog?.notices, waitingJobs: catalog?.waitingJobs,
       integrationActions: catalog?.integrationActions?.filter(a => a.origin),
-      integrationSignIns: catalog?.integrationSignIns, fileDeliveryVersion: catalog?.fileDeliveryVersion, lookupOff: catalog?.lookupOff,
+      integrationSignIns: catalog?.integrationSignIns, fileDeliveryVersion: catalog?.fileDeliveryVersion, fileSearchVersion: catalog?.fileSearchVersion, lookupOff: catalog?.lookupOff,
       taskLinks: catalog?.taskLinks, decisions: catalog?.decisions, decisionsPartial: catalog?.decisionsPartial,
       contactWaiting: waiting ?? catalog?.contactWaiting, contactPresence: catalog?.contactPresence };
     if (homeOnly) return { environments: [], threads: [], home: !!catalog, homeId: catalog?.homeEnvironmentId, ...inbox,
@@ -461,7 +461,7 @@ export function connect({ hosts, tet, storageHosts, standaloneLibrary, remote = 
         check(v);
       }
       const result = action === "resolve" ? await app.resolveConversation(data) :
-        data.similar ? await app.similarThreads(data, signal) : await app.searchConversations(data, signal);
+        data.files ? await app.findMessageFiles(data, signal) : data.similar ? await app.similarThreads(data, signal) : await app.searchConversations(data, signal);
       signal.throwIfAborted();
       if (v) check(v);
       if (!authorized(client)) fail(401, "Access ended.");
@@ -490,7 +490,7 @@ export function connect({ hosts, tet, storageHosts, standaloneLibrary, remote = 
     if (!v.pagesOnly && method === "scheduledTasks") return tasks(v.client, params, signal);
     if (!v.pagesOnly && method === "peekThreads") return app.peekThreads(params, signal);
     if (mode === "space") {
-      if (!spaceFileMethods.includes(method) && !["library", "previewSaved", "savedChunk", ...deliveredFileMethods, "spaceTasks", "spaceDocuments", "spaceTopics", "editSpaceTopics", "spaceDecisions", "documentDecisions", "projectTasks", "projectDocuments", "resolveTaskProposal", "resolveTask", "documentLinks", "citedSource", "taskBoard", "createTask", "changeTasks", "answerTask", "caretaker", "delivery", "frictionReports", "spaceStorageBindings", "spaceStorageStatus", "recreateSpaceFolder"].includes(method))
+      if (!spaceFileMethods.includes(method) && !["library", "previewSaved", "savedChunk", "fileSearch", "messageFiles", ...deliveredFileMethods, "spaceTasks", "spaceDocuments", "spaceTopics", "editSpaceTopics", "spaceDecisions", "documentDecisions", "projectTasks", "projectDocuments", "resolveTaskProposal", "resolveTask", "documentLinks", "citedSource", "taskBoard", "createTask", "changeTasks", "answerTask", "caretaker", "delivery", "frictionReports", "spaceStorageBindings", "spaceStorageStatus", "recreateSpaceFolder"].includes(method))
         fail(403, "Unavailable in Space view.");
       const result = await call(method, params);
       check(v);
@@ -595,7 +595,7 @@ export function connect({ hosts, tet, storageHosts, standaloneLibrary, remote = 
       case "threadFiles": case "handoffOptions": case "respond": case "reference": case "stop": case "cancelQueued": case "retryTet": case "focusMessage": case "forkThread":
       case "backgroundCommand": case "threadCommand": case "retryMessage": case "rewindMessage": case "limitRecovery": case "skills":
       case "visit": case "older": case "inspectThread": case "changePermissions": case "devLink": case "prepareLocation": case "retryLocation": case "editQueued": case "promoteQueued": case "resumeQueue": case "refreshPullRequests": case "retryFileDelivery": case "savedChunk": case "workDetail": case "previewFile": case "waitingRequests":
-      case "checkProviders": case "chooseModel": case "choosePermissions": case "curateModels": case "react": case "fileSearch": case "fileHistory": case "separateFile": case "mergeFiles": case "chooseFileVersion": case "restoreFileVersion": case "undoFileCorrection":
+      case "checkProviders": case "chooseModel": case "choosePermissions": case "curateModels": case "react": case "fileSearch": case "messageFiles": case "fileHistory": case "separateFile": case "mergeFiles": case "chooseFileVersion": case "restoreFileVersion": case "undoFileCorrection":
       case "search": case "library": case "startWork":
       case "resolveGuidanceProposal": case "resolveTask": case "citedSource": case "conversationLookup":
       case "spaceStorageBindings": case "spaceStorageStatus": case "setSpaceStorage": case "recreateSpaceFolder":

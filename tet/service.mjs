@@ -2078,7 +2078,7 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
         if (method === "threadFiles" && (!thread || sourceThread(readers, ref) !== ref)) fail(404, "Conversation unavailable.");
         const shared = forkedFrom(rows, threadId, thread?.lineage?.rootThreadId ?? threadId);
         return method === "threadFiles" ? deliveries.trash.threadFiles(ref, lib.spaceOf(ref), shared)
-          : modified(deliveries.trash.deleteThreadFiles(ref, p, shared));
+          : modified(deliveries.trash.deleteThreadFiles(ref, lib.savedSpaceOf(ref) ?? "personal", p, shared));
       }
       case "deletedFiles": case "deleteFile": case "restoreFile": case "purgeFile": {
         if (!ownerRequest) fail(403, "Use your own Tet home.");

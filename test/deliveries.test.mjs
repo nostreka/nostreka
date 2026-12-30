@@ -286,10 +286,11 @@ test("a full disk on either side is never reported as saved, and the transfer go
   // The sender sees why it waits, in the status and in the list.
   for (const seen of [await w.outbox.status("operation-1", me), ...await w.outbox.list(me)]) assert.deepEqual([seen.state, seen.reason], ["pending", "storage_full"]);
   assert.deepEqual([w.rows().length, w.kept()], [0, 1]);
-  full = false;
+  // The disk stays full until the next attempt is refused, or one already on its way would still get through.
   room = 1000;
   const calls = w.calls.length;
   while (w.calls.length < calls + 2) await delay(2);
+  full = false;
   assert.equal(w.rows().length, 0);
   assert.equal((await w.outbox.status("operation-1", me)).reason, "storage_full");
   // Once there is room the reason goes, even while the transfer is held up by something else.
@@ -701,10 +702,10 @@ test("deleting a conversation keeps its files, and takes along only reviewed one
   w.storageAway = true;
   await w.capture("operation-own", "1b", { name: "only.pdf", ...base(ids.only) });
   await until(() => w.db.prepare("SELECT 1 FROM lib_deliveries WHERE state='pending' AND threadId=?").get(thread));
-  assert.deepEqual(trash.deleteThreadFiles(conversation, review, true), { deleted: 0, kept: 6 });
-  assert.deepEqual(trash.deleteThreadFiles({ ...conversation, threadId: "other" }, review, false), { deleted: 0, kept: 6 });
-  assert.deepEqual(trash.deleteThreadFiles(conversation, review, false), { deleted: 2, kept: 4 });
-  assert.deepEqual(trash.deleteThreadFiles(conversation, review, false), { deleted: 2, kept: 4 });
+  assert.deepEqual(trash.deleteThreadFiles(conversation, "personal", review, true), { deleted: 0, kept: 6 });
+  assert.deepEqual(trash.deleteThreadFiles({ ...conversation, threadId: "other" }, "personal", review, false), { deleted: 0, kept: 6 });
+  assert.deepEqual(trash.deleteThreadFiles(conversation, "personal", review, false), { deleted: 2, kept: 4 });
+  assert.deepEqual(trash.deleteThreadFiles(conversation, "personal", review, false), { deleted: 2, kept: 4 });
   assert.deepEqual(w.lib.items("*").map(row => row.name).sort(), ["changed.pdf", "late.pdf", "moved.pdf", "newer.pdf", "opened.pdf"].map(name => name === "newer.pdf" ? "Quote.pdf" : name).sort());
   assert.deepEqual(trash.list("personal").map(row => row.name).sort(), ["child.pdf", "only.pdf"]);
   w.storageAway = false;
@@ -724,13 +725,13 @@ test("a waiting file of a deleted conversation arrives, unless the person chose 
   assert.deepEqual(pending.map(file => file.name).sort(), ["dropped.pdf", "kept.pdf", "raced.pdf"]);
   w.gone.add(thread);
   const chosen = name => pending.filter(file => file.name === name);
-  assert.deepEqual(trash.deleteThreadFiles(conversation, { pending: chosen("dropped.pdf") }, false), { deleted: 1, kept: 0 });
+  assert.deepEqual(trash.deleteThreadFiles(conversation, "personal", { pending: chosen("dropped.pdf") }, false), { deleted: 1, kept: 0 });
   w.storageAway = false;
   w.startOutbox();
   await w.outbox.wake();
   await until(() => w.kept() === 0);
   assert.deepEqual(w.lib.items("*").map(row => row.name).sort(), ["kept.pdf", "raced.pdf"]);
-  assert.deepEqual(trash.deleteThreadFiles(conversation, { pending: chosen("raced.pdf") }, false), { deleted: 1, kept: 0 });
+  assert.deepEqual(trash.deleteThreadFiles(conversation, "personal", { pending: chosen("raced.pdf") }, false), { deleted: 1, kept: 0 });
   assert.deepEqual(w.lib.items("*").map(row => row.name), ["kept.pdf"]);
   // A change that never reached the home before its document went away has nobody left to decide about it.
   const [{ id, revisionId }] = w.lib.items("*");
@@ -755,4 +756,51 @@ test("an attachment handed over twice is one document", async t => {
   assert.equal(w.rows().length, 1);
   await keep();
   await assert.rejects(w.outbox.keep("../x", { name: "a", mime: "b/c" }, me, []), { status: 400 });
+});
+
+test("a waiting file for another Space stays, before and after it arrives", async t => {
+  const w = world(t);
+  w.db.exec("INSERT INTO lib_spaces(id, name, parentId, storageHostId, storageRootId) VALUES ('kata-roof', 'Roof', 'personal', 'nas', 'bulk')");
+  w.storageAway = true;
+  await w.capture("operation-roof", "roof", { name: "roof.pdf", space: "kata-roof" });
+  await w.capture("operation-here", "here", { name: "here.pdf" });
+  const rows = () => w.db.prepare("SELECT key, state, input->>'name' name FROM lib_deliveries ORDER BY name").all();
+  await until(() => rows().length === 2);
+  const { trash } = w.deliveries, [here, roof] = rows();
+  assert.deepEqual(trash.threadFiles(conversation, "personal", false), { files: [], pending: [{ delivery: here.key, name: "here.pdf" }], kept: 1 });
+  // A client that names it anyway changes nothing, while it waits and once it is there.
+  const forced = { pending: [{ delivery: roof.key }] };
+  assert.deepEqual(trash.deleteThreadFiles(conversation, "personal", forced, false), { deleted: 0, kept: 1 });
+  assert.deepEqual(rows().map(row => row.state), ["pending", "pending"]);
+  w.storageAway = false;
+  await w.outbox.wake();
+  await until(() => w.kept() === 0);
+  assert.deepEqual(trash.deleteThreadFiles(conversation, "personal", forced, false), { deleted: 0, kept: 1 });
+  const [item] = w.lib.items("*").filter(row => row.name === "roof.pdf");
+  const { id, revisionId, spaceId } = item;
+  assert.equal(spaceId, "kata-roof");
+  assert.deepEqual(trash.deleteThreadFiles(conversation, "personal", { files: [{ id, revisionId, spaceId }] }, false), { deleted: 0, kept: 1 });
+  assert.deepEqual(trash.list("*"), []);
+});
+
+test("an attachment deleted while it waited does not come back under another operation", async t => {
+  const w = world(t);
+  await w.capture("operation-1", "one", { name: "doc.pdf" });
+  const { fileRef: { itemId, revisionId } } = await w.settled("operation-1");
+  w.storageAway = true;
+  await w.capture("operation-new", "photo", { name: "IMG.jpg", attachmentId: "thread-1-photo" });
+  await w.capture("operation-change", "two", { name: "doc.pdf", itemId, baseRevisionId: revisionId, attachmentId: "thread-1-change" });
+  await until(() => w.db.prepare("SELECT count(*) n FROM lib_deliveries WHERE state='pending'").get().n === 2);
+  const review = w.deliveries.trash.threadFiles(conversation, "personal", false);
+  assert.deepEqual([review.files.length, review.pending.map(file => file.name)], [1, ["IMG.jpg"]]);
+  assert.deepEqual(w.deliveries.trash.deleteThreadFiles(conversation, "personal", review, false), { deleted: 2, kept: 0 });
+  w.storageAway = false;
+  w.startHome();
+  for (const [operationId, attachmentId, body] of [["import-photo", "thread-1-photo", "photo"], ["import-change", "thread-1-change", "two"]]) {
+    const again = await w.deliveries.call({ op: "begin", environmentId: "laptop", threadId: "other", operationId, attachmentId, name: "x", mime: "a/b", size: body.length, sha256: sha(body) });
+    assert.deepEqual([again.state, again.reason], ["failed", "deleted"]);
+  }
+  await w.outbox.wake();
+  await until(() => w.kept() === 0);
+  assert.deepEqual(w.lib.items("*"), []);
 });

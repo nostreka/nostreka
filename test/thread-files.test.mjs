@@ -104,6 +104,7 @@ test("files of a conversation deleted before they arrived stay in its Space and 
   const w = await world(t), space = await secret(w);
   // Handed over while the home could still tell the Space, and once more while it could not.
   await w.deliver("first", "talk", "1");
+  const review = await w.call("threadFiles", { ref: w.ref("talk") });
   w.link.away = true;
   await w.outbox.capture("operation-late", { name: "late.pdf", mime: "a/b" }, { threadId: "talk" }, [Buffer.from("2")]);
   await w.outbox.capture("operation-nested", { name: "nested.pdf", mime: "a/b" }, { threadId: "grandchild", parentThreadId: "child" }, [Buffer.from("3")]);
@@ -113,6 +114,8 @@ test("files of a conversation deleted before they arrived stay in its Space and 
   await w.outbox.wake();
   await until(async () => (await w.names(space)).length === 2);
   assert.deepEqual([await w.names(space), await w.names()], [["first.pdf", "late.pdf"], []]);
+  assert.deepEqual(await w.call("deleteThreadFiles", { ref: w.ref("talk"), ...review }), { deleted: 1, kept: 0 });
+  assert.deepEqual(await w.names(space), ["late.pdf"]);
   // Nothing says any more which conversation the nested subagent worked for, so its file waits instead of leaking.
   const nested = await until(async () => { const [entry] = await w.outbox.list({ threadId: "grandchild" }); return !entry || entry.state !== "pending" ? { entry } : null; });
   assert.ok(!nested.entry || nested.entry.reason === "access", JSON.stringify(nested));

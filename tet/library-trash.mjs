@@ -90,21 +90,30 @@ export function createLibraryTrash(db, { lib, onStorage }) {
       (itemId=${id} OR CASE WHEN state='pending' THEN input->>'itemId' END=${id})
     UNION ALL SELECT 1 FROM lib_item_uses WHERE itemId=${id} AND root<>${root} LIMIT 1`;
 
+  // A waiting delivery that goes with its conversation. Its attachment counts as deleted too, or a later import of it
+  // under another operation would bring the file back.
+  function drop({ key, attachmentId, input }) {
+    sql.run`UPDATE lib_deliveries SET state='cancelled' WHERE key=${key}`;
+    if (attachmentId) lib.hideFile({ environmentId: JSON.parse(key)[0], attachmentId, sha256: JSON.parse(input).sha256 });
+  }
+
   // What a deletion of the conversation could take along. A document filed in another Space or project is not listed.
   function threadFiles(ref, spaceId, shared) {
     const root = JSON.stringify(liveRef(ref.environmentId, ref.threadId));
     const items = sql.all`SELECT DISTINCT itemId FROM lib_deliveries WHERE root=${root} AND state='confirmed'`
       .map(row => current(row.itemId)).filter(Boolean);
     const files = shared ? [] : items.filter(entry => entry.spaceId === spaceId && onlyIn(entry.id, root));
-    const pending = sql.all`SELECT key, input FROM lib_deliveries WHERE root=${root} AND state='pending'`
-      .map(row => ({ key: row.key, ...JSON.parse(row.input) })).filter(row => !row.itemId);
+    const waiting = sql.all`SELECT key, input, spaceId FROM lib_deliveries WHERE root=${root} AND state='pending'`
+      .map(row => ({ ...JSON.parse(row.input), key: row.key, spaceId: row.spaceId })).filter(row => !row.itemId);
+    const pending = shared ? [] : waiting.filter(row => row.spaceId === spaceId);
     return { files: files.map(({ id, revisionId, spaceId, name }) => ({ id, revisionId, spaceId, name })),
-      pending: shared ? [] : pending.map(({ key, name }) => ({ delivery: key, name })),
-      kept: items.length - files.length + (shared ? pending.length : 0) };
+      pending: pending.map(({ key, name }) => ({ delivery: key, name })),
+      kept: items.length - files.length + waiting.length - pending.length };
   }
 
-  // Takes the reviewed list and deletes what is still true of it. Anything that changed since stays.
-  function deleteThreadFiles(ref, { files = [], pending = [] }, shared) {
+  // Takes the reviewed list and deletes what is still true of it. Anything that changed since stays. `home` is the
+  // Space the conversation had.
+  function deleteThreadFiles(ref, home, { files = [], pending = [] }, shared) {
     const root = JSON.stringify(liveRef(ref.environmentId, ref.threadId));
     if (![files, pending].every(Array.isArray)) fail(400, "Choose the files to delete.");
     return lib.atomic(() => {
@@ -112,26 +121,27 @@ export function createLibraryTrash(db, { lib, onStorage }) {
       const take = entry => {
         discard(entry);
         // Its own unfinished changes go with it, so their computers drop the copies.
-        sql.run`UPDATE lib_deliveries SET state='cancelled' WHERE root=${root} AND CASE WHEN state='pending' THEN input->>'itemId' END=${entry.id}`;
+        for (const row of sql.all`SELECT * FROM lib_deliveries WHERE root=${root} AND CASE WHEN state='pending' THEN input->>'itemId' END=${entry.id}`) drop(row);
         deleted++;
       };
       for (const { id, revisionId, spaceId } of files) {
         if (find(id)) { deleted++; continue; }
         const entry = current(id);
         const delivered = sql.get`SELECT 1 FROM lib_deliveries WHERE itemId=${id} AND root=${root}`;
-        if (!shared && delivered && entry?.stored && entry.revisionId === revisionId && entry.spaceId === spaceId && onlyIn(id, root)) take(entry);
+        if (!shared && delivered && entry?.stored && entry.revisionId === revisionId && entry.spaceId === spaceId && spaceId === home && onlyIn(id, root)) take(entry);
       }
       for (const { delivery } of pending) {
         const row = sql.get`SELECT * FROM lib_deliveries WHERE key=${delivery} AND root=${root}`;
-        if (!row || shared) continue;
+        if (!row || shared || row.spaceId !== home) continue;
         if (row.state === "pending") {
-          sql.run`UPDATE lib_deliveries SET state='cancelled' WHERE key=${row.key}`;
+          if (JSON.parse(row.input).itemId) continue;
+          drop(row);
           deleted++;
         } else if (row.state !== "confirmed" || find(row.itemId)) deleted++;
         else {
           // It arrived after the review.
           const entry = current(row.itemId);
-          if (entry?.revisionId === row.revisionId && entry.spaceId === row.spaceId && onlyIn(row.itemId, root)) take(entry);
+          if (entry?.revisionId === row.revisionId && entry.spaceId === home && onlyIn(row.itemId, root)) take(entry);
         }
       }
       return { deleted, kept: files.length + pending.length - deleted };

@@ -3,6 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { createSpaceFiles, sanitizeFileName, sanitizeFolderName } from './space-files.mjs';
 import { attachmentRef, catalogRef } from '../shared/file-ref.mjs';
 import { sees } from '../shared/spaces.mjs';
+import { archiveAttachment } from './history-ids.mjs';
 
 function check(ok, status = 400, message = 'Invalid library input') {
   if (!ok) throw Object.assign(new Error(message), { status });
@@ -473,6 +474,20 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
     AND key->>'threadId' IS NULL AND (${environmentId} IS NULL OR key->>'environmentId'=${environmentId})`);
   const hiddenFiles = () => sql.all`SELECT key FROM lib_removed WHERE key->>'fileId' IS NOT NULL AND key->>'threadId' IS NULL`
     .map(row => JSON.parse(row.key));
+  function originalHidden(ref) {
+    if (ref.source === 'seszat') return fileHidden(ref.environmentId, ref.fileId);
+    const { environmentId, attachmentId } = archiveAttachment(ref);
+    return fileHidden(environmentId, attachmentId);
+  }
+  // Archived messages as they read now, without the files deleted from the library.
+  function readMessages(rows) {
+    const messages = rows.map(row => JSON.parse(row.body));
+    if (!messages.some(message => message.files.length)) return messages;
+    const hidden = new Set(hiddenFiles().map(file => file.fileId));
+    if (!hidden.size) return messages;
+    return messages.map(message => ({ ...message, files: message.files.filter(file =>
+      !hidden.has(archiveAttachment({ ...message.ref, fileId: file.id }).attachmentId)) }));
+  }
   const allowed = (s, target) => Boolean(valid(s) && target &&
     sql.get`SELECT 1 FROM lib_access WHERE reader=${s} AND source=${target}`);
 
@@ -480,7 +495,7 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
     const thread = threadRef(ref);
     const at = original(ref);
     if (removed(thread) || (at.messageId && removed({ ...thread, messageId: at.messageId }))
-      || (at.fileId && (removed(at) || (thread.source === 'seszat' && fileHidden(thread.environmentId, at.fileId))))) return null;
+      || (at.fileId && (removed(at) || originalHidden(at)))) return null;
     const source = sourceThread(thread, removed);
     // A reserved ID may not be listed yet. Only a verified root can
     // inherit Personal, and a known foreign thread cannot use an old binding.
@@ -810,17 +825,17 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
     const rows = sql.all`SELECT body FROM lib_messages WHERE thread=${key} AND position<${end}
       ORDER BY position DESC LIMIT ${limit + 1}`;
     return { ...JSON.parse(row.info), spaceId: row.spaceId, hasOlder: rows.length > limit,
-      messages: rows.slice(0, limit).reverse().map(entry => JSON.parse(entry.body)) };
+      messages: readMessages(rows.slice(0, limit).reverse()) };
   }
 
   function passage(key, position, before, after) {
     check([before, after].every(n => Number.isSafeInteger(n) && n >= 0));
     if (!before && !after) return { before: [], after: [] };
     return {
-      before: sql.all`SELECT body FROM lib_messages WHERE thread=${key} AND position<${position}
-        ORDER BY position DESC LIMIT ${before}`.reverse().map(row => JSON.parse(row.body)),
-      after: sql.all`SELECT body FROM lib_messages WHERE thread=${key} AND position>${position}
-        ORDER BY position LIMIT ${after}`.map(row => JSON.parse(row.body)),
+      before: readMessages(sql.all`SELECT body FROM lib_messages WHERE thread=${key} AND position<${position}
+        ORDER BY position DESC LIMIT ${before}`.reverse()),
+      after: readMessages(sql.all`SELECT body FROM lib_messages WHERE thread=${key} AND position>${position}
+        ORDER BY position LIMIT ${after}`),
     };
   }
 
@@ -835,10 +850,9 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
       const hit = sql.get`SELECT body,position FROM lib_messages WHERE thread=${key} AND id=${ref.messageId}`;
       if (!hit) return null;
       const around = passage(key, hit.position, before, after);
-      messages = [...around.before, JSON.parse(hit.body), ...around.after];
+      messages = [...around.before, ...readMessages([hit]), ...around.after];
     } else {
-      messages = sql.all`SELECT body FROM lib_messages WHERE thread=${key} ORDER BY position`
-        .map(message => JSON.parse(message.body));
+      messages = readMessages(sql.all`SELECT body FROM lib_messages WHERE thread=${key} ORDER BY position`);
     }
     return { ...JSON.parse(row.info), spaceId: row.spaceId, createdAt: row.createdAt, messages };
   }
@@ -1391,7 +1405,7 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
     const matched = new Set();
     for (const row of rows) {
       matched.add(row.thread);
-      const message = JSON.parse(row.body);
+      const [message] = readMessages([row]);
       hits.push({ ...JSON.parse(row.info), spaceId: row.spaceId, ref: message.ref, message,
         createdAt: message.createdAt, ...passage(row.thread, row.position, before, after) });
     }
@@ -1434,7 +1448,7 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
         if ((key && key !== id) || matched.has(id) || !contains(fold(summary.title))) continue;
         const row = sql.get`SELECT position,body FROM lib_messages WHERE thread=${id} ORDER BY position DESC LIMIT 1`;
         if (!row) continue;
-        const message = JSON.parse(row.body);
+        const [message] = readMessages([row]);
         hits.push({ ...summary, ref: message.ref, message, ...passage(id, row.position, before, after) });
         if (hits.length >= limit) break;
       }

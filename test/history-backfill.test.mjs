@@ -523,6 +523,84 @@ test("tet_job_files deduplicates with Seszat deliveries in both orders and keeps
   assert.equal(w.deliveredItems("personal").length, 4);
 });
 
+test("deleting, restoring and purging an imported file applies to its archived message", async t => {
+  const w = world(t);
+  const ref = { source: "chatgpt", environmentId: "export", threadId: "trash-chat" };
+  // Both messages use the same file ID.
+  w.lib.importConversation({
+    ...ref, title: "Photos",
+    messages: ["m1", "m2"].map((id, n) => ({
+      id, role: "user", author: "Kacper", createdAt: `2026-10-0${n + 1}T10:00:00Z`, text: "Photo " + id,
+      files: [{ id: "same", name: id + ".png", mime: "image/png", base64: b64("bytes-" + id) }],
+    })),
+  }, { spaceId: "personal" });
+  assert.equal((await w.backfill.runOnce()).counts.imported, 2);
+
+  const at = messageId => ({ ...ref, messageId, fileId: "same" });
+  const shows = (m1, m2) => {
+    for (const [id, shown] of [["m1", m1], ["m2", m2]]) {
+      assert.equal(w.lib.spaceOf(at(id)), shown ? "personal" : null);
+      assert.equal(w.lib.file("personal", at(id))?.base64 ?? null, shown ? b64("bytes-" + id) : null);
+    }
+    const names = [...m1 ? ["m1.png"] : [], ...m2 ? ["m2.png"] : []];
+    const listed = messages => messages.flatMap(message => message.files.map(file => file.name));
+    assert.deepEqual(listed(w.lib.page("personal", ref).messages), names);
+    assert.deepEqual(listed(w.lib.open("personal", ref).messages), names);
+    const [hit] = w.lib.search("personal", "Photo m1", { thread: ref });
+    assert.deepEqual(listed([hit.message, ...hit.after]), names);
+  };
+  shows(true, true);
+
+  const item = w.deliveredItems().find(row => row.name === "m1.png");
+  const { trash } = w.deliveries;
+  trash.remove("personal", { id: item.id, revisionId: item.revisionId });
+  shows(false, true);
+  trash.restore("personal", { id: item.id });
+  shows(true, true);
+  trash.remove("personal", { id: item.id, revisionId: item.revisionId });
+  trash.purge("personal", { id: item.id });
+  shows(false, true);
+  await trash.sweep();
+  w.open();
+  shows(false, true);
+});
+
+test("deleting, restoring and purging one notice image leaves another notice with the same ID", async t => {
+  const w = world(t);
+  for (const n of [1, 2]) {
+    w.conversations.storeNotice("personal", "contact-1", "integration/n" + n);
+    w.conversations.storeFile("contact-1", "integration/n" + n, { id: "image-1", name: `cam-${n}.png`, mime: "image/png", base64: b64("img-" + n) });
+  }
+  w.lib.assign({ source: "seszat", environmentId: "home", threadId: "contact-1" }, "personal");
+  assert.equal((await w.backfill.runOnce()).sources.notice.imported, 2);
+
+  const events = ["integration/n1", "integration/n2"];
+  const shows = (...expected) => {
+    for (const s of ["personal", undefined]) {
+      assert.deepEqual(w.conversations.jobFiles("contact-1", events, s).map(file => file.eventId), expected);
+      for (const [n, eventId] of events.entries()) {
+        const read = () => w.conversations.jobFile("contact-1", eventId, "job-image-1", s);
+        if (expected.includes(eventId)) assert.equal(read().base64, b64("img-" + (n + 1)));
+        else assert.throws(read, { status: 404 });
+      }
+    }
+  };
+  shows(...events);
+
+  const item = w.deliveredItems().find(row => row.name === "cam-1.png");
+  const { trash } = w.deliveries;
+  trash.remove("personal", { id: item.id, revisionId: item.revisionId });
+  shows(events[1]);
+  trash.restore("personal", { id: item.id });
+  shows(...events);
+  trash.remove("personal", { id: item.id, revisionId: item.revisionId });
+  trash.purge("personal", { id: item.id });
+  shows(events[1]);
+  await trash.sweep();
+  w.open();
+  shows(events[1]);
+});
+
 test("createHome keeps backfill off when library is unconfigured, enforces Tet contact post Spaces, and exposes status", async t => {
   const dir = fs.mkdtempSync(join(tempRoot, "home-"));
   for (const name of ["Library", "tet-off", "tet-on"]) fs.mkdirSync(join(dir, name));

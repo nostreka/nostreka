@@ -28,7 +28,8 @@ import { createDynamicHelpers } from "./dynamic-helpers.mjs";
 import { createContactReader } from "./contact.mjs";
 import { createConversations, memoryContext } from "./conversations.mjs";
 import { watchRepositories } from "../connect/thread-repositories.mjs";
-import { catalogRef, fileRefVersion, jobRef, legacyRef } from "../shared/file-ref.mjs";
+import { presentJobResult } from "./jobs.mjs";
+import { catalogRef, fileRefVersion, legacyRef } from "../shared/file-ref.mjs";
 import { parallel } from "../shared/parallel.mjs";
 import { changedParts } from "../shared/parts.mjs";
 import { heldProjects } from "../shared/spaces.mjs";
@@ -325,8 +326,15 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
   // Off until the configuration names a library root. Before that nothing here touches the database.
   const deliveries = config.library?.rootId && lib.spaceFiles ? createDeliveries(db, { rootId: config.library.rootId, lib, storage: work.storage, changed,
     resolve(caller, space) {
-      const { environmentId, threadId, parentThreadId, op } = caller;
-      const from = threadId != null && (op === "read" || op === "readChunk") ? fileReaderSpace(caller) : deliverySpace(caller);
+      const { environmentId, threadId, parentThreadId, messageId, op } = caller;
+      const reading = op === "read" || op === "readChunk";
+      // Tet has a single thread across Spaces. Its post was reserved before dispatch.
+      if (!reading && messageId && conversation.isContact({ source: "seszat", environmentId, threadId })) {
+        const post = db.prepare("SELECT spaceId FROM tet_posts WHERE kind='tet' AND threadId=? AND messageId=?").get(threadId, messageId);
+        if (!post || (space && space !== post.spaceId)) return null;
+        return lib.spaces().find(row => row.id === post.spaceId);
+      }
+      const from = reading && threadId != null ? fileReaderSpace(caller) : deliverySpace(caller);
       if (!from) return null;
       const { callerSpaceId, space: chosen } = resolveAgentSpaces(environmentId, threadId, space ?? null, { parentThreadId, from });
       if (chosen) return chosen;
@@ -1309,7 +1317,7 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
           return searchFiles(scope, { ...p, thread: p.thread && { environmentId: p.environmentId, ...p.thread } }, signal);
         }
         if (p.op === "removed") return { attachmentIds: lib.hiddenFiles().filter(file => file.environmentId === p.environmentId).map(file => file.fileId) };
-        if (deliveries && ["support", "begin", "read"].includes(p.op)) await meetThread(p);
+        if (deliveries && ["support", "begin", "reuse", "read"].includes(p.op)) await meetThread(p);
         if (p.op === "support") return { enabled: !!deliveries, ...(deliveries && p.threadId && { spaceId: deliverySpace(p)?.id }) };
         if (!deliveries) fail(503, "Files from conversations are not kept here yet.");
         return deliveries.call(p);
@@ -1872,8 +1880,7 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
         const files = Map.groupBy(conversation.jobFiles(targetThreadId, results.map(item => item.result)), f => f.eventId);
         for (const matter of work.matters) {
           for (const item of [matter, ...(matter.replies ?? [])]) {
-            if (item.result) item.files = (files.get(item.result) ?? []).map(file =>
-              ({ ...file, ...jobRef(matter.spaceId, item.result, file) }));
+            if (item.result) presentJobResult(item, matter, files.get(item.result) ?? [], deliveries);
           }
         }
         return { ...work, files: conversation.jobFiles(targetThreadId, legacy, s) };
@@ -1944,7 +1951,8 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
           return [{ spaceId, issue: ref, title: shown(spaceId) ? title : undefined, ...(threadIds && { threadIds }),
             ...(closed && { closed }), ...(accept && { accept }) }];
         };
-        return changedParts({ owner, homeEnvironmentId: contactId, tetOnly: contactOnly, postCheckpoints: true, tetQuestions: true, continuationsFollow: true, fileRefVersion, spaces, handoffs, assignments, history, files,
+        return changedParts({ owner, homeEnvironmentId: contactId, tetOnly: contactOnly, postCheckpoints: true, tetQuestions: true, continuationsFollow: true, fileRefVersion,
+          ...(deliveries && { fileDeliveryVersion: 1 }), spaces, handoffs, assignments, history, files,
           defaultStorageHostId: lib.spaceFiles?.getDefaultBinding().storageHostId,
           canManageStorage: ownerRequest, guidanceSync: ownerRequest && work.syncOptions()
             ? { ...work.syncOptions(), synced: assistant.hostSyncs() } : undefined,

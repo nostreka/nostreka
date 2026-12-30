@@ -83,6 +83,9 @@ test("a separated version keeps every old address, and undo puts all back exactl
   const again = await w.put("deliver-3", "three", base(two));
   assert.deepEqual([again.fileRef.itemId, again.version], [own, 1]);
   assert.deepEqual(w.history.list("personal", { id, revisionId: three.fileRef.revisionId }).itemId, own);
+  const selected = { reuseItemId: id, reuseRevisionId: three.fileRef.revisionId, sha256: sha("three"), size: 5, attachmentId: "selected" };
+  assert.equal((await w.call("reuse", "select-old", selected)).fileRef.itemId, own);
+  assert.equal((await w.call("reuse", "select-again", selected)).fileRef.itemId, own);
   const [{ canUndo }] = w.history.list("personal", { id }).corrections;
   assert.equal(canUndo, true);
   const undone = w.history.undo("personal", { id: "separate-1" });

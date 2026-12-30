@@ -198,6 +198,27 @@ for (const tetOnly of [false, true]) {
   });
 }
 
+test("a dedicated home explicitly disables delivery on its private bridge until shutdown", async t => {
+  const home = launch(t, { tetOnly: true });
+  assert.ok(await home.started, home.errors());
+  const descriptor = join(home.root, "tet", "deliveries-local.json");
+  assert.ok(existsSync(descriptor));
+  assert.equal(existsSync(home.descriptor), false);
+  const { url, token } = JSON.parse(readFileSync(descriptor, "utf8"));
+  const bridge = { host: "127.0.0.1", port: Number(new URL(url).port) };
+  const path = "/files/deliveries";
+  const support = await send(bridge, token, "GET", path);
+  assert.equal(support.status, 200);
+  assert.deepEqual(JSON.parse(support.text), { enabled: false, deliveries: [] });
+  assert.equal((await send(bridge, home.device, "GET", path)).status, 401);
+  assert.equal((await send(bridge, token, "PUT", path + "/operation-1?name=file.pdf&mime=application/pdf")).status, 404);
+  assert.equal((await ledger(bridge, token)).status, 404);
+  assert.equal((await tools(bridge, token)).status, 404);
+  assert.equal((await send(bridge, token, "GET", "/files/content")).status, 404);
+  await home.stop();
+  assert.equal(existsSync(descriptor), false);
+});
+
 // A device paired before the move keeps its original contact identity and can still be revoked.
 test("a dedicated contact keeps its grants when its threads move onto the work engine", { timeout: 60_000 }, async t => {
   const first = launch(t, { tetOnly: true, config: { connectFile: undefined } });

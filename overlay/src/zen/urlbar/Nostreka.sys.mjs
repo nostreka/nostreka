@@ -1054,13 +1054,18 @@ function keepStart({ field, text, ...starter }, { action, pending, recovered, cl
 
 function publicDraft(view) {
   const { text, quote, reply, source, files, point, spaceId } = draft(view);
-  return { text, quote, reply, source, point, spaceId, files: files?.map(({ id, name, mime, missing, version, size }) =>
-    ({ id, name, mime, missing, version, size })) };
+  return { text, quote, reply, source, point, spaceId, files: files?.map(({ id, name, mime, missing, version, size, revision }) =>
+    ({ id, name, mime, missing, version, size, revision })) };
 }
 
 function edited(old, params, sending = false) {
-  const files = (params.files || []).map(({ id }) => {
+  const files = (params.files || []).map(({ id, name, revision }) => {
     const file = old.files?.find(item => item.id === id);
+    // Library drafts carry only public identifiers. Resolve access and bytes at send time.
+    if (!file && !sending && revision && typeof name === "string" && typeof id === "string") {
+      const { itemId, revisionId, spaceId } = revision;
+      return { id, name, mime: "application/octet-stream", revision: { itemId, revisionId, spaceId } };
+    }
     if (!file) throw new Error("Unrecognized attachment");
     return file;
   });

@@ -20,6 +20,8 @@ export function createDeliveries(db, { rootId, lib, storage, resolve, rootOf = (
     key TEXT PRIMARY KEY, threadId TEXT, uploadId TEXT UNIQUE NOT NULL, digest TEXT NOT NULL, input TEXT NOT NULL,
     spaceId TEXT NOT NULL, hostId TEXT NOT NULL, rootId TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'pending',
     itemId TEXT, revisionId TEXT, version INTEGER, createdAt TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS lib_delivery_failures (
+      key TEXT PRIMARY KEY, threadId TEXT NOT NULL, spaceId TEXT NOT NULL, reason TEXT NOT NULL);
     CREATE INDEX IF NOT EXISTS lib_delivery_items ON lib_deliveries(itemId) WHERE itemId IS NOT NULL`);
   const columns = new Set(db.prepare("PRAGMA table_info(lib_deliveries)").all().map(column => column.name));
   for (const name of ["root", "attachmentId"]) if (!columns.has(name)) db.exec(`ALTER TABLE lib_deliveries ADD COLUMN ${name} TEXT`);
@@ -97,6 +99,47 @@ export function createDeliveries(db, { rootId, lib, storage, resolve, rootOf = (
     if (row.state !== "pending") return failed("cancelled", "This delivery was cancelled.");
   }
 
+  const otherDelivery = (environmentId, attachmentId, key) =>
+    sql.get`SELECT * FROM lib_deliveries WHERE attachmentId=${attachmentId} AND key->>0=${environmentId} AND key<>${key}
+      AND state IN ('pending','confirmed') ORDER BY state LIMIT 1`;
+
+  // A selected revision may no longer be the head. Bind the operation to it only after
+  // checking both access and the bytes the conversation actually sent.
+  function reuse(caller, p) {
+    const key = keyOf(p);
+    const { reuseItemId: id, reuseRevisionId: revisionId, sha256, size, attachmentId = null } = p;
+    if (attachmentId !== null && !text(attachmentId, 255)) fail(400, "Invalid attachment.");
+    if (!text(id, 128) || !text(revisionId, 128) || p.itemId || p.baseRevisionId) fail(400, "Invalid revision.");
+    const digest = createHash("sha256").update(JSON.stringify(["reuse", id, revisionId, sha256, size])).digest("hex");
+    const row = find(key);
+    if (row) {
+      if (row.threadId !== caller.threadId || (row.digest && row.digest !== digest))
+        return failed("reused", "This operation ID was already used for something else.");
+      return settled(row, caller);
+    }
+    if (attachmentId && lib.fileHidden(caller.environmentId, attachmentId)) return failed("deleted", "This file was deleted.");
+    const twin = attachmentId && otherDelivery(caller.environmentId, attachmentId, key);
+    if (twin && (twin.itemId !== lib.itemOf(id, revisionId) || twin.revisionId !== revisionId))
+      return failed("reused", "This attachment is already bound to another delivery.");
+    const space = choose(caller, p.space);
+    if (!space) return noAccess();
+    const entry = lib.version(space.id, id, revisionId);
+    if (!entry?.stored || entry.spaceId !== space.id || entry.sha256 !== sha256 || entry.size !== size)
+      return failed("missing", "This file does not match an available version here.");
+    return recordVersion(caller, key, digest, attachmentId, entry);
+  }
+
+  // An existing version still needs a receipt for this operation. The attachment and
+  // its source conversation count when the person later chooses what to delete.
+  function recordVersion(caller, key, digest, attachmentId, entry) {
+    const { hostId, rootId } = entry.stored;
+    const input = JSON.stringify({ sha256: entry.sha256, size: entry.size });
+    sql.run`INSERT INTO lib_deliveries(key, root, attachmentId, threadId, uploadId, digest, input, spaceId, hostId, rootId, state, createdAt, itemId, revisionId, version)
+      VALUES (${key}, ${rootOf(caller)}, ${attachmentId}, ${caller.threadId}, ${randomBytes(32).toString("base64url")}, ${digest}, ${input},
+        ${entry.spaceId}, ${hostId}, ${rootId}, 'confirmed', ${new Date().toISOString()}, ${entry.id}, ${entry.revisionId}, ${entry.version})`;
+    return confirmed(find(key), caller);
+  }
+
   async function begin(caller, p) {
     const key = keyOf(p);
     const { space, name, mime, size, sha256, itemId = null, baseRevisionId = null, attachmentId = null } = p;
@@ -115,9 +158,13 @@ export function createDeliveries(db, { rootId, lib, storage, resolve, rootOf = (
     if (attachmentId !== null) {
       if (lib.fileHidden(p.environmentId, attachmentId)) return failed("deleted", "This file was deleted.");
       // One attachment is one document, whichever way it was handed over first.
-      const twin = sql.get`SELECT * FROM lib_deliveries WHERE attachmentId=${attachmentId} AND key->>0=${p.environmentId} AND key<>${key}
-        AND state IN ('pending','confirmed') ORDER BY state LIMIT 1`;
-      if (twin?.state === "confirmed") return confirmed(twin, caller);
+      const twin = otherDelivery(caller.environmentId, attachmentId, key);
+      if (twin?.state === "confirmed") {
+        const receipt = confirmed(twin, caller);
+        if (receipt.state !== "confirmed") return receipt;
+        if (receipt.sha256 !== sha256 || receipt.size !== size) return failed("reused", "This attachment has different content.");
+        return recordVersion(caller, key, digest, attachmentId, lib.item(receipt.fileRef.spaceId, twin.itemId, twin.revisionId));
+      }
       if (twin) fail(503, "This file is already on its way.");
     }
     const chosen = row ? { id: row.spaceId } : choose(caller, space);
@@ -244,14 +291,54 @@ export function createDeliveries(db, { rootId, lib, storage, resolve, rootOf = (
     return content;
   }
 
-  const operations = { begin, chunk, commit, cancel, read, readChunk };
+  // A report may already be on the person's screen when the home refuses a
+  // revision, even before an upload exists. Keep the error apart from the
+  // resumable upload so a retry can still use the same operation and bytes.
+  function rememberFailure(caller, p, answer) {
+    if (!caller.threadId || answer.reason === "reused") return;
+    // Status reads use commit too. Only a new attempt or cancellation clears a refusal.
+    if (p.op === "commit" && answer.state !== "failed") return;
+    const key = keyOf(p);
+    const row = find(key);
+    if (row && row.threadId !== caller.threadId) return;
+    if (answer.state === "failed" && (!row || row.state === "pending")) {
+      const spaceId = row?.spaceId ?? choose(caller, null)?.id;
+      if (!spaceId) return;
+      const saved = sql.run`INSERT INTO lib_delivery_failures VALUES (${key}, ${caller.threadId}, ${spaceId}, ${answer.reason})
+        ON CONFLICT(key) DO UPDATE SET reason=excluded.reason, spaceId=excluded.spaceId
+        WHERE threadId=excluded.threadId AND (reason<>excluded.reason OR spaceId<>excluded.spaceId)`;
+      if (saved.changes) changed?.();
+    } else if (sql.run`DELETE FROM lib_delivery_failures WHERE key=${key} AND threadId=${caller.threadId}`.changes) {
+      changed?.();
+    }
+  }
+
+  const operations = { reuse, begin, chunk, commit, cancel, read, readChunk };
   return {
     bytes, trash, history,
     sweep: () => Promise.all([sweep(), trash.sweep()]),
-    call(p) {
+    // Refresh a worker receipt after Tet cached its report while the upload was still pending.
+    receipt(worker, spaceId, file) {
+      const operationId = file.delivery?.operationId;
+      if (!worker?.environmentId || !worker.threadId || !operationId) return file;
+      const key = JSON.stringify([worker.environmentId, operationId]);
+      const row = find(key);
+      if (row && (row.threadId !== worker.threadId || row.spaceId !== spaceId)) return file;
+      const result = (row && settled(row, worker)) ??
+        sql.get`SELECT reason FROM lib_delivery_failures WHERE key=${key} AND threadId=${worker.threadId} AND spaceId=${spaceId}`;
+      if (!result) return file;
+      if (result.fileRef?.spaceId === spaceId)
+        return { ...file, fileRef: result.fileRef, delivery: { operationId, state: "confirmed" } };
+      const { fileRef, ...rest } = file;
+      return { ...rest, delivery: { operationId, state: "failed", reason: result.reason ?? "access" } };
+    },
+    async call(p) {
       if (typeof p.op !== "string" || !Object.hasOwn(operations, p.op)) fail(400, "Unknown delivery operation.");
-      return operations[p.op]({ op: p.op, environmentId: p.environmentId, threadId: p.threadId ?? null,
-        parentThreadId: p.parentThreadId ?? null, spaceId: p.spaceId ?? null }, p);
+      const caller = { op: p.op, environmentId: p.environmentId, threadId: p.threadId ?? null,
+        parentThreadId: p.parentThreadId ?? null, messageId: p.messageId ?? null, spaceId: p.spaceId ?? null };
+      const answer = await operations[p.op](caller, p);
+      if (["begin", "commit", "reuse", "cancel"].includes(p.op)) rememberFailure(caller, p, answer);
+      return answer;
     },
   };
 }

@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { assertMatchingPackage, checkChange, formatReport, planCheck, readChange } from "../kottos/check.mjs";
+import { judgeChange } from "../kottos/change-test.mjs";
 import { inspectWorktreeChanges } from "../kottos/overlay.mjs";
 import { loadPlaywright, resolveChromiumExecutable } from "../kottos/playwright.mjs";
 import { makeOverlayWorktree } from "./fixtures/kottos-worktree.mjs";
@@ -80,6 +81,33 @@ test("passed scenarios never claim the change itself was verified", () => {
   assert.match(text, /- The change itself: S3, S4 only check basic flows and do not verify that the changed behavior works\./);
   assert.match(text, /- Only a part: Space documents \(`client\/view\/document\.jsx`\)/);
   assert.match(text, /- Only a part: Spaces \(`client\/view\/space-page\.js`\)/);
+});
+
+test("only a test that failed without a fix and passes with it verifies the fix", () => {
+  const fix = (before, after) => judgeChange({ kind: "fix", before: { result: before }, after: { result: after } });
+  assert.equal(fix("failed", "passed"), "verified");
+  assert.equal(fix("passed", "passed"), "not_reproduced");
+  assert.equal(fix("error", "passed"), "error");
+  assert.equal(fix("not_run", "failed"), "failed");
+  assert.equal(fix("not_run", "passed"), "not_run");
+  const feature = (positive, negative) => judgeChange({ kind: "feature", positive: { result: positive }, negative: { result: negative } });
+  assert.equal(feature("passed", "passed"), "verified");
+  assert.equal(feature("passed", "failed"), "failed");
+  assert.equal(feature("passed", "not_run"), "not_run");
+});
+
+test("a test that cannot run is reported before anything is built", async t => {
+  const dir = repository(tempDir(t, "own"), { "connect/pair.mjs": "1" });
+  write(dir, "connect/pair.mjs", "2");
+  const artifactsDir = tempDir(t, "art");
+  const run = test => checkChange({ source: dir, base: "main", artifactsDir, test, verifyBrowser: () => assert.fail("went on") });
+  write(artifactsDir, "half.mjs", "export const criterion = 'x'; export function positive() {}");
+  for (const [file, message] of [["missing.mjs", /Cannot load the test/], ["half.mjs", /must export a criterion and either test\(\)/]]) {
+    const report = await run(join(artifactsDir, file));
+    assert.deepEqual([report.result, report.change_test.result], ["error", "not_run"]);
+    assert.match(report.error, message);
+    assert.match(formatReport(report), /### The change itself: not_run/);
+  }
 });
 
 test("a mismatch between the built package and the running copy fails with an error", async t => {
@@ -315,7 +343,7 @@ test("an unreadable change still leaves both reports and claims no coverage", as
 });
 
 // Checks a change of one file on the package under test, which takes the place of the earlier test package.
-async function checkWebChange(t, file, css) {
+async function checkWebChange(t, file, css, changeTest) {
   const dir = makeOverlayWorktree(tempDir(t, "wt"), packageDir);
   try { inspectWorktreeChanges(dir, packageDir); } catch (error) {
     if (error.code !== "full_build_required") throw error;
@@ -330,18 +358,43 @@ async function checkWebChange(t, file, css) {
   // A release from other sources, so the check has to go on to the test package.
   const releaseDir = tempDir(t, "release");
   write(releaseDir, "nostreka-ai/inputs.sha256", `${"0".repeat(64)}  tet/main.mjs\n`);
-  return checkChange({ source: dir, base: "main", artifactsDir, releaseDir, testPackage: packageDir });
+  let test;
+  if (changeTest) write(artifactsDir, "own.mjs", changeTest), test = join(artifactsDir, "own.mjs");
+  const report = await checkChange({ source: dir, base: "main", artifactsDir, releaseDir, testPackage: packageDir, test });
+  assert.equal(git(dir, "worktree", "list").trim().split("\n").length, 1, "the checkout of the base is gone");
+  return report;
 }
+
+// Reads a style that the change sets, so it fails on the base with an assertion.
+const readsStyle = `import assert from "node:assert/strict";
+export const criterion = "The web app has the new rule.";
+export async function test({ page }) {
+  await page.evaluate(() => { const node = document.createElement("i"); node.className = "kottos-own-test"; document.body.append(node); });
+  assert.equal(await page.locator(".kottos-own-test").evaluate(node => getComputedStyle(node).zIndex), "7");
+}`;
 
 test("web changes run on an overlay", { skip, timeout: 240_000, concurrency: true }, t => Promise.all([
   t.test("a failed scenario doesn't hide the others", async t => {
-    const report = await checkWebChange(t, "client/view/space-home.css", "\n.new-space-task { min-width: 520px; }\n");
+    const report = await checkWebChange(t, "client/view/space-home.css", "\n.new-space-task { min-width: 520px; }\n.kottos-own-test { z-index: 7; }\n", readsStyle);
     if (!report) return;
     assert.deepEqual([report.result, report.build_mode], ["failed", "overlay"], report.error);
+    const { result, before, after } = report.change_test;
+    assert.deepEqual([result, before.result, after.result], ["verified", "failed", "passed"], before.error);
+    assert.equal(before.build_mode, "overlay");
+    for (const name of ["before", "after"]) assert.ok(existsSync(join(report.artifacts, `change-${name}-trace.zip`)));
     assert.deepEqual(report.package.overlay_files, ["client/view/space-home.css"]);
     assert.deepEqual(report.scenarios.map(({ id, result }) => [id, result]), [["S3", "passed"], ["S4", "passed"], ["S5", "failed"]]);
     assert.match(report.scenarios[2].error, /outside the 390×844 screen/);
     assert.ok(existsSync(join(report.artifacts, "s5-trace.zip")));
+  }),
+  t.test("green scenarios don't make up for a test that broke off", async t => {
+    const report = await checkWebChange(t, "client/view/space-page.js", "\n", `export const criterion = "x";
+export async function positive({ page }) { await page.locator("#missing").click({ timeout: 100 }); }
+export async function negative() {}`);
+    if (!report) return;
+    assert.deepEqual(report.scenarios.map(({ id, result }) => [id, result]), [["S3", "passed"]], report.error);
+    assert.deepEqual([report.result, report.change_test.result, report.change_test.positive.result, report.change_test.negative.result],
+      ["error", "error", "error", "passed"]);
   }),
   t.test("also when inputs.sha256 lacks the only changed file", async t => {
     const file = "overlay/src/zen/tabs/nostreka-tet.css";

@@ -552,7 +552,7 @@ export async function runConversationSuite({
   const outDir = artifactsDir ? resolve(artifactsDir) : mkdtempSync(join(tmpdir(), "kottos-n05-artifacts-"));
   mkdirSync(outDir, { recursive: true });
 
-  const browser = await launchBrowser({ executablePath });
+  const browser = await launchBrowser({ executablePath, handleSignals: !signal });
   const onAbort = () => { browser.close().catch(() => {}); };
   signal?.addEventListener("abort", onAbort, { once: true });
   const evidence = () => {

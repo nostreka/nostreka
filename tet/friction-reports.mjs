@@ -860,7 +860,7 @@ export function createFrictionReports(db, { lib, sourceThread, kata = null, find
     });
     if (!attempt) return repair(readerSpace, params, signal, looked);
     const project = state.spaces.get(attempt.projectId);
-    const ref = await kata.create(project, { ...JSON.parse(attempt.draft), actor: "owner", metadata: { [MADE_FROM]: attempt.attempt }, once: "report:" + attempt.attempt }, signal);
+    const ref = await kata.create(project, { ...JSON.parse(attempt.draft), actor: "owner", metadata: { [MADE_FROM]: attempt.attempt, "nostreka.involve": "trust" }, once: "report:" + attempt.attempt }, signal);
     const issue = await kata.inspectIssue({ space: project, ref }, signal);
     if (!issue) fail(502, "Could not confirm the task. Try again.");
     sql.run`UPDATE tet_friction_repairs SET taskUid=${issue.uid}, draft=NULL WHERE attempt=${attempt.attempt}`;

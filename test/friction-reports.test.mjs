@@ -1160,6 +1160,7 @@ test("the person hands a confirmed problem over once, only to a project that see
   assert.deepEqual(await make(first, tools, { title: "Inny tytuł" }), made);
   assert.equal(await count(), 1);
   const { issue } = (await home.tasksApi("GET", `${studio.issues}/${made.ref}`)).data;
+  assert.equal(issue.metadata["nostreka.involve"], "trust");
   assert.deepEqual([issue.title, issue.body, issue.priority ?? null, issue.metadata?.["nostreka.go"]], ["Napraw", "Opis", null, undefined]);
   let seen = await result(first);
   assert.deepEqual([seen.verdict, seen.task.ref, seen.repairIn], ["confirmed", made.ref, undefined]);

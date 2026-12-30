@@ -375,17 +375,27 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
   // Keep a matter run's files at home, so its card opens them after the work host goes offline.
   async function storeFiles(s, eventId, { work: job, runId, files }, signal) {
     const { environmentId, threadId } = job.ref;
-    for (const { fileId, name, mime, size } of files) {
+    for (const result of files) {
+      const { fileId, name, mime, size, documentId, version, fileRef } = result;
       if (!lib.canRead(s, job.ref)) fail(403, "Job moved.");
+      const publication = { ...result, id: fileId, fileRef: fileRef?.spaceId === s ? fileRef : undefined };
+      // The attachment channel cannot transport these bytes. The card follows the original delivery.
+      if (result.fullSizeBytes) {
+        const contact = conversation.contact();
+        if (!contact) fail(503, "Conversation unavailable.");
+        conversation.storeFile(contact.threadId, eventId, publication, job.ref);
+        continue;
+      }
       const target = { threadId, messageId: job.messageId, runId, fileId };
       const file = environmentId === home.environmentId
         ? await workFile(home, target, signal)
         : await work.call(environmentId, "file", { ...target, space: s }, signal);
       if (file.id !== fileId || file.name !== name || file.mime !== mime ||
+          (documentId && (file.documentId !== documentId || file.version !== version)) ||
           Buffer.byteLength(file.base64, "base64") !== size) fail(409, "Job file changed.");
       const contact = conversation.contact();
       if (!contact) fail(503, "Conversation unavailable.");
-      conversation.storeFile(contact.threadId, eventId, file, job.ref);
+      conversation.storeFile(contact.threadId, eventId, { ...file, ...publication }, job.ref);
     }
   }
 
@@ -699,7 +709,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
     const files = [];
     if (!wanted) {
       for (const file of attachments) {
-        files.push(await readAttachment(home, { ...ref, fileId: file.id }, { signal }));
+        files.push({ ...await readAttachment(home, { ...ref, fileId: file.id }, { signal }), forwarded: true });
         check(s, ref, signal);
       }
       return files;
@@ -740,7 +750,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
       if (found.length > 1) fail(409, "Several attachments are named " + name + ". Pass the messageId of one: " + found.map(({ message }) =>
         message.messageId + " (" + String(message.createdAt?.toJSON?.() ?? message.createdAt).slice(0, 16) + " " + JSON.stringify(message.text.slice(0, 60)) + ")").join(", ") + ".");
       const [{ message, file }] = found;
-      files.push(await readAttachment(home, { ...ref, messageId: message.messageId, fileId: file.id }, { signal }));
+      files.push({ ...await readAttachment(home, { ...ref, messageId: message.messageId, fileId: file.id }, { signal }), forwarded: true });
       check(s, ref, signal);
     }
     return files;

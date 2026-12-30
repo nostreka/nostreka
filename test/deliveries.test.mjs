@@ -15,6 +15,7 @@ import { createDeliveryOutbox } from "../build/seszat/shared/delivery-outbox.mjs
 import { guidanceGrant } from "../build/seszat/shared/guidance.mjs";
 import { serveStorage, storageClient } from "../build/seszat/shared/storage-protocol.mjs";
 import { createStorageStore } from "../build/seszat/storage/store.mjs";
+import { createConversations } from "../build/seszat/tet/conversations.mjs";
 import { createDeliveries } from "../build/seszat/tet/deliveries.mjs";
 import { createLibrary } from "../build/seszat/tet/library.mjs";
 import { createHome } from "../build/seszat/tet/service.mjs";
@@ -75,7 +76,7 @@ function world(t, { fs: fsImpl, local = false } = {}) {
     w.hidden = false;
     w.lib = createLibrary(db, undefined, { storage: { tetDir: join(dir, "tet"), localHostId: "home", nostrekaHome: null, seszatHome: null, libraryRoots: [root("HomeLibrary")] } });
     if (!local) db.prepare("UPDATE lib_spaces SET storageHostId='nas', storageRootId='bulk' WHERE id='personal'").run();
-    deliveries = w.deliveries = createDeliveries(db, { rootId: "library", lib: w.lib,
+    deliveries = w.deliveries = createDeliveries(db, { rootId: "library", lib: w.lib, changed: () => w.changed?.(),
       storage: { call: (_, run) => w.storageAway ? offline() : run(fromHome) },
       resolve: (caller, space) => {
         if (w.hidden) throw Object.assign(new Error("Not visible."), { status: 403 });
@@ -146,6 +147,31 @@ test("a confirmed version is readable after its computer is gone, and old versio
   assert.deepEqual(w.lib.items("personal").map(row => [row.name, row.revisionId]), [["Quote, 3 racks.pdf", two.fileRef.revisionId]]);
 });
 
+test("sent revisions reuse the exact verified bytes, including after a worker report and a retry", async t => {
+  const w = world(t);
+  const bytes = Buffer.from("first");
+  await w.capture("first-file", bytes);
+  const one = await w.settled("first-file");
+  const { itemId, revisionId } = one.fileRef;
+  await w.capture("edit-file", Buffer.from("next"), { itemId, baseRevisionId: revisionId });
+  const two = await w.settled("edit-file");
+  const selected = { reuseItemId: itemId, reuseRevisionId: revisionId };
+  await w.capture("resend-file", bytes, selected);
+  const resent = await w.settled("resend-file");
+  assert.deepEqual(resent.fileRef, { ...one.fileRef, currentRevisionId: two.fileRef.revisionId });
+  assert.equal(resent.version, 1);
+  assert.deepEqual((await w.capture("resend-file", bytes, selected)).fileRef, resent.fileRef);
+  const cached = { delivery: { operationId: "resend-file", state: "pending" } };
+  const worker = { ...me, environmentId: "laptop" };
+  assert.deepEqual(w.deliveries.receipt(worker, "personal", cached).fileRef, resent.fileRef);
+  assert.equal(w.deliveries.receipt({ ...worker, threadId: "other" }, "personal", cached), cached);
+  await w.capture("wrong-file", Buffer.from("wrong"), selected);
+  assert.equal((await w.settled("wrong-file", "failed")).reason, "missing");
+  w.hidden = true;
+  assert.equal((await w.outbox.status("resend-file", me)).state, "failed");
+  assert.equal(w.rows().length, 2);
+});
+
 for (const op of ["begin", "commit"]) for (const when of ["before", "after"]) {
   test(`a connection lost ${when} ${op}, with a restart of both sides, gives one version`, async t => {
     const w = world(t);
@@ -171,6 +197,71 @@ for (const op of ["begin", "commit"]) for (const when of ["before", "after"]) {
     assert.equal(w.rows().length, 1);
   });
 }
+
+test("a result over the attachment limit is read from storage on a second device", async t => {
+  const w = world(t);
+  const chunk = randomBytes(1024 * 1024);
+  const chunks = Array(51).fill(chunk);
+  const hash = createHash("sha256");
+  for (const part of chunks) hash.update(part);
+  await w.capture("large-result", chunks, { name: "tables.xlsx", mime: "application/vnd.ms-excel" });
+  const result = await w.settled("large-result");
+  assert.equal(result.size, 51 * chunk.length);
+  assert.equal(w.kept(), 0);
+  const { itemId, revisionId } = result.fileRef;
+  const { ticket } = await w.deliveries.call({ op: "read", itemId, revisionId, environmentId: "phone", threadId: "different" });
+  const { stream } = await w.link(false).libraryRead(ticket, {});
+  const read = createHash("sha256");
+  for await (const part of stream) read.update(part);
+  assert.equal(read.digest("hex"), hash.digest("hex"));
+});
+
+test("a cached group learns about a late conflict and keeps the other confirmed result", async t => {
+  const w = world(t);
+  const worker = { ...me, environmentId: "laptop" };
+  const cache = () => createConversations(w.db, { home: { environmentId: "home" } });
+  const group = () => cache().jobFiles("tet", ["report"]).map(file => w.deliveries.receipt(worker, "personal", file));
+  await w.capture("first-doc", Buffer.from("one"));
+  const one = await w.settled("first-doc");
+  const base = { itemId: one.fileRef.itemId, baseRevisionId: one.fileRef.revisionId };
+  const started = Promise.withResolvers(), resume = Promise.withResolvers();
+  w.before = async p => {
+    if (p.op === "commit" && p.operationId === "late-edit") {
+      started.resolve();
+      await resume.promise;
+    }
+  };
+  await w.capture("late-edit", Buffer.from("edit"), base);
+  await started.promise;
+  const report = cache();
+  report.storeFile("tet", "report", { id: "original", name: "Original.pdf", mime: "application/pdf",
+    base64: "b25l", fileRef: one.fileRef, delivery: { operationId: "first-doc", state: "confirmed" } }, worker);
+  report.storeFile("tet", "report", { id: "result", name: "Correction.pdf", mime: "application/pdf",
+    fullSizeBytes: 60 * 1024 * 1024, delivery: { operationId: "late-edit", state: "pending" } }, worker);
+  assert.deepEqual(group().map(f => f.delivery.state), ["confirmed", "pending"]);
+  await w.capture("wins-race", Buffer.from("newer"), base);
+  const newest = await w.settled("wins-race");
+  let refreshed = false;
+  w.changed = () => { refreshed = true; };
+  resume.resolve();
+  assert.equal((await w.settled("late-edit", "failed")).reason, "conflict");
+  assert.equal(refreshed, true);
+  const [first, late] = group();
+  assert.deepEqual(late.delivery, { operationId: "late-edit", state: "failed", reason: "conflict" });
+  assert.equal(late.fileRef, undefined);
+  assert.equal(first.delivery.state, "confirmed");
+  assert.deepEqual(first.fileRef, { ...one.fileRef, currentRevisionId: newest.fileRef.revisionId });
+  w.startHome();
+  assert.deepEqual(group()[1].delivery, late.delivery);
+  assert.equal(w.kept(), 1);
+  // Undo the concurrent edit, then retry with the original operation and base.
+  w.lib.undo("personal", base.itemId, newest.fileRef.revisionId);
+  await w.outbox.retry("late-edit", me);
+  const retried = await w.settled("late-edit");
+  assert.equal(retried.version, 3);
+  assert.deepEqual(group()[1].fileRef, retried.fileRef);
+  assert.equal(group()[0].fileRef.revisionId, one.fileRef.revisionId);
+});
 
 test("an interrupted upload continues where storage stopped", async t => {
   const w = world(t);
@@ -213,6 +304,11 @@ test("a repeated older request answers with its own version and never undoes a n
   // A stale base is a conflict. Its bytes stay on the computer and nothing changes here.
   await w.capture("operation-3", Buffer.from("stale"), base);
   const conflict = await w.settled("operation-3", "failed");
+  const cached = { delivery: { operationId: "operation-3", state: "pending" } };
+  const worker = { ...me, environmentId: "laptop" };
+  assert.equal(w.deliveries.receipt(worker, "personal", cached).delivery.reason, "conflict");
+  assert.equal(w.deliveries.receipt({ ...worker, threadId: "other" }, "personal", cached), cached);
+  assert.equal(w.deliveries.receipt(worker, "other-space", cached), cached);
   assert.deepEqual([conflict.reason, conflict.currentRevisionId], ["conflict", newest.fileRef.revisionId]);
   assert.deepEqual([w.rows().length, w.kept()], [3, 1]);
   // The same content again adds nothing.
@@ -518,6 +614,12 @@ test("a paired computer hands a file over and another conversation reads that ve
   const secret = await home.call("createSpace", "personal", { name: "Secret" }, t.signal, true);
   await home.call("editSpace", secret.id, { ...secret, seesOthers: false, visibleToOthers: false }, t.signal, true);
   home.db.prepare("INSERT INTO lib_threads(key, spaceId) VALUES (?, ?)").run(JSON.stringify({ source: "seszat", environmentId: "laptop", threadId: "secret" }), secret.id);
+  // One Tet conversation can receive uploads for two different Spaces.
+  home.db.exec("INSERT INTO tet_contact VALUES (1,'tet-thread')");
+  home.db.prepare("INSERT INTO tet_posts VALUES ('cmd',?,'tet','tet-thread','person-message',1)").run(secret.id);
+  const inTet = params => home.call("spaceFilesDelivery", "personal", {
+    environmentId: "home", threadId: "tet-thread", operationId: "selected-from-tet", ...params,
+  }, t.signal, true);
   const put = (id, as, body) => ask(`deliveries/${id}?${query}`, { method: "PUT", body }, as);
   const settle = async (id, as) => {
     for (let i = 0; i < 500; i++) { const answer = await (await ask(`deliveries/${id}`, {}, as)).json(); if (answer.state !== "pending") return answer; await delay(10); }
@@ -525,6 +627,10 @@ test("a paired computer hands a file over and another conversation reads that ve
   await put("operation-2", "secret", "hidden");
   const hidden = await settle("operation-2", "secret");
   assert.deepEqual([hidden.state, hidden.fileRef.spaceId], ["confirmed", secret.id]);
+  const reuse = { op: "reuse", reuseItemId: hidden.fileRef.itemId, reuseRevisionId: hidden.fileRef.revisionId,
+    sha256: sha("hidden"), size: 6 };
+  assert.equal((await inTet({ ...reuse, messageId: "unknown" })).state, "failed");
+  assert.deepEqual((await inTet({ ...reuse, messageId: "person-message" })).fileRef, hidden.fileRef);
   for (const init of [{}, { method: "DELETE" }]) assert.equal((await ask("deliveries/operation-2", init)).status, 404);
   assert.equal((await ask("deliveries/operation-2/retry", { method: "POST" })).status, 404);
   const hiddenPath = `content?${new URLSearchParams({ itemId: hidden.fileRef.itemId, revisionId: hidden.fileRef.revisionId })}`;
@@ -553,7 +659,8 @@ test("a paired computer hands a file over and another conversation reads that ve
 });
 
 // The process people run, killed while it holds a file and started again.
-test("on a single computer Tet finishes a delivery after it was killed", async t => {
+for (const tetOnly of [false, true]) test(`Tet finishes a delivery after it was killed (dedicated home: ${tetOnly})`, async t => {
+  const descriptor = tetOnly ? "deliveries-local.json" : "tasks-local.json";
   const dir = fs.mkdtempSync(join(tempRoot, "main-"));
   const tet = join(dir, "home/userdata/secrets/tet");
   fs.mkdirSync(tet, { recursive: true, mode: 0o700 });
@@ -563,17 +670,17 @@ test("on a single computer Tet finishes a delivery after it was killed", async t
   const main = new URL("../build/seszat/tet/main.mjs", import.meta.url).pathname;
   let child;
   async function start(libraryRoots) {
-    fs.writeFileSync(join(tet, "config.json"), JSON.stringify({ ...config, libraryRoots }), { mode: 0o600 });
-    fs.rmSync(join(tet, "tasks-local.json"), { force: true });
+    fs.writeFileSync(join(tet, "config.json"), JSON.stringify({ ...config, tetOnly, libraryRoots }), { mode: 0o600 });
+    fs.rmSync(join(tet, descriptor), { force: true });
     fs.rmSync(config.socket, { force: true });
     child = spawn(process.execPath, [main, join(tet, "config.json")], { env: { PATH: process.env.PATH, HOME: join(dir, "home"), NOSTREKA_HOME: join(dir, "home") }, stdio: ["ignore", "ignore", "pipe"] });
     let errors = "";
     child.stderr.on("data", data => { errors += data; });
-    for (let i = 0; !fs.existsSync(join(tet, "tasks-local.json")); i++) {
+    for (let i = 0; !fs.existsSync(join(tet, descriptor)); i++) {
       assert.ok(i < 1000 && child.exitCode === null, errors || "Tet did not start.");
       await delay(10);
     }
-    const { url, token } = JSON.parse(fs.readFileSync(join(tet, "tasks-local.json"), "utf8"));
+    const { url, token } = JSON.parse(fs.readFileSync(join(tet, descriptor), "utf8"));
     return async (path, init) => (await fetch(url.replace(/tasks$/, "files/") + path, { ...init, headers: { authorization: `Bearer ${token}`, "x-seszat-thread-id": thread } }));
   }
   const kill = async () => { if (child.exitCode === null && child.signalCode === null) { child.kill("SIGKILL"); await once(child, "exit"); } };
@@ -589,10 +696,13 @@ test("on a single computer Tet finishes a delivery after it was killed", async t
   for (let i = 0; i < 500 && status?.state !== "confirmed"; i++) { await delay(10); status = await (await ask("deliveries/operation-1")).json(); }
   assert.deepEqual([status.state, status.version], ["confirmed", 1]);
   const response = await ask(`content?${new URLSearchParams({ itemId: status.fileRef.itemId, revisionId: status.fileRef.revisionId })}`);
-  assert.deepEqual(Buffer.from(await response.arrayBuffer()), bytes);
+  if (tetOnly) {
+    assert.equal(response.status, 404);
+    assert.equal(fs.existsSync(join(tet, "tasks-local.json")), false);
+  } else assert.deepEqual(Buffer.from(await response.arrayBuffer()), bytes);
   assert.deepEqual(fs.readdirSync(join(tet, "deliveries")).sort(), ["done", "enabled"]);
   // Seszat's own token hands over attachments. The one that agents carry does not.
-  const { url, token, preferencesToken } = JSON.parse(fs.readFileSync(join(tet, "tasks-local.json"), "utf8"));
+  const { url, token, preferencesToken } = JSON.parse(fs.readFileSync(join(tet, descriptor), "utf8"));
   const keep = as => fetch(url.replace(/tasks$/, "v1/attachments/thread-1-photo?name=a.jpg&mime=image/jpeg"), { method: "PUT", body: "photo", headers: { authorization: `Bearer ${as}`, "x-seszat-thread-id": thread } });
   assert.equal((await keep(token)).status, 401);
   assert.deepEqual(await (await keep(preferencesToken)).json(), { kept: true });
@@ -744,6 +854,28 @@ test("a waiting file of a deleted conversation arrives, unless the person chose 
   await w.outbox.wake();
   await until(() => w.kept() === 0);
   assert.deepEqual(w.lib.items("*"), []);
+});
+
+test("keeping a reused attachment preserves the selected version and deletion covers both copies", async t => {
+  const w = world(t);
+  await w.capture("first-doc", "one", { attachmentId: "original" });
+  const { itemId, revisionId } = (await w.settled("first-doc")).fileRef;
+  await w.capture("next-doc", "two", { itemId, baseRevisionId: revisionId });
+  const latest = await w.settled("next-doc");
+  const selected = { reuseItemId: itemId, reuseRevisionId: revisionId, attachmentId: "selected" };
+  await w.capture("sent-again", "one", selected);
+  const resent = await w.settled("sent-again");
+  assert.equal(resent.fileRef.revisionId, revisionId);
+  await w.capture("another-handoff", "one", { attachmentId: "selected" });
+  assert.deepEqual((await w.settled("another-handoff")).fileRef, resent.fileRef);
+  await w.outbox.keep("selected", { name: "Quote.pdf", mime: "application/pdf" }, me, ["one"]);
+  await until(() => w.kept() === 0);
+  assert.equal(w.rows().length, 2);
+  assert.equal(w.deliveries.trash.threadFiles(conversation, "personal", false).files.length, 1);
+  await w.capture("wrong-revision", "two", { ...selected, reuseRevisionId: latest.fileRef.revisionId });
+  assert.equal((await w.settled("wrong-revision", "failed")).reason, "reused");
+  w.deliveries.trash.remove("personal", { id: itemId, revisionId: latest.fileRef.revisionId });
+  for (const id of ["original", "selected"]) assert.ok(w.lib.fileHidden("laptop", id));
 });
 
 test("an attachment handed over twice is one document", async t => {

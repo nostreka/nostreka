@@ -997,7 +997,7 @@ A computer's files bridge offers this to its host. Only the conversation that ha
 | `DELETE /files/deliveries/<operation ID>` | Cancels an unconfirmed delivery and drops the copy |
 | `GET /files/content?itemId=&revisionId=` | Streams one exact version and breaks off before the end if its content is damaged |
 
-Add `attachmentId` when the file is also an attachment in Seszat. One attachment is one document, whichever way it was handed over first, and deleting the document takes that attachment along.
+To send an existing version again, give `reuseItemId` and `reuseRevisionId` together with the bytes. The home checks access and content before it confirms that version. Add `attachmentId` when the file is also an attachment in Seszat. One attachment is one document, whichever way it was handed over first, and deleting the document takes that attachment along.
 
 #### Delete conversations and files
 

@@ -16,6 +16,7 @@ import { quickXor } from "../build/seszat/tet/backup-points.mjs";
 import { createConversations } from "../build/seszat/tet/conversations.mjs";
 import { createDeliveries } from "../build/seszat/tet/deliveries.mjs";
 import { signIn } from "../build/seszat/tet/integration-microsoft.mjs";
+import { createHistoryBackfill } from "../build/seszat/tet/history-backfill.mjs";
 import { createLibrary } from "../build/seszat/tet/library.mjs";
 import { createHome } from "../build/seszat/tet/service.mjs";
 
@@ -378,7 +379,7 @@ test("a home restored without some content shows it as missing and goes on expor
   const clean = rebuild(t, w, { cloud });
   assert.equal(clean.status, 1);
   for (const name of lost) assert.ok(clean.stderr.includes(basename(name)));
-  const { db, lib, client } = clean.open();
+  const { db, lib, client, deliveries } = clean.open();
   const conversation = createConversations(db, { lib, hosts: new Map(), home: { environmentId: "home" }, changed() {} });
   assert.equal(lib.item("personal", evidence.id).base64, undefined);
   assert.equal(lib.item("personal", kept.id).base64, intact.toString("base64"));
@@ -398,6 +399,12 @@ test("a home restored without some content shows it as missing and goes on expor
     const [added] = points().filter(name => !before.includes(name));
     assert.deepEqual(JSON.parse(fs.readFileSync(join(clean.synced, "Backup/points", added), "utf8")).missing, lost.map(name => "files/" + basename(name)).sort());
   }
+  // The import of older files never takes the gap for a file.
+  const backfill = createHistoryBackfill(db, { homeEnvironmentId: "home", lib, deliveries, storage: work.storage });
+  await backfill.runOnce();
+  await backfill.close();
+  const imported = db.prepare("SELECT DISTINCT data->>'sha256' sha256 FROM lib_revisions WHERE data->'stored' IS NOT NULL").all().map(row => row.sha256);
+  assert.deepEqual(imported, [sha(intact)]);
   // The content turns up later. The same command fills it in.
   for (const name of lost) fs.writeFileSync(join(clean.synced, name), w.cloud.get(name));
   const again = clean.run();

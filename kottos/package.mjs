@@ -85,7 +85,10 @@ async function command(file, args, { cwd, env, signal }) {
   }
 }
 
-/** Builds `source`, or a snapshot in it, into `out` and returns the identity of the package. */
+/**
+ * Builds `source`, or a snapshot in it, into `out` and returns the identity of the package.
+ * `build` says whether an earlier build had left a compiled host and how long this one waited for its turn.
+ */
 export async function buildTestPackage({ source, revision, out, signal }) {
   const { stdout } = await execFileAsync("git", ["-C", source, "rev-parse", "--show-toplevel"], { signal });
   const root = realpathSync(stdout.trim());
@@ -119,8 +122,12 @@ export async function buildTestPackage({ source, revision, out, signal }) {
     await command("./build-seszat.sh", ["--upstream"], { cwd: tree, env, signal });
     // Builds that share the compiled host take turns. Cargo compares file times, so the sources have to be newer
     // than the build before this one. Otherwise Cargo would take the host of other sources for this one.
+    const turn = join(work, "turn");
+    const asked = Date.now();
     await command("flock", [join(target, ".kottos-package.lock"), "sh", "-c",
-      "find . -type f -exec touch {} + && exec ./build-seszat.sh"], { cwd: tree, env, signal });
+      '{ date +%s%3N; ls "$CARGO_TARGET_DIR"; } > "$0" && find . -type f -exec touch {} + && exec "$@"', turn, "./build-seszat.sh"], { cwd: tree, env, signal });
+    const [began, ...compiled] = readFileSync(turn, "utf8").trim().split("\n");
+    const build = { cache: compiled.length ? "warm" : "cold", lock_wait_sec: Math.max(0, Math.round((began - asked) / 100) / 10) };
 
     const built = join(tree, "build/seszat");
     if (JSON.parse(readFileSync(join(built, "release.json"), "utf8")) !== null)
@@ -143,7 +150,7 @@ export async function buildTestPackage({ source, revision, out, signal }) {
       if (existsSync(previous)) renameSync(previous, out);
       throw error;
     }
-    return { ...manifest, package: out };
+    return { ...manifest, package: out, build };
   } finally {
     rmSync(work, { recursive: true, force: true });
   }

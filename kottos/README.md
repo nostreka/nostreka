@@ -65,6 +65,46 @@ export async function test({ page, openSpace, openSpaceArea }) {
 
 It does not replace CI. Without `--host` it starts copies without Kottos. To run chosen scenarios through a local Kottos, use [`conversation.mjs`](#automated-scenarios-kottosconversationmjs).
 
+### What every check leaves behind (`kottos/trials.mjs`)
+
+`check.mjs` records each run in `~/.local/state/nostreka-trials`, or in the directory that `NOSTREKA_TRIALS` names, so the record stays when the worktree and the temporary artifacts are gone. A record is written at the start, so a killed run is there as `unfinished`. Nothing is sent anywhere, and an error of the journal never fails a check.
+
+- **A run** keeps its report, the test of the change, the branch, both times and, with uncommitted files, a local commit that names them. Traces and screenshots stay only in the artifacts directory.
+- **New fields in `report.json`**: `cache.image` is `hit` when the image was on the other machine before the start, and `miss` when it had to be sent. `cache.build` is `reused`, `warm` or `cold`. `queue_sec.build_lock` is the time spent waiting for another build. `queue_sec.session_slot` is `0` for a copy on another machine, because Kottos refuses at once when it is full. `stage` says how far the check got: `package`, `build`, `start`, `connection`, `tests` or `finished`. `timings_sec` also has `cleanup`. `null` means that nothing was measured.
+- **Sessions**: after a check with `--host`, the finished sessions of that machine are saved too, also those that somebody opened by hand. Kottos deletes them after its retention time.
+
+## Reporting on a series of changes (`kottos/series.mjs`)
+
+Joins the journal with the pull requests on GitHub and counts what the trials cost. It needs `gh`, signed in, and `ntsk` for `--tasks`.
+
+```sh
+node kottos/series.mjs report --since 2026-12-30T11:58:00Z [--until TIME] [--limit 20] [--repository owner/name] [--tasks PROJECT]... [--out DIR]
+node kottos/series.mjs import [--host user@host | --local] [--reports DIR]...
+node kottos/series.mjs correct corrections.json
+```
+
+- **Which changes**: the first `--limit` pull requests opened since `--since` that change a product file in `client/`, `web/`, `tet/`, `host/` or `shared/`, also rejected and untested ones. The report lists the skipped pull requests and the attempts that belong to none of the changes.
+- **Import**: `import` can run again at any time. A report counts once wherever its copies are, and a check and its sessions are one attempt. An older report without a session ID is matched by package and time. When two sessions fit, the report is listed and not counted. Use `--reports` for reports from another computer.
+- **Final revision**: `exact` when the product files are those of the last commit, `equivalent` when only product files outside the pull request differ, `older` when its own files changed later, and `none` when the revision is unknown. Only a test of the change that is `verified` on an `exact` or `equivalent` revision shows that the change works.
+- **Repeats**: each repeated attempt has one reason, from new product files (`agent`) to the same files after a failure (`flake_candidates`). A candidate becomes a false alarm only when somebody names the cause in a correction. Different kinds are never added up.
+- **People**: with `--tasks` the report finds in the history of the tasks who was asked to accept or to do something, on which client and what came of it. It keeps a link, never the text. Name every Tasks project whose tasks deliver to the repository. Requests made only in a conversation are not seen.
+- **Three different answers**: `no_request` means that no request was found, `unknown` that somebody was asked or the sources are missing, and `confirmed_zero` that the person said they tried nothing. Accepting a task does not prove a trial. Sums name the number of missing values.
+- **Late defects**: returns marked as a regression and reverts, for 72 hours after the release. Until that time is over the number is `null`.
+
+People answer once for the whole series instead of after each pull request. Put what they said in one file. `null` takes a value back, and nothing is saved when one entry is wrong.
+
+```json
+{
+  "changes": {
+    "861": { "rounds": 0 },
+    "867": { "rounds": 1, "minutes": 4, "minutes_kind": "measured", "client": "phone", "source": "link to the answer" }
+  },
+  "attempts": { "ses_3990060976be": { "cause": "infra", "note": "The runner was restarted." } }
+}
+```
+
+A change also takes `why_not_needed` (`change_test`, `other_evidence`, `nobody_checked`), `late_defects`, `escaped_regression`, `maintenance_human_min`, `maintenance_agent_min` and `note`. An attempt takes `cause` (`product`, `test`, `flake`, `infra`), `pull` with the number of its pull request, and `note`.
+
 ## Running UI scenarios in GitHub Actions (`kottos/ci-ui.mjs`)
 
 The `ui-tests` job in [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) runs all five scenarios (`S1`–`S5`) against the `nostreka-ai` package built by `linux-x64` on GitHub-hosted `ubuntu-latest` runners, with read-only permissions, no secrets and no access to private infrastructure, so external pull requests run safely without secrets.
@@ -233,6 +273,7 @@ NOSTREKA_AI_PACKAGE="$PWD/kottos/.release/nostreka-ai" node --test \
   test/kottos-conversation.test.mjs \
   test/kottos-spaces.test.mjs \
   test/kottos-check.test.mjs \
+  test/kottos-series.test.mjs \
   test/kottos-ci-ui.test.mjs
 ```
 

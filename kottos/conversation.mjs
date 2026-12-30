@@ -465,7 +465,7 @@ export async function openHostSession({ kottosBin = "kottos", host, session: exi
   if (overlay && (build || built)) throw new Error("A package that was built on the host already has the web UI of its worktree.");
   const run = (...args) => kottosOnHost(kottosBin, host, args, signal);
   const temp = mkdtempSync(join(tmpdir(), "kottos-host-"));
-  let session;
+  let session, imageSent = false;
   try {
     if (existing) {
       ({ session } = await run("connect", existing));
@@ -481,6 +481,7 @@ export async function openHostSession({ kottosBin = "kottos", host, session: exi
         });
         for (const file of IMAGE_FILES) copyFileSync(join(kottosDir, file), join(image, file));
         ref = `nostreka@${(await run("image", "add", image)).image.id}`;
+        imageSent = true;
       }
       const args = ["open", ref, "--owner", await sessionOwner(source)];
       if (overlay) {
@@ -499,6 +500,7 @@ export async function openHostSession({ kottosBin = "kottos", host, session: exi
   }
   return {
     sessionId: session.id,
+    imageSent,
     origin: session.endpoint,
     data: session.volume_dir,
     remote: { host, workDir: session.work_dir },

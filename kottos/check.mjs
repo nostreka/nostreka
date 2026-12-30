@@ -16,6 +16,7 @@ import { inspectWorktreeChanges, isSupportedOverlayFile } from "./overlay.mjs";
 import { buildTestPackage, readTestPackage } from "./package.mjs";
 import { launchBrowser } from "./playwright.mjs";
 import { prepareRelease, unpackRelease } from "./release.mjs";
+import { importSessions, startTrial } from "./trials.mjs";
 
 const execFileAsync = promisify(execFile);
 const here = path => fileURLToPath(new URL(path, import.meta.url));
@@ -224,9 +225,13 @@ const defaults = {
  * `revision` names a commit to build here instead of the files in `source`, which then is its checkout.
  */
 async function withCopy({ source, revision, repository = source, files, record, host, artifactsDir, signal,
-  releaseDir, testPackage, openOnHost, buildPackage, buildThere, startInstance }, use) {
+  releaseDir, testPackage, openOnHost, buildPackage, buildThere, startInstance, onSession }, use) {
   let data, pkgTemp, instance, passed = false;
   record.timings_sec = {};
+  // What was not measured stays null. Zero means that nobody had to wait.
+  record.cache = { image: null, build: null };
+  record.queue_sec = { build_lock: null, session_slot: null };
+  record.stage = "package";
   try {
     let chosen = await choosePackage({ source, files, releaseDir, testPackage, signal });
     if (chosen.overlay && source !== repository) {
@@ -241,14 +246,18 @@ async function withCopy({ source, revision, repository = source, files, record, 
     const unavailable = error => {
       if (signal?.aborted || !HOST_UNAVAILABLE.has(error.code)) throw error;
       record.host_unavailable = readable(error);
+      record.host_unavailable_code = error.code;
       console.error(`Going on here instead. ${record.host_unavailable}`);
       // A machine that only lacks the tools for a build can still run the copy.
       if (error.code !== "build_unavailable") host = null;
     };
     const timed = async run => {
+      record.stage = "build";
       const started = Date.now();
-      const result = await run();
+      const { build, reused: _, ...result } = await run();
       record.timings_sec.build = seconds(started);
+      record.cache.build = build?.cache ?? null;
+      record.queue_sec.build_lock = build?.lock_wait_sec ?? null;
       return result;
     };
     const buildHere = () => timed(() => buildPackage({ source: repository, revision, out: testPackage, signal }));
@@ -280,11 +289,15 @@ async function withCopy({ source, revision, repository = source, files, record, 
     if (!image) await keepPackage();
 
     data = mkdtempSync(join(tmpdir(), "kottos-check-"));
+    record.stage = "start";
     let started = Date.now();
     if (host) {
       try {
         const opened = await openOnHost({ host, source, ...(image ? { image } : { packageDir: runPackageDir, overlay: chosen.overlay }), signal });
         record.session_id = opened.sessionId;
+        onSession?.(opened.sessionId);
+        record.cache.image = opened.imageSent ? "miss" : "hit";
+        record.queue_sec.session_slot = 0; // Without a free place, Kottos refuses at once.
         record.ran_on = host;
         instance = { stop: async () => {
           record.client_result = passed ? "pass" : signal?.aborted ? "canceled" : "fail";
@@ -304,6 +317,7 @@ async function withCopy({ source, revision, repository = source, files, record, 
           expectedTestPackage = await buildHere();
           runPackageDir = chosen.packageDir;
           await keepPackage();
+          record.stage = "start";
           started = Date.now();
         }
       }
@@ -328,6 +342,7 @@ async function withCopy({ source, revision, repository = source, files, record, 
       : { release_build: release.build, release_commit: release.commit, inputs_sha256: chosen.inputsDigest },
       overlay && { overlay_sha256: overlay.sha256, overlay_files: overlay.changed_files, unverified_files: overlay.unverified_files });
 
+    record.stage = "tests";
     /** Runs one step and returns its result. A failure doesn't hide the other steps. */
     const step = async (name, run, resultOf = () => "failed") => {
       signal?.throwIfAborted();
@@ -338,6 +353,7 @@ async function withCopy({ source, revision, repository = source, files, record, 
       } catch (error) {
         // A lost connection says nothing about the change.
         if (instance.target && !signal?.aborted && !(await answers(instance.origin))) {
+          record.stage = "connection";
           throw new Error(`The copy on ${host} stopped answering during ${name}, so the check is unfinished. ${readable(error)}`);
         }
         outcome.result = signal?.aborted ? "interrupted" : resultOf(error);
@@ -349,10 +365,12 @@ async function withCopy({ source, revision, repository = source, files, record, 
     passed = await use({ instance, packageDir: runPackageDir ?? undefined, step });
     signal?.throwIfAborted();
     assertUnchanged();
+    record.stage = "finished";
   } catch (error) {
     passed = false;
     throw error;
   } finally {
+    const closing = Date.now();
     if (instance) record.cleanup_result = "failed";
     await instance?.stop().catch(error => {
       if (!instance.target) throw error;
@@ -361,6 +379,7 @@ async function withCopy({ source, revision, repository = source, files, record, 
     if (data) rmSync(data, { recursive: true, force: true });
     if (pkgTemp) rmSync(pkgTemp, { recursive: true, force: true });
     if (instance && !record.cleanup) record.cleanup_result = "completed";
+    if (instance) record.timings_sec.cleanup = seconds(closing);
   }
 }
 
@@ -603,11 +622,19 @@ async function main(args) {
   for (const name of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(name, () => stopping.abort(new Error(`Interrupted by ${name}.`)));
   const artifactsDir = values.artifacts ? resolve(values.artifacts) : mkdtempSync(join(tmpdir(), "kottos-check-report-"));
   mkdirSync(artifactsDir, { recursive: true });
-  const report = await checkChange({ source: here(".."), ...values, artifactsDir, signal: stopping.signal });
+  const source = values.source ?? here("..");
+  const trial = await startTrial({ source, host: values.host });
+  const report = await checkChange({ ...values, source, artifactsDir, signal: stopping.signal, onSession: trial.addSession });
+  report.trial = trial.finish();
   const text = formatReport(report);
   writeFileSync(join(artifactsDir, "report.json"), JSON.stringify(report, null, 2) + "\n");
   writeFileSync(join(artifactsDir, "report.md"), text);
   console.log(text);
+  trial.save(report);
+  // Copies that somebody opened there by hand leave no report. Kottos forgets them after a few days.
+  if (report.ran_on && !stopping.signal.aborted)
+    await importSessions({ host: report.ran_on, signal: AbortSignal.timeout(20_000) })
+      .catch(error => console.error(`The sessions of ${report.ran_on} were not saved: ${readable(error)}`));
   process.exitCode = report.freshness?.status !== "current" ? 1 : { passed: 0, not_needed: 0, uncovered: 2 }[report.result] ?? 1;
 }
 

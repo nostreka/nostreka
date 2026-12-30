@@ -12,6 +12,9 @@ import { loadPlaywright, resolveChromiumExecutable } from "../kottos/playwright.
 import { makeOverlayWorktree } from "./fixtures/kottos-worktree.mjs";
 
 const packageDir = process.env.NOSTREKA_AI_PACKAGE;
+// The command records its runs, but not those of a test.
+process.env.NOSTREKA_TRIALS = mkdtempSync(join(tmpdir(), "kottos-n12-trials-"));
+test.after(() => rmSync(process.env.NOSTREKA_TRIALS, { recursive: true, force: true }));
 const skip = !packageDir ? "Set NOSTREKA_AI_PACKAGE to an unpacked package."
   : await loadPlaywright().then(({ chromium }) => !resolveChromiumExecutable(chromium) && "No Chromium browser found.", error => error.message);
 

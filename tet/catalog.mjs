@@ -78,6 +78,8 @@ export function createCatalog(lib, hosts, readers = hosts, matterSpace = () => n
       // Access or the version itself can end while the bytes are on their way.
       available(lib.item(spaceId, id, row.revisionId));
     }
+    // A restore can lack the content of a saved version.
+    if (typeof base64 !== "string") fail(404, "The original file is missing.");
     return { ...saved(row, lib.reference(row)), name: row.name, mime: row.mime, base64 };
   }
 

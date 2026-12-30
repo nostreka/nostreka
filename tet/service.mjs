@@ -409,7 +409,24 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
     changed: () => onChanged(),
     ...(config.now && { now: config.now }),
   });
-  backup = config.backup && createBackup(dirname(path), config.backup, { hosts, work, lib, conversation, changed });
+  // Lists a folder in OneDrive through the person's own connection, to see what really arrived there.
+  const { oneDrive } = config.backup ?? {};
+  const cloud = oneDrive && (async (folder, { signal, touch }) => {
+    const read = async (tool, args) => {
+      touch();
+      const { structuredContent, content } = await assistant.integrations.read(oneDrive.spaceId ?? "personal", oneDrive.integration, tool, args, signal);
+      return structuredContent ?? JSON.parse(content[0].text);
+    };
+    const { id } = await read("file_details", { path: oneDrive.folder });
+    const inside = await read("file_details", { id, path: folder }).catch(error => { if (error.status !== 404) throw error; });
+    const found = [];
+    for (let page = inside && { more: true }; page?.more;) {
+      page = await read("list_files", { folderId: inside.id, ...(page.nextCursor && { cursor: page.nextCursor }) });
+      found.push(...page.items.map(({ name, size, quickXorHash }) => ({ name, size, hash: quickXorHash })));
+    }
+    return found;
+  });
+  backup = config.backup && createBackup(dirname(path), config.backup, { cloud, hosts, work, lib, conversation, changed });
   historyBackfill = deliveries ? createHistoryBackfill(db, {
     homeEnvironmentId,
     lib,

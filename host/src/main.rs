@@ -21,7 +21,7 @@ Usage: nostreka-ai install
        nostreka-ai serve --storage-only [--config STORAGE_CONFIG] [HOME]
        nostreka-ai serve --browser-only [HOME]
        nostreka-ai serve --config TET_CONFIG
-       nostreka-ai restore-threads BACKUP_ROOT [TET_DIR]
+       nostreka-ai restore-threads BACKUP_ROOT [TET_DIR [STORAGE_HOST_ID]]
        nostreka-ai files spaces | list | stat | get | put | mkdir | mv | rm | mcp
        nostreka-ai onedrive get | put
        nostreka-ai pulls hand-over | status
@@ -178,7 +178,7 @@ fn main() -> ExitCode {
                 "Nostreka add-ons unavailable",
             );
         }
-        "restore-threads" if matches!(rest.len(), 1 | 2) => {
+        "restore-threads" if matches!(rest.len(), 1..=3) => {
             return finish(
                 exec_node(&root, "tet/restore.mjs", rest),
                 "Could not import conversations.",

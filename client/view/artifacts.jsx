@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { unzipSync } from "fflate";
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
-import { ArrowUpRight, Bookmark, ChevronDown, ChevronLeft, Crosshair, Download, Eye, FileCode2, FileText, Image, Laptop, MapPin, MessageSquare, Maximize2, Pin, RefreshCw, X } from "lucide-react";
+import { ArrowUpRight, Bookmark, ChevronDown, ChevronLeft, Crosshair, Download, Eye, FileCode2, FileText, FolderSearch, Image, Laptop, MapPin, MessageSquare, Maximize2, Pin, RefreshCw, X } from "lucide-react";
 import { confirm, el, locale, request, run, t } from "./ui.js";
 import { CopyText, Tool } from "./controls.jsx";
 import { documentLink } from "./space-path.js";
@@ -9,9 +9,10 @@ import { attachmentPosition, Markdown, sourceLink, taskLink } from "./markdown.j
 import { ReplySelection } from "./replies.jsx";
 import { canSave, currentVersion, fileBytes, fileType, inLibrary, isLost, olderVersion, readFile, readImage, sameBytes, versionsOf, watchLost } from "./file-links.js";
 import { fileLabel, fileNote, hostFile, previewFile, savedVersion, saveVersion } from "./content.js";
-import { sizeLabel } from "./space-files.js";
+import { sizeLabel } from "./size-label.js";
 
 export const imageType = mime => /^image\/(?:png|jpeg|gif|webp|avif|bmp)(?:;|$)/i.test(mime);
+const vector = mime => /^image\/svg\+xml(?:;|$)/i.test(mime);
 const htmlType = mime => /^text\/html(?:;|$)/i.test(mime);
 const markdown = file => /^text\/(?:x-)?markdown\b/i.test(file.mime) || /\.(?:md|markdown)$/i.test(file.name);
 const word = file => /\.docx$/i.test(file.name);
@@ -20,11 +21,12 @@ const visual = file => imageType(file.mime) || htmlType(file.mime);
 const pdf = file => /^application\/pdf(?:;|$)/i.test(file.mime) || /\.pdf$/i.test(file.name);
 const zip = file => /^application\/(?:x-)?zip(?:-compressed)?(?:;|$)/i.test(file.mime) || /\.zip$/i.test(file.name);
 const fileIcon = file => imageType(file.mime) ? Image : htmlType(file.mime) ? FileCode2 : FileText;
-export const canPreview = file => !file.missing && (visual(file) || readable(file) || word(file) || pdf(file) || zip(file));
+export const canPreview = file => !file.missing && (visual(file) || vector(file.mime) || readable(file) || word(file) || pdf(file) || zip(file));
 export const fileKey = ({ source, environmentId, threadId, messageId, fileId }) =>
   JSON.stringify([source, environmentId, threadId, messageId, fileId]);
 
 export function decode(file) {
+  if (file.separate) return { separate: true };
   const bytes = fileBytes(file);
   if (pdf(file)) return { pdf: true, url: URL.createObjectURL(new Blob([bytes], { type: "application/pdf" })) };
   if (zip(file)) {
@@ -73,7 +75,7 @@ export function decode(file) {
     if (bytes.length > 1024 * 1024 || bytes.includes(0)) return { separate: true };
     return { text: new TextDecoder().decode(bytes) };
   }
-  if (!imageType(file.mime)) throw new Error(t("Cannot preview this type of file.", "Ten typ pliku nie ma podglądu."));
+  if (!imageType(file.mime) && !vector(file.mime)) throw new Error(t("Cannot preview this type of file.", "Ten typ pliku nie ma podglądu."));
   return { url: URL.createObjectURL(new Blob([bytes], { type: file.mime })) };
 }
 
@@ -471,13 +473,14 @@ function Facts({ file, files, change, source, lost }) {
 
 // The reader of one exact version. A list of files can use it too, with its own `load` and without the marking props.
 export function Preview({ file, files = [file], change, point, mark, marking = false, setMarking, close, readOnly, links = {}, position,
-  source, load = previewFile, separate = () => openSeparately(file) }) {
+  source, load = previewFile, separate = () => openSeparately(file), before, after, inFiles = false,
+  save = async () => saveCopy(file.name, await readFile(file, load)) }) {
   const key = fileKey(file.ref);
   const Icon = fileIcon(file);
   const lost = useLost(file);
-  const save = async () => saveCopy(file.name, await readFile(file, load));
   return <section className="artifact" aria-label={t("File preview", "Podgląd pliku")}>
     <div className="row artifact-bar">
+      {before}
       <Icon />
       <label className="file-switch">
         <span className="truncate">{fileLabel(file)}</span>
@@ -494,9 +497,12 @@ export function Preview({ file, files = [file], change, point, mark, marking = f
       </button>}
       {!lost && <Tool icon={Download} label={t("Save a copy", "Zapisz kopię")} action={save} />}
       {!lost && separate && canPreview(file) && <Tool icon={ArrowUpRight} label={t("Open file separately", "Otwórz plik osobno")} action={separate} />}
+      {!lost && !inFiles && inLibrary(file) && <Tool icon={FolderSearch} label={t("Show in Files", "Pokaż w Plikach")} action={() =>
+        request("openSpace", { spaceId: file.fileRef.spaceId, show: { tab: "files", file: { id: file.fileRef.itemId, versionId: file.fileRef.revisionId } } })} />}
+      {after}
     </div>
     <Facts file={file} files={files} change={change} source={source} lost={lost} />
-    {position && links.canRead(file.ref) &&
+    {position && links.canRead?.(file.ref) &&
       <Versions host={links.host} path={position.path} current={() => links.openCurrent(position, key)} />}
     <div className="stage">
       <Canvas key={key} file={file} links={links} position={position} point={point?.ref && fileKey(point.ref) === key ? point : undefined}

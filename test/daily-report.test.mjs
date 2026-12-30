@@ -203,6 +203,7 @@ test("30 items grouped by matter are delivered without length or line limits", a
   const s = setup(t), report = s.open();
   const parents = [1, 2, 3].map(n => ({
     uid: `01MB3NZ02F25KFP7M9Q22P000${n}`,
+    shortId: `p00${n}`,
     title: `Sprawa numer ${n}`,
   }));
   const events = parents.map(parent => ({
@@ -215,9 +216,11 @@ test("30 items grouped by matter are delivered without length or line limits", a
     const uid = `01MB3NZ02F25KFP7M9Q22C${String(i + 1).padStart(4, "0")}`;
     events.push(
       { issue_uid: uid, type: "issue.created", actor: "seszat", created_at: "2026-03-28T09:00:00Z",
-        payload: { title: `Zadanie ${i + 1}`, parent_uid: parent.uid, metadata: {
-          "nostreka.decisions": [{ choice: `Wybrano wariant B dla zadania ${i + 1}`, reason: `Najprostsza ścieżka #${i + 1}`, at: "2026-03-28T09:00:00Z" }],
-        } } },
+        payload: { title: `Zadanie ${i + 1}`,
+          links: [{ type: "parent", to_short_id: parent.shortId, to_issue_uid: parent.uid }],
+          metadata: {
+            "nostreka.decisions": [{ choice: `Wybrano wariant B dla zadania ${i + 1}`, reason: `Najprostsza ścieżka #${i + 1}`, at: "2026-03-28T09:00:00Z" }],
+          } } },
       { issue_uid: uid, type: "issue.closed", actor: "seszat", created_at: "2026-03-28T12:00:00Z",
         payload: { reason: "done", message: "Gotowe." } },
     );
@@ -294,13 +297,86 @@ test("serious friction reports trigger a report even without projects and respec
   assert.equal(sent.length, 1);
 });
 
-test("a busy day fits the tool-free prompt and keeps outcomes ahead of routine updates", async t => {
+test("moved task replays events in chronological order and keeps its latest project and state", async t => {
+  const s = setup(t), report = s.open();
+  const uid = "01MB3NZ02F25KFP7M9Q22MOVED";
+  // "one-project" is listed before "two-project" in rows, yet holds the newer close event.
+  s.eventsByProject = new Map([
+    ["one-project", [
+      { id: 20, issue_uid: uid, type: "issue.closed", actor: "seszat", created_at: "2026-03-28T18:00:00Z",
+        payload: { title: "Przeniesione zadanie", reason: "done", message: "Zamknięte w nowym projekcie." } },
+    ]],
+    ["two-project", [
+      { id: 10, issue_uid: uid, type: "issue.created", actor: "seszat", created_at: "2026-03-28T09:00:00Z",
+        payload: { title: "Stary tytuł", metadata: { "nostreka.now": { state: "working", text: "Praca w starym projekcie." } } } },
+    ]],
+  ]);
+  await report.check();
+  assert.equal(s.prompts.length, 1);
+  const recordLine = s.prompts[0].split("\n").find(line => line.includes(uid));
+  const record = JSON.parse(recordLine);
+  assert.equal(record.state, "closed");
+  assert.equal(record.project, "one");
+  assert.equal(record.space, "one");
+  assert.equal(record.title, "Przeniesione zadanie");
+  assert.equal(record.result, "Zamknięte w nowym projekcie.");
+});
+
+test("a busy day splits into multiple prompts without dropping any changed record and joins non-empty results", async t => {
   const s = setup(t);
-  s.events = Array.from({ length: 200 }, (_, i) => ({ ...closed, issue_uid: String(i), type: "issue.metadata_updated",
-    payload: { diff: { "nostreka.now": { to: { state: "working", text: "a".repeat(2000) } } } } }));
-  s.events.push(closed);
-  await s.open().check();
-  assert.ok(s.prompts[0].length <= 128000);
-  assert.match(s.prompts[0], /Rollback after changing access/);
-  assert.match(s.prompts[0], /omitted/);
+  const parentUid = "01MB3NZ02F25KFP7M9Q22MAT01";
+  const events = [
+    { issue_uid: parentUid, type: "issue.created", actor: "seszat", created_at: "2026-03-20T09:00:00Z",
+      payload: { title: "Wspólna sprawa" } },
+    { issue_uid: "matter-a", type: "issue.created", actor: "seszat", created_at: "2026-03-28T09:00:00Z",
+      payload: { title: "Część A", links: [{ type: "parent", to_short_id: "mt01", to_issue_uid: parentUid }],
+        metadata: { "nostreka.decisions": [{ choice: "Decyzja A", reason: "Powód A" }] } } },
+    { issue_uid: "matter-b", type: "issue.created", actor: "seszat", created_at: "2026-03-28T09:05:00Z",
+      payload: { title: "Część B", links: [{ type: "parent", to_short_id: "mt01", to_issue_uid: parentUid }],
+        metadata: { "nostreka.now": { state: "working", text: "W toku B" } } } },
+    ...Array.from({ length: 160 }, (_, i) => ({
+      ...closed, issue_uid: `busy-${i}`, type: "issue.metadata_updated",
+      payload: { diff: { "nostreka.now": { to: { state: "working", text: `item-${i}-` + "a".repeat(1400) } } } },
+    })),
+    closed,
+  ];
+  s.eventsByProject = new Map([["one-project", events], ["two-project", []]]);
+  // First try: second batch fails -> day must remain unsent.
+  let call = 0;
+  s.duringWrite = () => { if (++call === 2) throw Error("batch 2 offline"); };
+  await assert.rejects(s.open().check(), /batch 2 offline/);
+  assert.equal(s.sent.length, 0);
+
+  // Retry succeeds and joins non-empty batch replies into one message.
+  s.prompts.length = 0;
+  s.duringWrite = undefined;
+  let batchNo = 0;
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  const daily = createDailyReport(db, {
+    now: () => s.time, enabled: () => true, spaces: () => s.spaces, settings: () => s.settings,
+    care: row => ({ mode: row.id === "off" ? "off" : "work" }), quietHours: s.quietHours,
+    events: async rows => ({ events: new Map(rows.map(row => [row.id, s.eventsByProject.get(row.id) ?? []])), partial: false }),
+    write: async prompt => {
+      s.prompts.push(prompt);
+      const n = ++batchNo;
+      return { output: { text: n === 2 ? "" : `Part ${n}` } };
+    },
+    deliver: async (id, text) => { s.sent.push({ id, text }); },
+  });
+  await daily.check();
+
+  assert.ok(s.prompts.length >= 2);
+  for (const p of s.prompts) {
+    assert.ok(p.length <= 128000);
+    assert.doesNotMatch(p, /omitted/);
+  }
+  const combined = s.prompts.join("\n");
+  assert.match(combined, /Rollback after changing access/);
+  for (let i = 0; i < 160; i++) assert.match(combined, new RegExp(`"uid":"busy-${i}"`));
+  // Both tasks of the same matter stay together in the same batch.
+  const matterBatch = s.prompts.find(p => p.includes('"uid":"matter-a"'));
+  assert.ok(matterBatch && matterBatch.includes('"uid":"matter-b"'));
+  assert.equal(s.sent.length, 1);
+  assert.equal(s.sent[0].text, s.prompts.length > 2 ? "Part 1\n\nPart 3" : "Part 1");
 });

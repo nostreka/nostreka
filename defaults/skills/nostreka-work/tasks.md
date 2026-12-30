@@ -255,7 +255,8 @@ person. Change them only when they ask for it.
   person handed it over and trusts you to handle it without them. The nearest
   `trust` or `together` counts, and a `decide` on a part below `trust` keeps
   the questions of that part. See the work through as well as you can, decide
-  yourself what you would otherwise ask, and say in `text` what you chose.
+  yourself what you would otherwise ask, and record choices the person might
+  want to change, with the reason, in `nostreka.decisions`.
   Check the result and close the ticket yourself, unless its own
   `nostreka.involve` is `accept`. It is no order to close the ticket
   unfinished. It is also no consent to spend money, delete the only copy of

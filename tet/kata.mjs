@@ -638,9 +638,12 @@ export function createKata(tasks, questionReasons = () => undefined) {
       });
     },
     async pullTask(space, ref, signal) {
-      const issue = await showIssue(await resolveProject(space, signal), ref, signal);
+      const project = await resolveProject(space, signal);
+      const issue = await showIssue(project, ref, signal);
       if (!issue) fail(404, "Task unavailable.");
-      return { ...boardRow(issue, space.id), pulls: pullsOf(issue.metadata) };
+      const row = boardRow(issue, space.id);
+      if (questionReasons(project.uid)) await inheritPause(tasks, [row], signal);
+      return { ...row, pulls: pullsOf(issue.metadata) };
     },
     // Writes what `change` makes of the pull requests and the state of a task. Somebody else may write at the same moment, so
     // it builds on the revision it has read and starts again when there is a newer one. Nothing is written without a patch.

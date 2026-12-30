@@ -8,6 +8,7 @@ import test from "node:test";
 import { createAutonomy, limits, offers, questions, standards, why } from "../build/seszat/tet/autonomy.mjs";
 import { brief, createCaretaker, planWork, threadActivity } from "../build/seszat/tet/caretaker.mjs";
 import { createFrictionReports } from "../build/seszat/tet/friction-reports.mjs";
+import { caseWrite } from "../build/seszat/tet/task-board.mjs";
 import { createKata } from "../build/seszat/tet/kata.mjs";
 import { createPullHandovers } from "../build/seszat/tet/pull-handovers.mjs";
 import { handing, judging } from "../build/seszat/tet/pull-reviews.mjs";
@@ -110,7 +111,11 @@ async function openSpace(t, titles) {
     async join(ref, id, more) {
       threads.set(id, { shell: { id, updatedAt: new Date(clock.now).toISOString(), activeRunId: null, ...more }, result: { status: "completed", runId: "run" } });
       const { threadIds = [] } = (await kata.board([studio], t.signal)).tasks.find(task => task.ref === ref);
-      await tasks.request("POST", `${issues}/${ref}/metadata`, { body: { actor: "agent", patch: { "seszat.threads": [...threadIds, id] } } });
+      const pathname = `${issues}/${ref}/metadata`;
+      const body = { actor: "agent", patch: { "seszat.threads": [...threadIds, id] } };
+      const checked = await caseWrite(tasks, { method: "POST", pathname, headers: { "x-seszat-thread-id": id },
+        body: JSON.stringify(body) }, t.signal, () => true);
+      await tasks.request("POST", pathname, { body: checked ? JSON.parse(checked) : body });
     },
     // The conversation that leads a matter, which the home writes down when it creates the task.
     lead: (ref, threadId) => tasks.request("POST", `${issues}/${ref}/metadata`, { body: { actor: "agent", patch: { "nostreka.caseOwner": { environmentId: "host", threadId } } } }),
@@ -261,6 +266,36 @@ test("stopped work is resumed once, then the person decides, and whoever asked g
   await answer(ref, "The blue one.");
   await pass(minute);
   assert.deepEqual([sent.length, sent[3].id, sent[3].nudge], [4, sent[2].id, true]);
+});
+
+for (const together of [false, true]) test(`the case owner working on a part keeps the answer (together: ${together})`, async t => {
+  const { refs: [plan, step], lead, part, join, set, say, answer, mode, pass, sent, stop } = await openSpace(t, ["Plan", "Step"]);
+  await lead(plan, "mine");
+  await part(step, plan);
+  await lead(step, "mine");
+  if (together) await set(plan, { involve: "together" });
+  await join(step, "mine", { activeRunId: "work" });
+  await say(step, { state: "working" });
+  await mode("care");
+  await pass(7 * hour);
+  assert.equal(sent.length, 0);
+  await say(step, { state: "decide", next: "Which colour?" });
+  stop("mine", "completed");
+  await answer(step, "Green");
+  await pass(minute);
+  assert.deepEqual(sent.map(row => row.id), ["mine"]);
+});
+
+test("a comment by the case owner on a single task keeps the answer with the worker", async t => {
+  const { refs: [ref], lead, join, say, answer, mode, pass, sent } = await openSpace(t, ["Single"]);
+  await lead(ref, "owner");
+  await join(ref, "worker");
+  await say(ref, { state: "decide", next: "Which colour?" });
+  await join(ref, "owner");
+  await answer(ref, "Green");
+  await mode("care");
+  await pass(minute);
+  assert.deepEqual(sent.map(row => row.id), ["worker"]);
 });
 
 // Catches an answer that starts a stranger while the person's own thread waits for it, one that thread hears over and

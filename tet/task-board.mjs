@@ -199,7 +199,8 @@ async function linkedTask(tasks, issues, ref, signal) {
 const refuse = (code, message) => ({ status: 409, error: { code, message: "Nothing was saved. " + message } });
 
 // Only a conversation with the person can start a case. Workers inherit its address when adding parts.
-// ntsk records a comment's author in a separate metadata write. Keep that out of the list of workers.
+// ntsk appends the thread on claims and comments alike. The owner can do the work alone,
+// but a comment from it must never displace another worker, even on a standalone task.
 export async function caseWrite(tasks, { method, pathname, body, headers }, signal, reasonsIn, conversation) {
   const [, issues, ref] = method === "POST" && questioning.exec(pathname) || [];
   if (!issues || pathname.endsWith("/labels")) return;
@@ -208,21 +209,23 @@ export async function caseWrite(tasks, { method, pathname, body, headers }, sign
   const metadata = ref ? input?.patch : input?.metadata;
   const ids = metadata?.["seszat.threads"];
   const threadId = headers?.["x-seszat-thread-id"];
-  if (ref ? !Array.isArray(ids) : !threadId && !input?.links?.length) return;
+  if (ref ? !Array.isArray(ids) || ids.length < 2 : !threadId && !input?.links?.length) return;
   const project = (await tasks.request("GET", "/api/v1/projects", { signal })).data?.projects?.find(row => String(row.id) === issues.split("/")[4]);
   if (!project || !reasonsIn(project.uid)) return;
+  let owner;
   if (ref) {
     const { data } = await tasks.request("GET", `${issues}/${ref}`, { signal });
-    const owner = caseOwner(data?.issue?.metadata);
-    if (!owner || !ids.includes(owner.threadId) || !data.links?.some(link => link.type === "parent" && link.from?.uid === data.issue.uid)) return;
-    metadata["seszat.threads"] = ids.filter(id => id !== owner.threadId);
+    owner = caseOwner(data?.issue?.metadata);
+    if (!owner || !ids.includes(owner.threadId)) return;
   } else {
     const link = Array.isArray(input?.links) && input.links.find(link => link?.type === "parent");
     const parent = typeof link?.to_ref === "string" && await linkedTask(tasks, issues, link.to_ref, signal);
-    const owner = caseOwner(parent?.metadata) ?? (threadId && await conversation(threadId));
+    owner = caseOwner(parent?.metadata) ?? (threadId && await conversation(threadId));
     if (!owner) return;
     input.metadata = { ...metadata, "nostreka.caseOwner": owner };
-    if (parent && Array.isArray(ids)) input.metadata["seszat.threads"] = ids.filter(id => id !== owner.threadId);
+  }
+  if (Array.isArray(ids) && ids.some(id => id !== owner.threadId)) {
+    (ref ? input.patch : input.metadata)["seszat.threads"] = ids.filter(id => id !== owner.threadId);
   }
   return Buffer.from(JSON.stringify(input));
 }

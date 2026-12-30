@@ -16,7 +16,7 @@ import { isOpen, sees } from "../shared/spaces.mjs";
 import { handoffStatus, refused, viewer } from "./hosts.mjs";
 import { answerCard, cardChoices, cardReads } from "./cards.mjs";
 import { chunkSize } from "./space-download.mjs";
-import { connectHome, followContact, spaceFileMethods, spaceFileReads, tetRequest } from "./home.mjs";
+import { connectHome, deliveredFileMethods, followContact, spaceFileMethods, spaceFileReads, tetRequest } from "./home.mjs";
 import { changeDevLink } from "./dev-links.mjs";
 import { allowedModes, inspect, modelLabel } from "./inspection.mjs";
 import { forPerson, peekThread } from "./notices.mjs";
@@ -874,6 +874,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       threadTasks: Array.isArray(v.section?.threads) ? threadTasks(spaceId, v.section.threads) : undefined,
       all: v.all, show: v.show, environmentId: v.environmentId, spaceId, spaces: catalog?.spaces ?? [], activeProjects: activeProjects(),
       accessRevision, offline: !catalog || homeOffline, readOnly: readOnly(v), messages: [],
+      keepsDeliveries: catalog?.fileDeliveryVersion === 1 || undefined,
       canManageStorage: canManageStorage(v), storageTransport: homeOffline ? home?.transport() : undefined,
       localFiles: !!homeConfig?.socket && localOwner(hosts.get(catalog?.homeEnvironmentId), true) &&
         (catalog?.spaces.find(s => s.id === spaceId)?.storageHostId ?? catalog?.defaultStorageHostId ?? catalog?.homeEnvironmentId) === catalog?.homeEnvironmentId,
@@ -2835,6 +2836,13 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       const held = new Set([spaceId, ...catalog.spaces.filter(s => s.parentId === spaceId).map(s => s.id)]);
       return (await library(method, spaceId, {}, v.cancel.signal)).filter(item => held.has(item.spaceId));
     }
+    if (deliveredFileMethods.includes(method)) {
+      if (readOnly(v) && !["fileHistory", "deletedFiles"].includes(method)) fail(403, "Read-only Space.");
+      const value = await library(method, spaceId, params, v.cancel.signal);
+      if (method !== "deletedFiles") return value;
+      const held = new Set([spaceId, ...catalog.spaces.filter(s => s.parentId === spaceId).map(s => s.id)]);
+      return value.filter(item => held.has(item.spaceId));
+    }
     if (method === "previewSaved") return library("openSaved", spaceId, { id: params.id, versionId: params.versionId }, v.cancel.signal);
     if (method === "resolveTask") return library(method, spaceId, { uid: params.uid, paused: params.paused }, v.cancel.signal);
     if (method === "spaceStorageBindings") return library(method, spaceId, {}, v.cancel.signal);
@@ -3112,6 +3120,11 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
         return action(method, { provider: params.provider, apiKey: params.apiKey });
       case "resolveTask": return action(method, { uid: params.uid, paused: params.paused });
       case "citedSource": return action(method, citation(params));
+      // Without the library there is nothing to say about files, and no promise to make.
+      case "threadFiles":
+        if (v.mode !== "thread" || !v.ref || v.parentThreadId) fail(409, "This thread changed.");
+        if (catalog?.fileDeliveryVersion !== 1) return { files: [], pending: [], kept: 0 };
+        return library(method, "personal", { ref: v.ref }, signal);
       case "conversationLookup":
         if (lookupOff(v) === undefined) fail(403, "Use your own conversation.");
         return library(method, "personal", { ...(v.mode === "thread" && { ref: v.ref }), off: params.off === true }, signal).finally(scheduleRefresh);
@@ -3722,6 +3735,13 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     await panel(v).catch(() => {});
     return result;
   }
+  // No view of a deleted thread is left to ask through.
+  async function deleteThreadFiles({ environmentId, threadId, files, pending }) {
+    if (!home) fail(503, "Connect to Tet to use your library.");
+    const result = await home.call("deleteThreadFiles", "personal", { ref: liveRef(environmentId, threadId), files, pending }, access.signal);
+    scheduleRefresh();
+    return result;
+  }
   function dispose() {
     clearTimeout(metadataTimer);
     for (const { timer, stop } of leaving.values()) { clearTimeout(timer); stop?.abort(); }
@@ -3731,5 +3751,5 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     for (const id of editors.keys()) setGuidance(id, null);
     disconnectHome();
   }
-  return { routingSettings, setHome, restoreHome, homeInterrupted, restoreMessages, endAccess, forgetMessages, forgetRestored, setBrowserHost, browserAdmin, setStorageHost, suspendStorageHost, setStandalone, suspendHome, refresh, setGuidance, changed, warm, open, close, update, call, file, resolve, resolveConversation, searchConversations, similarThreads, stopListedThread, peekThreads, resolveIntegrationAction, dispose };
+  return { routingSettings, setHome, restoreHome, homeInterrupted, restoreMessages, endAccess, forgetMessages, forgetRestored, setBrowserHost, browserAdmin, setStorageHost, suspendStorageHost, setStandalone, suspendHome, refresh, setGuidance, changed, warm, open, close, update, call, file, resolve, resolveConversation, searchConversations, similarThreads, stopListedThread, peekThreads, resolveIntegrationAction, deleteThreadFiles, dispose };
 }

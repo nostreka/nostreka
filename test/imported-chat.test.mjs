@@ -617,7 +617,7 @@ test("a continued chat can be moved and deleted once its home follows the thread
   const tab = { isConnected: true };
   function labels(originRef, catalog = null) {
     const view = { threadId: "live", environmentId: "laptop", originRef };
-    runInNewContext(source.match(/^function installThreadMenu\([\s\S]*?^}/m)[0] + "\ninstallThreadMenu", { pl: false, Services: { prompt: {} }, Cc: { "@mozilla.org/widget/clipboardhelper;1": { getService() {} } }, Ci: {},
+    runInNewContext(source.match(/^function tiedToChat\([\s\S]*?^function installThreadMenu\([\s\S]*?^}/m)[0] + "\ninstallThreadMenu", { pl: false, Services: { prompt: {} }, Cc: { "@mozilla.org/widget/clipboardhelper;1": { getService() {} } }, Ci: {},
       viewFor: () => view, ownerOf: () => owner, isContactThread: () => false, closing: new Set(), catalog, spaceOf: () => "personal",
       busy: () => false, canStopOnSettle: () => false, locale: "en", snoozeChoices: () => [] })({ document: { getElementById: () => menu, createDocumentFragment: element, createXULElement: element },
       TabContextMenu: { contextTab: tab } });
@@ -626,7 +626,7 @@ test("a continued chat can be moved and deleted once its home follows the thread
   }
   const ordinary = labels();
   assert.ok(ordinary.includes("Rename thread") && ordinary.includes("Settle thread"));
-  assert.deepEqual(ordinary.filter(label => !labels(archive).includes(label)), ["Move to another computer…", "Delete"]);
+  assert.deepEqual(ordinary.filter(label => !labels(archive).includes(label)), ["Move to another computer…", "Delete…"]);
   assert.deepEqual(labels(archive, { continuationsFollow: true }), ordinary);
 });
 

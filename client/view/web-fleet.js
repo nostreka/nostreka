@@ -373,9 +373,10 @@ export function webFleet({ fleet, computers: managed, openComputerSettings, init
   }
 
   async function unlockNow() {
+    const why = phraseReason(fleet.phraseNeeds?.() ?? [], t);
     const res = await passphraseModal(fleet, box, signal, {
-      title: t("Unlock Fleet", "Odblokuj Flotę"),
-      description: phraseReason(fleet.phraseNeeds?.() ?? [], t) || t("See your computers and sessions, and reach newly added computers. You can change access for 30 minutes.",
+      title: why ? t("Enter your Fleet passphrase", "Wpisz frazę Floty") : t("Unlock Fleet", "Odblokuj Flotę"),
+      description: why || t("See your computers and sessions, and reach newly added computers. You can change access for 30 minutes.",
         "Zobacz swoje komputery i sesje oraz uzyskaj dostęp do nowo dodanych komputerów. Przez 30 minut możesz zmieniać uprawnienia."),
     });
     if (!res) return;
@@ -1103,13 +1104,14 @@ export function webFleet({ fleet, computers: managed, openComputerSettings, init
     if (!unlocked && supported && !offline) {
       const unknownApprovedHost = dirDevices.some(d => d.operator && !d.pending && !d.blocked &&
         !d.services?.includes("browser") && !knownNames.has(d.id));
+      const why = phraseReason(fleet.phraseNeeds?.() ?? [], t);
       content.append(el("div", "fleet-banner row wrap",
-        el("span", "grow", phraseReason(fleet.phraseNeeds?.() ?? [], t) || (unknownApprovedHost
+        el("span", "grow", why || (unknownApprovedHost
           ? t("A new computer is available. Unlock Fleet to use it here.",
             "Dostępny jest nowy komputer. Odblokuj Flotę, żeby z niego korzystać.")
           : t("Unlock Fleet to manage computers, roles and sessions.",
             "Odblokuj Flotę, żeby zarządzać komputerami, rolami i sesjami."))),
-        button(t("Unlock Fleet", "Odblokuj Flotę"), unlockNow, "primary")));
+        button(why ? t("Enter passphrase", "Wpisz frazę") : t("Unlock Fleet", "Odblokuj Flotę"), unlockNow, "primary")));
     }
 
     // Fleet security notices (device added or passphrase changed from another device)

@@ -358,7 +358,7 @@ Drag a web tab onto a conversation in the sidebar, even while the agent is idle.
 
 An agent can also ask to open a site in your profile. Choose **Work without sign-in**, **Allow watching** or **Give control** in the conversation.
 
-The browser reconnects the same tabs to the conversation after an interruption. While disconnected, the agent cannot use them. If the tab says **Fleet passphrase needed**, choose **Enter passphrase** and enter it once in Fleet. A browser paired before December 2026 needs this before your computers accept its tabs. A different account does not inherit access. Closing the conversation tab, archiving or settling the conversation also ends access.
+The browser reconnects the same tabs to the conversation after an interruption. While disconnected, the agent cannot use them. If the tab says **Fleet passphrase needed**, choose **Enter passphrase** and enter it once in Fleet. Some updates need the passphrase before your computers give a device new access. The desktop browser, the web app and the phone then ask for it themselves. Fleet stays open meanwhile. A different account does not inherit access. Closing the conversation tab, archiving or settling the conversation also ends access.
 
 ### Let the agent open its own tabs locally
 

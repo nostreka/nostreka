@@ -42,9 +42,16 @@ async function world(t) {
   t.after(() => home.close());
   const call = (method, params = {}, space = "personal") => home.call(method, space, params, t.signal, true);
   const link = { away: false };
-  const outbox = createDeliveryOutbox({ dir: join(dir, "outbox"), storage: async () => assert.fail("The home stores these files."), firstRetryMs: 5,
-    home: (params, signal) => { if (link.away) throw Object.assign(new Error("Offline."), { status: 503 }); return home.call("spaceFilesDelivery", "personal", { ...params, environmentId: "laptop" }, signal ?? t.signal, true); } });
-  t.after(() => outbox.close());
+  const openOutbox = () => {
+    const outbox = createDeliveryOutbox({ dir: join(dir, "outbox"), storage: async () => assert.fail("The home stores these files."), firstRetryMs: 5,
+      home: (params, signal) => {
+        if (link.away || (link.storageAway && params.op === "chunk")) throw Object.assign(new Error("Offline."), { status: 503 });
+        return link.intercept?.(params) ?? home.call("spaceFilesDelivery", "personal", { ...params, environmentId: "laptop" }, signal ?? t.signal, true);
+      } });
+    t.after(() => outbox.close());
+    return outbox;
+  };
+  const outbox = openOutbox();
   const deliver = async (id, threadId, body, input = {}, parentThreadId) => {
     const caller = { threadId, parentThreadId };
     await outbox.capture("operation-" + id, { name: id + ".pdf", mime: "application/pdf", ...input }, caller, [Buffer.from(body)]);
@@ -54,7 +61,7 @@ async function world(t) {
   await until(() => call("threadFiles", { ref: ref("talk") }).then(() => true, error => { if (error.status !== 503) throw error; }));
   const remove = (...ids) => { rows.laptop = rows.laptop.filter(row => !ids.includes(row.id)); };
   const names = async (space = "personal") => (await call("library", {}, space)).map(row => row.title).sort();
-  return { dir, home, call, link, outbox, deliver, ref, remove, names };
+  return { dir, home, call, link, outbox, openOutbox, deliver, ref, remove, names };
 }
 const secret = async w => {
   const space = await w.call("createSpace", { name: "Secret" });
@@ -120,6 +127,57 @@ test("files of a conversation deleted before they arrived stay in its Space and 
   const nested = await until(async () => { const [entry] = await w.outbox.list({ threadId: "grandchild" }); return !entry || entry.state !== "pending" ? { entry } : null; });
   assert.ok(!nested.entry || nested.entry.reason === "access", JSON.stringify(nested));
   assert.deepEqual(await w.names(), []);
+});
+
+test("a deletion handover resumes pending history in its Space after restart unless explicitly deleted", async t => {
+  const w = await world(t), space = await secret(w), caller = { threadId: "talk" };
+  const ref = w.ref("talk"), files = ["stay", "gone"].map(id => ({ name: id + ".pdf", mime: "application/pdf", attachmentId: id }));
+  w.link.storageAway = true;
+  for (const file of files) {
+    await w.outbox.capture("history-" + file.attachmentId, { ...file, history: "1" }, caller, [Buffer.from(file.name)]);
+  }
+  const review = await until(async () => {
+    const result = await w.call("threadFiles", { ref });
+    return result.pending.length === 2 && result;
+  });
+  w.link.away = true;
+  for (const file of files) await w.outbox.keep(file.attachmentId, file, caller, [Buffer.from(file.name)]);
+  w.outbox.close();
+  w.remove("talk", "child", "grandchild");
+  const pending = review.pending.filter(row => row.name === "gone.pdf");
+  assert.deepEqual(await w.call("deleteThreadFiles", { ref, pending }), { deleted: 1, kept: 0 });
+  w.link.away = w.link.storageAway = false;
+  const destinations = new Map();
+  w.link.intercept = p => { if (p.op === "begin") destinations.set(p.attachmentId, p.spaceId); };
+  const resumed = w.openOutbox();
+  await resumed.wake();
+  await until(async () => !(await resumed.list(caller)).length);
+  assert.equal(destinations.get("stay"), space);
+  assert.deepEqual([await w.names(space), await w.names()], [["stay.pdf"], []]);
+  assert.equal((await resumed.status("history-gone", caller)).reason, "cancelled");
+});
+
+test("a keep retries a failed history scan and ignores a late refusal from a running scan", async t => {
+  const w = await world(t), caller = { threadId: "talk" };
+  const late = Promise.withResolvers(), started = Promise.withResolvers();
+  const refusal = { state: "failed", reason: "access" };
+  w.link.intercept = p => {
+    if (p.op !== "begin" || !p.historyId) return;
+    if (p.historyId === "failed") return refusal;
+    started.resolve();
+    return late.promise;
+  };
+  for (const attachmentId of ["failed", "running"]) {
+    const file = { attachmentId, name: attachmentId + ".pdf", mime: "application/pdf" };
+    const id = "history-" + attachmentId;
+    await w.outbox.capture(id, { ...file, history: "1" }, caller, [Buffer.from(attachmentId)]);
+    if (attachmentId === "failed") await until(async () => (await w.outbox.status(id, caller)).state === "failed");
+    else await started.promise;
+    await w.outbox.keep(attachmentId, file, caller, [Buffer.from(attachmentId)]);
+  }
+  late.resolve(refusal);
+  await until(async () => !(await w.outbox.list(caller)).length);
+  assert.deepEqual(await w.names(), ["failed.pdf", "running.pdf"]);
 });
 
 test("Seszat hands over an attachment before deleting it and learns which ones the person deleted", async t => {

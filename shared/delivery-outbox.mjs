@@ -168,14 +168,33 @@ export function createDeliveryOutbox({ dir, home, storage, firstRetryMs = FIRST_
     }));
   }
 
-  // Seszat hands over an attachment before it deletes it with its conversation. One that is already here, or was
-  // delivered from here before, needs nothing.
+  // Keep the operation ID (including any pending upload or cancellation at home), but a
+  // deletion handover no longer needs a live source thread like a history scan does.
   async function keep(attachmentId, { name, mime }, caller, stream, options) {
     if (typeof attachmentId !== "string" || !/^[\w-]{1,255}$/.test(attachmentId)) fail(400, "Invalid attachment.");
     await (ready ??= load());
     const id = "attachment-" + createHash("sha256").update(attachmentId).digest("hex").slice(0, 40);
-    const waiting = [...entries.values()].some(({ record }) => record.input.attachmentId === attachmentId);
-    if (!waiting && !await readRecord(join(doneDir, id + ".json"))) await capture(id, { name, mime, attachmentId }, caller, stream, options);
+    const waiting = [...entries.values()].find(({ record }) => record.input.attachmentId === attachmentId);
+    if (waiting?.record.caller.historyId && owns(waiting.record, caller)) {
+      const { operationId } = waiting.record;
+      await locked(operationId, async () => {
+        const entry = entries.get(operationId);
+        if (!entry?.record.caller.historyId) return;
+        const record = { ...entry.record, caller: { ...entry.record.caller } };
+        delete record.failed;
+        delete record.caller.historyId;
+        await support(options?.signal, record.caller);
+        record.caller.spaceId ??= entry.record.caller.spaceId;
+        await writeRecord(dir, record);
+        entry.record = record;
+        clearTimeout(entry.timer);
+        entry.timer = null;
+        entry.attempts = 0;
+        pump();
+      });
+    } else if (!waiting && !await readRecord(join(doneDir, id + ".json"))) {
+      await capture(id, { name, mime, attachmentId }, caller, stream, options);
+    }
     return { kept: true };
   }
 
@@ -241,13 +260,18 @@ export function createDeliveryOutbox({ dir, home, storage, firstRetryMs = FIRST_
   async function attempt(entry) {
     entry.running = true;
     running++;
+    const { record } = entry;
     try {
-      const answer = await deliver(entry.record);
-      delete entry.record.waiting;
-      if (!entry.cancelled) await withSpace(() => finish(entry, answer));
+      const answer = await deliver(record);
+      await locked(record.operationId, async () => {
+        // A keep may have replaced this history request while it was on the wire.
+        if (entry.cancelled || entry.record !== record) return;
+        delete record.waiting;
+        await withSpace(() => finish(entry, answer));
+      });
     } catch (error) {
       // An outage. The next attempt continues where storage stopped.
-      if (stop.signal.aborted || entry.cancelled) return;
+      if (stop.signal.aborted || entry.cancelled || entry.record !== record) return;
       if (error?.code === "storage_full") entry.record.waiting = { reason: "storage_full", message: error.message };
       else delete entry.record.waiting;
       const wait = Math.min(LAST_RETRY_MS, firstRetryMs * 2 ** Math.min(entry.attempts++, 10));

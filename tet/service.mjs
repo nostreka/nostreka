@@ -27,7 +27,8 @@ import { createDynamicHelpers } from "./dynamic-helpers.mjs";
 import { createContactReader } from "./contact.mjs";
 import { createConversations, memoryContext } from "./conversations.mjs";
 import { watchRepositories } from "../connect/thread-repositories.mjs";
-import { catalogRef, fileRefVersion, jobRef, legacyRef } from "../shared/file-ref.mjs";
+import { presentJobResult } from "./jobs.mjs";
+import { catalogRef, fileRefVersion, legacyRef } from "../shared/file-ref.mjs";
 import { parallel } from "../shared/parallel.mjs";
 import { changedParts } from "../shared/parts.mjs";
 import { heldProjects } from "../shared/spaces.mjs";
@@ -1804,10 +1805,7 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
         const files = Map.groupBy(conversation.jobFiles(targetThreadId, results.map(item => item.result)), f => f.eventId);
         for (const matter of work.matters) {
           for (const item of [matter, ...(matter.replies ?? [])]) {
-            if (item.result) item.files = (files.get(item.result) ?? []).map(cached => {
-              const file = deliveries?.receipt(matter.thread, matter.spaceId, cached) ?? cached;
-              return { ...file, ...jobRef(matter.spaceId, item.result, file) };
-            });
+            if (item.result) presentJobResult(item, matter, files.get(item.result) ?? [], deliveries);
           }
         }
         return { ...work, files: conversation.jobFiles(targetThreadId, legacy, s) };

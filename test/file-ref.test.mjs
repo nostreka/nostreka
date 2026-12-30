@@ -67,7 +67,8 @@ test("old and new publications keep the old byte locator and the message revisio
 test("only a confirmed source in this answer replaces a local link with its label", () => {
   const thread = { id: "local", modelSelection: { model: "test" } };
   const id = "local-" + crypto.randomUUID() + "-pdf";
-  const text = "[Here](/tmp/A.pdf) [Other](/other/A.pdf) [Web](https://example.org/A.pdf)";
+  const code = "`[Code](/tmp/A.pdf)` and ``a ` [Code](/tmp/A.pdf)``\n```md\n[Example](/tmp/A.pdf)\n```\n";
+  const text = code + "[Here](/tmp/A.pdf) [Other](/other/A.pdf) [Web](https://example.org/A.pdf)";
   const answer = (runId, state) => {
     const turnItems = [{ id: "tool", type: "dynamic_tool", status: "completed", toolName: "seszat_attachment_publish",
       runId: "one", output: { publishedFile: { id, fileId: id, version: 1, name: "A.pdf", mimeType: "application/pdf",
@@ -80,7 +81,7 @@ test("only a confirmed source in this answer replaces a local link with its labe
   };
   const [file, response] = answer("one", "confirmed");
   assert.equal(file.files[0].version, 1);
-  assert.equal(response.text, "Here [Other](/other/A.pdf) [Web](https://example.org/A.pdf)");
+  assert.equal(response.text, code + "Here [Other](/other/A.pdf) [Web](https://example.org/A.pdf)");
   assert.equal(answer("two", "confirmed")[1].text, text);
   assert.equal(answer("one", "pending")[1].text, text);
 });

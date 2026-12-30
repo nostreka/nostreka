@@ -7,7 +7,7 @@ import { serveWork, workClient } from "../build/seszat/connect/work.mjs";
 import { createMatters } from "../build/seszat/tet/matters.mjs";
 import { createConversations } from "../build/seszat/tet/conversations.mjs";
 import { jobRef } from "../build/seszat/shared/file-ref.mjs";
-import { workResult } from "../build/seszat/tet/jobs.mjs";
+import { presentJobResult, workResult } from "../build/seszat/tet/jobs.mjs";
 import { EnvironmentResourceNotFoundError } from "../build/seszat/node_modules/@seszat/contracts/dist/index.js";
 import { SeszatHttpError } from "../build/seszat/node_modules/@seszat/sdk/dist/index.js";
 
@@ -1009,7 +1009,9 @@ test("a tools grant carries the brief, exact requests and finished files back to
   } });
   next.startedAt = createdAt;
   next.outputSchema = sent.outputSchema;
-  next.output = { submittedAt: createdAt, value: { summary: "[Result](/tmp/letter.pdf) [Other](/other/letter.pdf)",
+  const aside = "`[Code](/tmp/large.xlsx)` [Other](/other/large.xlsx)";
+  const pendingSummary = "Result [Pending](/tmp/large.xlsx) " + aside;
+  next.output = { submittedAt: createdAt, value: { summary: "[Result](/tmp/letter.pdf) [Pending](/tmp/large.xlsx) " + aside,
     verified: [], notVerified: [], files: ["letter.pdf"], revision: 1 } };
   const pageBytes = outputs.get(pageId);
   outputs.delete(pageId);
@@ -1040,7 +1042,7 @@ test("a tools grant carries the brief, exact requests and finished files back to
   assert.equal(card().result, delivery.eventId);
   assert.equal(card().replies.at(-1).result, delivery.eventId);
   assert.equal((await call("result", target)).answer, "Reviewed [Pending](/tmp/large.xlsx)");
-  assert.equal(card().report.summary, "Result [Other](/other/letter.pdf)");
+  assert.equal(card().report.summary, pendingSummary);
   assert.ok(!JSON.stringify(delivery.files).includes("/tmp/"));
   db.exec(`CREATE TABLE lib_removed(key TEXT PRIMARY KEY);
     CREATE TABLE tet_job_files (threadId TEXT, eventId TEXT, id TEXT, name TEXT, mime TEXT, bytes BLOB, PRIMARY KEY(threadId,eventId,id));
@@ -1063,6 +1065,24 @@ test("a tools grant carries the brief, exact requests and finished files back to
   assert.equal(cached.length, 7);
   const large = cached.find(file => file.id === "job-" + largeId);
   assert.deepEqual([large.delivery, large.fullSizeBytes], [pending, fullSizeBytes]);
+  // The worker is gone. Reopen the stored report and resolve only the receipt that just changed.
+  const readReport = state => {
+    const current = card();
+    const receipts = { receipt(worker, spaceId, file) {
+      assert.equal(worker.threadId, threadId);
+      assert.equal(spaceId, space);
+      if (file.delivery?.operationId !== pending.operationId || state === "pending") return file;
+      return { ...file, delivery: { ...pending, state }, ...(state === "confirmed" && { fileRef }) };
+    } };
+    for (const item of [current, current.replies.at(-1)])
+      presentJobResult(item, current, reopened.jobFiles("tet", [item.result]), receipts);
+    return [current.report.summary, current.replies.at(-1).text];
+  };
+  assert.deepEqual(readReport("pending"), [pendingSummary, pendingSummary]);
+  assert.deepEqual(readReport("failed"), [pendingSummary, pendingSummary]);
+  const confirmedSummary = "Result Pending " + aside;
+  assert.deepEqual(readReport("confirmed"), [confirmedSummary, confirmedSummary]);
+  assert.equal(card().report.summary, pendingSummary);
   assert.throws(() => reopened.jobFile("tet", delivery.eventId, large.id), { status: 413 });
   const copy = cached.find(file => file.id === "job-" + pdfId);
   assert.deepEqual(jobRef(space, delivery.eventId, copy), { fileRef });

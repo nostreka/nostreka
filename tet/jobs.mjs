@@ -6,7 +6,7 @@ import { DOMParser, onErrorStopParsing } from "@xmldom/xmldom";
 import * as Schema from "effect/Schema";
 import { belongsToThread, deliveryFields, expandTranscript, pendingRequests, publishedFile, readAttachment,
   renderedPage, resultOf, withoutPublishedLinks } from "../client/transcript.mjs";
-import { wireRef } from "../shared/file-ref.mjs";
+import { jobRef, wireRef } from "../shared/file-ref.mjs";
 import { pageBack, pageReply } from "../client/view/integration.js";
 import { ownsThread } from "./lineage.mjs";
 import { fail, granted, liveRef, send } from "../shared/seszat.mjs";
@@ -91,10 +91,27 @@ export async function verifyAccess(host, expectedGeneration, signal) {
   return state.generation;
 }
 
+// Preserve the match for a late receipt without copying a worker's local path into file metadata.
+const linkKey = path => createHash("sha256").update(path).digest("hex");
+
+export function presentJobResult(item, matter, files, deliveries) {
+  const links = new Set();
+  item.files = files.map(cached => {
+    const { linkHash, ...file } = deliveries?.receipt(matter.thread, matter.spaceId, cached) ?? cached;
+    if (linkHash && file.delivery?.state === "confirmed" && file.fileRef?.spaceId === matter.spaceId)
+      links.add(linkHash);
+    return { ...file, ...jobRef(matter.spaceId, item.result, file) };
+  });
+  if (item.text) item.text = withoutPublishedLinks(item.text, links, linkKey);
+  if (item.report) item.report = { ...item.report, summary: withoutPublishedLinks(item.report.summary, links, linkKey) };
+}
+
 // The job protocol calls the immutable attachment fileId. Seszat calls the document fileId.
 export function workPublication(threadId, file) {
   const { fileId, documentId, version, revisionOf, fullSizeBytes } = file;
   const identity = deliveryFields(file);
+  if (identity.delivery && typeof file.linkHash === "string" && /^[a-f0-9]{64}$/.test(file.linkHash))
+    identity.linkHash = file.linkHash;
   if (Number.isSafeInteger(fullSizeBytes) && fullSizeBytes > maxFile) identity.fullSizeBytes = fullSizeBytes;
   if (!validId(documentId) || !belongsToThread(documentId, threadId, false) ||
       !validId(fileId) || !belongsToThread(fileId, threadId, false) ||
@@ -730,12 +747,16 @@ export async function workResult(host, target = {}, signal) {
           result.files = files;
           const paths = new Set();
           for (const file of files) {
-            if (file.delivery?.state !== "confirmed") continue;
+            if (!file.delivery) continue;
             const row = expanded.find(row => row.sourceItemId === file.messageId && row.item.runId === run.id);
             const output = resultOf(row?.item.output);
             const source = file.publishedHeight ? output?.htmlRender : output?.publishedFile;
-            if ((source?.attachmentId ?? source?.id) === file.fileId && typeof source.sourcePath === "string")
-              paths.add(source.sourcePath);
+            if ((source?.attachmentId ?? source?.id) !== file.fileId || typeof source.sourcePath !== "string" ||
+                source.delivery?.operationId !== file.delivery.operationId) continue;
+            if (file.delivery.state === "confirmed") paths.add(source.sourcePath);
+            else if (file.delivery.state === "pending" &&
+                (result.answer?.includes(source.sourcePath) || result.report?.summary.includes(source.sourcePath)))
+              file.linkHash = linkKey(source.sourcePath);
           }
           if (result.answer) result.answer = withoutPublishedLinks(result.answer, paths);
           if (result.report) result.report.summary = withoutPublishedLinks(result.report.summary, paths);

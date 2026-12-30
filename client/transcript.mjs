@@ -518,10 +518,17 @@ function fromOthers(row, message, subject) {
 }
 
 // A matching filename, an earlier turn or a pending upload is not a receipt.
-export function withoutPublishedLinks(text, paths) {
-  if (!paths?.size || !text || text.includes("`")) return text;
-  return text.replace(/(?<!!|\\)\[([^\[\]\n]+)\]\((\/[^()\n]+)\)/g,
-    (link, label, path) => paths.has(path) ? label : link);
+export function withoutPublishedLinks(text, paths, key = path => path) {
+  if (!paths?.size || !text) return text;
+  // Consume code before looking for links. An unclosed fence extends to the end of the reply.
+  const block = /^ {0,3}(?<fence>`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^ {0,3}\k<fence>[~`]*[ \t]*$|(?![\s\S]))|^(?: {4}|\t).*/;
+  const inline = /(?<!`)(?<ticks>`+)(?!`)[\s\S]*?(?<!`)\k<ticks>(?!`)/;
+  const link = /(?<!!|\\)\[(?<label>[^\[\]\n]+)\]\((?<path>\/[^()\n]+)\)/;
+  const tokens = new RegExp([block, inline, link].map(pattern => pattern.source).join("|"), "gm");
+  return text.replace(tokens, (token, ...args) => {
+    const { label, path } = args.at(-1);
+    return path && paths.has(key(path)) ? label : token;
+  });
 }
 
 export function transcript(projection, environmentId, subject) {

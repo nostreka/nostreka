@@ -18,7 +18,10 @@ import { createSpaceTopics, listAssignableTopicDocuments } from "./space-topics.
 import { lookupContext } from "./context-lookup.mjs";
 import { createSpaceDecisions } from "./decisions.mjs";
 import { createCaretaker, threadActivity } from "./caretaker.mjs";
+import { createDocumentText, removeDocumentText } from "./document-text.mjs";
 import { createFileSearch } from "./file-search.mjs";
+import { readFolderFile } from "./file-search-folders.mjs";
+import { fileText } from "./file-text.mjs";
 import { createDeliveries } from "./deliveries.mjs";
 import { createHistoryBackfill } from "./history-backfill.mjs";
 import { createDeliveryGrants } from "./delivery-grants.mjs";
@@ -185,7 +188,7 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
     if (moved) changed();
   }
   for (const host of hosts.values()) host.observeHandoffs = observeHandoffs;
-  let lib, embeddings, backup, historyBackfill;
+  let lib, embeddings, backup, historyBackfill, documentText;
   const syncStorageQueue = new Map();
   const syncStorageDirty = new Set();
   const syncStorageReconcile = new Set();
@@ -232,6 +235,8 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
         if (moreLeft) syncStorageDirty.add(hostId);
         // The next pass of the index, at most 30 seconds away, reads the new files.
         if (changedAny) changed();
+        // The feed leaves PDF and Word files out, but the host announces their changes too.
+        documentText?.wake();
       } catch { /* host may have gone offline; next reconnect/hint retries from saved cursor */ }
     })().finally(() => {
       syncStorageQueue.delete(hostId);
@@ -304,7 +309,7 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
       backupRoots: config.backupRoots,
       libraryRoots: config.libraryRoots,
       remoteHosts: work.storage,
-      onChange: changed,
+      onChange() { changed(); documentText?.wake(); },
     },
   } : undefined);
   // The local host checks this view on demand, so a move counts at once. The switches between Spaces limit what
@@ -327,7 +332,7 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
     }
   }
   // Off until the configuration names a library root. Before that nothing here touches the database.
-  const deliveries = config.library?.rootId && lib.spaceFiles ? createDeliveries(db, { rootId: config.library.rootId, lib, storage: work.storage, changed,
+  const deliveries = config.library?.rootId && lib.spaceFiles ? createDeliveries(db, { rootId: config.library.rootId, lib, storage: work.storage, changed() { changed(); documentText?.wake(); },
     resolve(caller, space) {
       const { environmentId, threadId, parentThreadId, messageId, op } = caller;
       const reading = op === "read" || op === "readChunk";
@@ -359,7 +364,13 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
     },
     gone }) : null;
   const catalog = createCatalog(lib, hosts, readers, ref => assistant.background.spaceOfThread(ref), deliveries?.bytes);
-  const searchFiles = createFileSearch(db, { lib, storage: work.storage, readers, deliveries, contact: ref => conversation.isContact(ref) });
+  // Off until the configuration turns it on. Turned off again, the home keeps no text of the documents.
+  const documentTextPath = path === ":memory:" ? path : join(dirname(path), "document-text.sqlite");
+  if (config.documentSearch === true) {
+    documentText = createDocumentText(documentTextPath, db, { lib, storage: work.storage,
+      openItem: ({ spaceId, id, revisionId }) => catalog.document(spaceId, id, revisionId) });
+  } else if (path !== ":memory:") removeDocumentText(documentTextPath);
+  const searchFiles = createFileSearch(db, { lib, storage: work.storage, readers, deliveries, documentText, contact: ref => conversation.isContact(ref) });
   const spaceTopics = createSpaceTopics(db, lib);
   embeddings = createEmbeddings(db, { lib, hosts: readers, home, config, directory: dirname(path),
     contact: () => conversation.contact(), owner,
@@ -917,6 +928,19 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
     const result = await catalog.document(space, itemId, revisionId);
     check();
     return result;
+  }
+
+  // The text of one exact version found by a search, for Tet itself.
+  async function documentPart(scope, { space, collection, itemId, revisionId, name, from }, signal) {
+    const check = () => available(scope().spaces.find(row => row.id === space));
+    const row = check();
+    if (!revisionId || (collection !== "folder" && !itemId)) fail(400, "Pass the item as search_documents returned it.");
+    const file = collection === "folder"
+      ? await readFolderFile(lib, work.storage, row, { path: name, itemId, revisionId, allowHydrate: true }, signal)
+      : await catalog.document(space, itemId, revisionId);
+    const part = await fileText({ ...file, name: file.name ?? name }, { from, signal });
+    check();
+    return part;
   }
 
   // A project names the Space that holds it.
@@ -1505,6 +1529,10 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
       if (!ownerRequest) fail(403, "Use your own Tet home.");
       const scope = fileScope(() => lib.spaces().find(row => row.id === s), p);
       return searchFiles(scope, { ...p, thread: p.thread && { environmentId: homeEnvironmentId, ...p.thread } }, signal);
+    }
+    if (method === "agentReadFoundDocument") {
+      if (!ownerRequest) fail(403, "Use your own Tet home.");
+      return documentPart(fileScope(() => lib.spaces().find(row => row.id === s), p), p, signal);
     }
     if (method === "contactReference") return readContact(method, space, p, signal);
     if (method === "reference" && p.ref?.source === "seszat" && !conversation.isContact(p.ref)) {
@@ -2191,6 +2219,7 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
       case "saveFile": return modified(await catalog.saveFile(s, p));
       case "saveNote": return modified(await catalog.saveNote(s, p));
       case "threadFiles": case "deleteThreadFiles": {
+        documentText?.wake();
         if (!ownerRequest) fail(403, "Use your own Tet home.");
         const { environmentId, threadId } = p.ref ?? {};
         if (typeof environmentId !== "string" || typeof threadId !== "string" || !environmentId || !threadId) fail(400, "Choose a conversation.");
@@ -2206,6 +2235,7 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
           : modified(deliveries.trash.deleteThreadFiles(ref, lib.savedSpaceOf(ref) ?? "personal", p, shared));
       }
       case "deletedFiles": case "deleteFile": case "restoreFile": case "purgeFile": {
+        documentText?.wake();
         if (!ownerRequest) fail(403, "Use your own Tet home.");
         if (!deliveries) fail(503, "Files from conversations are not kept here yet.");
         if (method === "deletedFiles") return deliveries.trash.list(s);
@@ -2385,6 +2415,7 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
       void deliveries?.sweep();
       void historyBackfill?.start();
       void embeddings.sync();
+      documentText?.wake();
       assistant.sync();
       void updates.flush();
       dailyReport?.start();
@@ -2404,6 +2435,7 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
       addons.stop();
       await historyBackfill?.close();
       await backup?.close();
+      await documentText?.close();
       lib.spaceFiles?.close();
       await embeddings.close();
       projectSync.abort();

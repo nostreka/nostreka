@@ -8,8 +8,10 @@ import { createServer } from "node:http";
 import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
+import { pdf } from "./fixtures/pdf.mjs";
 
 const rows = globalThis.threadFilesRows = {};
 registerHooks({ resolve: (name, context, next) => name === "@seszat/sdk" && context.parentURL.endsWith("/shared/seszat.mjs")
@@ -39,7 +41,7 @@ const thread = (id, lineage = {}) => ({ id, title: id, createdAt: "2026-12-01T10
   lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: id, ...lineage } });
 const until = async check => { for (let i = 0; i < 800; i++) { const value = await check(); if (value) return value; await delay(10); } assert.fail("Timed out."); };
 
-async function world(t, deliveryHost = "laptop") {
+async function world(t, deliveryHost = "laptop", config = {}) {
   const dir = fs.mkdtempSync(join(tmpdir(), "nostreka-thread-files-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   for (const name of ["Library", "tet"]) fs.mkdirSync(join(dir, name));
@@ -48,7 +50,7 @@ async function world(t, deliveryHost = "laptop") {
     thread("grandchild", { parentThreadId: "child", relationshipToParent: "subagent", rootThreadId: "talk" }), thread("other"),
     { ...thread("delegated"), delegatedFrom: { environmentId: "home", threadId: "parent" } }];
   const host = environmentId => ({ environmentId, name: environmentId, url: "http://127.0.0.1:1", auth: { type: "bearer", token: "x" } });
-  const home = createHome(join(dir, "tet/tet.sqlite"), { owner: "local:home", homeEnvironmentId: "home", library: { rootId: "library" },
+  const home = createHome(join(dir, "tet/tet.sqlite"), { owner: "local:home", homeEnvironmentId: "home", library: { rootId: "library" }, ...config,
     libraryRoots: [{ id: "library", path: join(dir, "Library"), stagingDir: join(dir, "staging") }], hosts: [host("home"), host("laptop")] }, () => {});
   t.after(() => home.close());
   const call = (method, params = {}, space = "personal") => home.call(method, space, params, t.signal, true);
@@ -212,6 +214,36 @@ test("Seszat hands over an attachment before deleting it and learns which ones t
   assert.deepEqual(await (await ask("")).json(), { removed: ["talk-1-pdf"] });
   assert.equal((await ask("", { method: "PUT", body: "x" })).status, 405);
   assert.equal(createHash("sha256").update("photo").digest("hex"), fs.readdirSync(join(w.dir, "Library/files"))[0]);
+});
+
+test("people, agents and Tet find a quotation and read its page, and another Space learns nothing", async t => {
+  const w = await world(t, "laptop", { documentSearch: true });
+  const { fileRef } = await w.deliver("quote", "talk", pdf("Intro", "Rafters cost 95"));
+  const find = (space, everywhere) => w.call("fileSearch", { query: "cost 95", everywhere }, space);
+  const page = await until(async () => { const found = await find(); return !found.content.pending && found; });
+  const [{ match, ...item }] = page.items;
+  assert.deepEqual([item.revisionId, match], [fileRef.revisionId, { kind: "content", text: "Rafters cost 95", page: 2, from: 2 }]);
+  assert.deepEqual(await w.call("spaceFilesDelivery", { environmentId: "laptop", threadId: "other", op: "search", query: "cost 95" }), page);
+
+  const backend = createAgentFilesBackend({ callHome: (method, params, signal) =>
+    w.home.call(method, "personal", { ...params, environmentId: "laptop" }, signal ?? t.signal, true) });
+  const address = { space: item.spaceId, collection: item.collection, itemId: item.itemId, revisionId: item.revisionId };
+  const read = await backend.readDocument({ ...address, from: match.from, ctx: { threadId: "other" }, signal: t.signal });
+  assert.deepEqual([read.text, read.pages, read.revisionId, read.isCurrent, read.base64], ["[page 2]\nRafters cost 95", 2, item.revisionId, true, undefined]);
+  const tet = { ...address, name: item.name, from: match.from };
+  assert.equal((await w.call("agentReadFoundDocument", tet)).text, read.text);
+  await assert.rejects(w.home.call("agentReadFoundDocument", "personal", tet, t.signal, false), { status: 403 });
+
+  const hidden = await w.call("createSpace", { name: "Alone" });
+  await w.call("editSpace", { ...hidden, seesOthers: false }, hidden.id);
+  assert.deepEqual((({ items, content }) => [items, content])(await find(hidden.id, true)), [[], { files: 0, searched: 0 }]);
+  await assert.rejects(w.call("agentReadFoundDocument", tet, hidden.id), error => [403, 404].includes(error.status));
+  await w.call("deleteFile", { id: item.itemId, revisionId: item.revisionId });
+  assert.deepEqual((await find()).items, []);
+  await assert.rejects(w.call("agentReadFoundDocument", tet), { status: 404 });
+  // Its text leaves the index without anybody searching again.
+  const texts = () => { using index = new DatabaseSync(join(w.dir, "tet/document-text.sqlite"), { readOnly: true }); return index.prepare("SELECT count(*) n FROM parts").get().n; };
+  await until(() => texts() === 0);
 });
 
 test("people and agents find the same exact photo by a live message, until the source disappears", async t => {

@@ -1658,6 +1658,10 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
       }
       case "read_file": {
         if (target?.context?.guest) fail(403, "Use your own Tet home.");
+        if (args.document) {
+          if (!ownerTurn) fail(403, "Only the owner’s current request can read found documents.");
+          return call("agentReadFoundDocument", s, { ...args.document, name: args.name, from: args.from }, signal, ownerTurn);
+        }
         let file;
         if (args.matter) {
           const { thread, runId } = matters.fileRun(adopted?.space ?? s, args.matter, args.name);

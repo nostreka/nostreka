@@ -4,6 +4,15 @@ import { parallel } from "../shared/parallel.mjs";
 import { normalizeRelPath } from "./space-files.mjs";
 
 const TIMEOUT_MS = 8000;
+const targetOf = (space, storageRootId) => ({ id: space.id, name: space.name, folderName: space.folderName, storageRootId });
+
+/** One file with its bytes in `base64`, on whichever computer keeps the Space. Leaves a cloud-only file there unless `allowHydrate`. */
+export function readFolderFile(lib, storage, space, { path, itemId, revisionId, allowHydrate = false }, signal) {
+  const { storageHostId, storageRootId } = lib.spaceFiles.effectiveBinding(space);
+  const options = { ...(itemId && { itemId }), ...(revisionId && { revisionId }), allowHydrate, asBase64: true };
+  if (lib.spaceFiles.isLocalHost(storageHostId)) return lib.spaceFiles.read(space, itemId ? undefined : path, options);
+  return storage.call(storageHostId, client => client.read(targetOf(space, storageRootId), itemId ? undefined : path, options, signal));
+}
 
 // Connecting to a computer takes no signal, so stop waiting for it here.
 async function settle(promise, signal) {
@@ -27,7 +36,7 @@ export async function searchFolders(lib, storage, space, path, signal, { optiona
   const root = normalizeRelPath(path, { allowEmpty: true });
   const { storageHostId, storageRootId } = files.effectiveBinding(space);
   const local = files.isLocalHost(storageHostId);
-  const target = { id: space.id, name: space.name, folderName: space.folderName, storageRootId };
+  const target = targetOf(space, storageRootId);
   const timeout = AbortSignal.timeout(TIMEOUT_MS);
   const scope = signal ? AbortSignal.any([signal, timeout]) : timeout;
   const entries = [];

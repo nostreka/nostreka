@@ -3,16 +3,17 @@
 // answer here is `confirmed`. Everything before that is `pending`, whatever has already arrived in storage.
 import { createHash, randomBytes } from "node:crypto";
 import { fail } from "../shared/seszat.mjs";
+import { EMPTY_SHA256 } from "./library-files.mjs";
 import { MAX_INLINE_READ_BYTES } from "./space-files.mjs";
 
 const MAX_CHUNK_BYTES = 4 * 1024 * 1024;
 const text = (value, max) => typeof value === "string" && value.trim() && value.length <= max && !/\p{Cc}/u.test(value);
 const optional = value => value === undefined || value === null || text(value, 128);
 
-// `resolve(caller, space)` answers with the Space only while the calling conversation may use it.
+// `resolve(caller, space)` finds the Space the calling conversation means, by ID or name, among those it may use.
 export function createDeliveries(db, { rootId, lib, storage, resolve, changed }) {
   db.exec(`CREATE TABLE IF NOT EXISTS lib_deliveries (
-    key TEXT PRIMARY KEY, uploadId TEXT UNIQUE NOT NULL, digest TEXT NOT NULL, input TEXT NOT NULL,
+    key TEXT PRIMARY KEY, threadId TEXT, uploadId TEXT UNIQUE NOT NULL, digest TEXT NOT NULL, input TEXT NOT NULL,
     spaceId TEXT NOT NULL, hostId TEXT NOT NULL, rootId TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'pending',
     itemId TEXT, revisionId TEXT, version INTEGER, createdAt TEXT NOT NULL);
     CREATE INDEX IF NOT EXISTS lib_delivery_items ON lib_deliveries(itemId) WHERE itemId IS NOT NULL`);
@@ -29,7 +30,9 @@ export function createDeliveries(db, { rootId, lib, storage, resolve, changed })
   }
 
   // A storage host that needs an update or lost the upload is an outage. The computer keeps its copy and asks again.
+  // A full disk is an answer, because the way back to the computer carries no error codes.
   const delivered = (hostId, run) => Promise.resolve(onStorage(hostId, run)).catch(error => {
+    if (error.code === "storage_full") return { full: { state: "pending", reason: "storage_full", message: error.message } };
     if (![400, 403, 404].includes(error.status)) throw error;
     fail(503, "Storage cannot take this file yet.");
   });
@@ -44,12 +47,14 @@ export function createDeliveries(db, { rootId, lib, storage, resolve, changed })
   const failed = (reason, message, extra) => ({ state: "failed", reason, message, ...extra });
 
   // Access is asked again at every step. A lost one is an answer the computer can show, not an outage.
-  function reach(caller, space) {
+  function choose(caller, space) {
     try { return resolve(caller, space); } catch (error) {
       if ([403, 404].includes(error.status)) return null;
       throw error;
     }
   }
+  // A visible Space can be named like the ID of a hidden one. A stored ID means only that very Space.
+  const reach = (caller, id) => choose(caller, id)?.id === id;
   const noAccess = () => failed("access", "This conversation can no longer save files there.");
 
   // The document an update starts from, or why it cannot. Its Space comes from the document, which can have moved.
@@ -82,53 +87,57 @@ export function createDeliveries(db, { rootId, lib, storage, resolve, changed })
     const key = keyOf(p);
     const { space, name, mime, size, sha256, itemId = null, baseRevisionId = null } = p;
     if (!text(name, 255) || /[/\\]/.test(name) || !text(mime, 255) || !Number.isSafeInteger(size) || size < 0 ||
-        typeof sha256 !== "string" || !/^[a-f0-9]{64}$/.test(sha256) || ![itemId, baseRevisionId].every(optional) ||
+        typeof sha256 !== "string" || !/^[a-f0-9]{64}$/.test(sha256) || (size === 0 && sha256 !== EMPTY_SHA256) || ![itemId, baseRevisionId].every(optional) ||
         (space !== undefined && space !== null && !text(space, 255))) fail(400, "Invalid delivery.");
     if (!itemId !== !baseRevisionId) fail(400, "Name both the document and the version you changed, or neither for a new document.");
     const input = { name, mime, size, sha256, itemId, baseRevisionId };
-    const digest = createHash("sha256").update(JSON.stringify([p.threadId ?? null, space ?? null, input])).digest("hex");
+    const digest = createHash("sha256").update(JSON.stringify([space ?? null, input])).digest("hex");
     let row = find(key);
-    if (row && ["pending", "confirmed"].includes(row.state) && row.digest !== digest) {
+    if (row && (row.threadId !== caller.threadId || (["pending", "confirmed"].includes(row.state) && row.digest !== digest))) {
       return failed("reused", "This operation ID was already used for something else.");
     }
     const done = row && settled(row, caller);
     if (done) return done;
-    const chosen = row ? { id: row.spaceId } : reach(caller, space);
+    const chosen = row ? { id: row.spaceId } : choose(caller, space);
     if (!chosen) return noAccess();
     const { refused, spaceId } = target(caller, input, chosen.id);
     if (refused) return refused;
     if (!row) {
       const { storageHostId } = lib.spaceFiles.effectiveBinding(lib.space(spaceId));
-      sql.run`INSERT INTO lib_deliveries(key, uploadId, digest, input, spaceId, hostId, rootId, createdAt)
-        VALUES (${key}, ${randomBytes(32).toString("base64url")}, ${digest}, ${JSON.stringify(input)}, ${spaceId}, ${storageHostId}, ${rootId}, ${new Date().toISOString()})`;
+      sql.run`INSERT INTO lib_deliveries(key, threadId, uploadId, digest, input, spaceId, hostId, rootId, createdAt)
+        VALUES (${key}, ${caller.threadId}, ${randomBytes(32).toString("base64url")}, ${digest}, ${JSON.stringify(input)}, ${spaceId}, ${storageHostId}, ${rootId}, ${new Date().toISOString()})`;
       row = find(key);
     }
     const { uploadId, hostId } = row;
-    const { offset } = await delivered(hostId, client => client.libraryExpect({ rootId: row.rootId, uploadId, sha256, size }));
+    const { offset, full } = await delivered(hostId, client => client.libraryExpect({ rootId: row.rootId, uploadId, sha256, size }));
+    if (full) return full;
     return { state: "pending", upload: { uploadId, offset, ...(local(hostId) ? { home: true } : { hostId }) } };
   }
 
-  function pending(p) {
+  // An operation belongs to the conversation that began it. To any other one it does not exist.
+  function mine(caller, p) {
     const row = find(keyOf(p));
-    if (!row) fail(404, "Delivery not found.");
+    if (row?.threadId !== caller.threadId) fail(404, "Delivery not found.");
     return row;
   }
 
   // Only when the home itself stores the files. Any other storage host receives them directly.
   async function chunk(caller, p) {
-    const row = pending(p);
+    const row = mine(caller, p);
     if (row.state !== "pending" || !local(row.hostId)) fail(409, "This delivery takes no data here.");
     const bytes = Buffer.from(typeof p.base64 === "string" ? p.base64 : "", "base64");
     if (!bytes.length || bytes.length > MAX_CHUNK_BYTES) fail(413, "Upload chunk size out of bounds.");
-    return lib.spaceFiles.library.append(row.uploadId, p.offset, [bytes]);
+    const { full, offset } = await delivered(row.hostId, () => lib.spaceFiles.library.append(row.uploadId, p.offset, [bytes]));
+    return full ?? { offset };
   }
 
   async function commit(caller, p) {
-    const row = pending(p);
+    const row = mine(caller, p);
     const input = JSON.parse(row.input);
     const early = settled(row, caller) ?? target(caller, input, row.spaceId).refused;
     if (early) return early;
-    const { stored, offset, damaged } = await delivered(row.hostId, client => client.libraryStore(row.uploadId));
+    const { stored, offset, damaged, full } = await delivered(row.hostId, client => client.libraryStore(row.uploadId));
+    if (full) return full;
     if (!stored) return { state: "pending", ...(damaged && { damaged }), upload: { uploadId: row.uploadId, offset, ...(local(row.hostId) ? { home: true } : { hostId: row.hostId }) } };
     // Access, deletion, the current version and this very request can all have changed while the bytes were verified.
     // One transaction checks them again and allocates the version.
@@ -153,11 +162,11 @@ export function createDeliveries(db, { rootId, lib, storage, resolve, changed })
   }
 
   async function cancel(caller, p) {
-    const key = keyOf(p), row = find(key);
+    const key = keyOf(p), row = find(key) && mine(caller, p);
     if (row?.state === "confirmed") return confirmed(row, caller);
     // A first request still on its way must find the cancellation too.
-    if (!row) sql.run`INSERT INTO lib_deliveries(key, uploadId, digest, input, spaceId, hostId, rootId, state, createdAt)
-      VALUES (${key}, ${randomBytes(32).toString("base64url")}, '', '', '', '', '', 'forgotten', ${new Date().toISOString()})`;
+    if (!row) sql.run`INSERT INTO lib_deliveries(key, threadId, uploadId, digest, input, spaceId, hostId, rootId, state, createdAt)
+      VALUES (${key}, ${caller.threadId}, ${randomBytes(32).toString("base64url")}, '', '', '', '', '', 'forgotten', ${new Date().toISOString()})`;
     if (row?.state === "pending") sql.run`UPDATE lib_deliveries SET state='cancelled' WHERE key=${key}`;
     void sweep();
     return failed("cancelled", "This delivery was cancelled.");
@@ -214,7 +223,7 @@ export function createDeliveries(db, { rootId, lib, storage, resolve, changed })
     bytes, sweep,
     call(p) {
       if (!Object.hasOwn(operations, p.op)) fail(400, "Unknown delivery operation.");
-      return operations[p.op]({ environmentId: p.environmentId, threadId: p.threadId, parentThreadId: p.parentThreadId }, p);
+      return operations[p.op]({ environmentId: p.environmentId, threadId: p.threadId ?? null, parentThreadId: p.parentThreadId ?? null }, p);
     },
   };
 }

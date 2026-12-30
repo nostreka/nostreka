@@ -23,7 +23,7 @@ const tempRoot = fs.mkdtempSync(join(tmpdir(), "nostreka-deliveries-"));
 after(() => fs.rmSync(tempRoot, { recursive: true, force: true }));
 const sha = bytes => createHash("sha256").update(bytes).digest("hex");
 const offline = () => { throw Object.assign(new Error("Offline."), { status: 503 }); };
-const thread = "thread-1";
+const thread = "thread-1", me = { threadId: thread };
 
 function channels() {
   const [a, b] = [0, 1].map(() => ({ active: true, binary: true, path: "direct", limitedUntil: 0 }));
@@ -107,7 +107,7 @@ function world(t, { fs: fsImpl, local = false } = {}) {
     (async function* () { yield* Array.isArray(bytes) ? bytes : [bytes]; })());
   w.settled = async (id, state = "confirmed") => {
     for (let i = 0; i < 1000; i++) {
-      const status = await w.outbox.status(id);
+      const status = await w.outbox.status(id, me);
       if (status.state !== "pending") return assert.equal(status.state, state, JSON.stringify(status)), status;
       await delay(5);
     }
@@ -150,7 +150,7 @@ for (const op of ["begin", "commit"]) for (const when of ["before", "after"]) {
     w[when] = params => { if (params.op === op && !lost) { lost = w.homeAway = true; offline(); } };
     await w.capture("operation-1", bytes);
     while (!lost) await delay(2);
-    assert.equal((await w.outbox.status("operation-1")).state, "pending");
+    assert.equal((await w.outbox.status("operation-1", me)).state, "pending");
     assert.equal(w.rows().length, op === "commit" && when === "after" ? 1 : 0);
     assert.equal(w.kept(), 1);
     w.startOutbox();
@@ -238,8 +238,8 @@ test("access lost during the transfer or the last check leaves only the sender's
     .then(answer => answer.reason), "access");
   w.store.spaceFiles.library.store = store;
   w.hidden = false;
-  await w.outbox.retry("operation-1");
-  await w.outbox.retry("operation-2");
+  await w.outbox.retry("operation-1", me);
+  await w.outbox.retry("operation-2", me);
   const status = await w.settled("operation-1");
   await w.settled("operation-2");
   await assert.doesNotReject(w.deliveries.call({ op: "read", environmentId: "laptop", threadId: thread, ...status.fileRef }));
@@ -279,18 +279,28 @@ test("a full disk on either side is never reported as saved, and the transfer go
   full = true;
   await w.capture("operation-1", bytes);
   while (w.calls.length < 3) await delay(2);
-  assert.deepEqual([(await w.outbox.status("operation-1")).state, w.rows().length, w.kept()], ["pending", 0, 1]);
+  // The sender sees why it waits, in the status and in the list.
+  for (const seen of [await w.outbox.status("operation-1", me), ...await w.outbox.list(me)]) assert.deepEqual([seen.state, seen.reason], ["pending", "storage_full"]);
+  assert.deepEqual([w.rows().length, w.kept()], [0, 1]);
   full = false;
   room = 1000;
   const calls = w.calls.length;
   while (w.calls.length < calls + 2) await delay(2);
   assert.equal(w.rows().length, 0);
+  assert.equal((await w.outbox.status("operation-1", me)).reason, "storage_full");
+  // Once there is room the reason goes, even while the transfer is held up by something else.
   room = 1e12;
+  w.before = params => { if (params.op === "commit") offline(); };
+  const more = w.calls.length;
+  while (!w.calls.slice(more).includes("commit")) await delay(2);
+  await delay(5);
+  assert.deepEqual(await w.outbox.status("operation-1", me).then(({ state, reason }) => [state, reason]), ["pending", undefined]);
+  w.before = null;
   assert.deepEqual(await bytesOf(w, await w.settled("operation-1")), bytes);
   // The sender's own disk: nothing was accepted, so nothing is left behind.
   t.mock.method(fs.promises, "statfs", async () => ({ bavail: 10, bsize: 1 }));
   await assert.rejects(w.capture("operation-2", bytes), { status: 503, code: "storage_full" });
-  await assert.rejects(w.outbox.status("operation-2"), { status: 404 });
+  await assert.rejects(w.outbox.status("operation-2", me), { status: 404 });
   assert.equal(fs.readdirSync(join(w.dir, "outbox")).some(name => name.startsWith("operation-2")), false);
 });
 
@@ -318,13 +328,52 @@ test("content damaged on the way is sent again, and a damaged copy is never conf
   await assert.rejects(w.deliveries.bytes(version), { status: 404 });
 });
 
+test("a change in storage before the version is confirmed is found, also when the size stays the same", async t => {
+  const w = world(t);
+  const file = join(w.library, sha("right"));
+  let answers = 0;
+  const { library } = w.store.spaceFiles, { store } = library;
+  // The first answer is lost, and the stored file changes before the next question.
+  library.store = async id => {
+    const answer = await store(id);
+    if (answers++ === 0) { fs.writeFileSync(file, "wrong"); offline(); }
+    return answer;
+  };
+  await w.capture("operation-1", Buffer.from("right"));
+  assert.equal((await bytesOf(w, await w.settled("operation-1"))).toString(), "right");
+  assert.ok(answers > 2);
+  // An empty file has a digest too.
+  const empty = { environmentId: "laptop", threadId: thread, operationId: "operation-2", name: "a", mime: "b/c", size: 0 };
+  await assert.rejects(w.deliveries.call({ op: "begin", ...empty, sha256: sha("x") }), { status: 400 });
+  await assert.rejects(w.link(true).libraryExpect({ rootId: "library", uploadId: "e".repeat(43), sha256: sha("x"), size: 0 }), { status: 400 });
+  await w.capture("operation-3", Buffer.alloc(0));
+  assert.equal((await bytesOf(w, await w.settled("operation-3"))).length, 0);
+});
+
+test("a delivery belongs to its conversation, here and at the home", async t => {
+  const w = world(t);
+  const other = { threadId: "thread-2" };
+  w.sender = () => ({ libraryChunk: offline });
+  await w.capture("operation-1", Buffer.from("mine"));
+  while (!w.calls.includes("begin")) await delay(2);
+  assert.deepEqual(await w.outbox.list(other), []);
+  for (const op of ["status", "retry", "cancel"]) await assert.rejects(w.outbox[op]("operation-1", other), { status: 404 });
+  for (const op of ["chunk", "commit", "cancel"]) {
+    await assert.rejects(w.deliveries.call({ op, environmentId: "laptop", ...other, operationId: "operation-1", offset: 0, base64: "YQ==" }), { status: 404 });
+  }
+  assert.equal(w.kept(), 1);
+  w.sender = null;
+  await w.settled("operation-1");
+  await assert.rejects(w.outbox.status("operation-1", other), { status: 404 });
+});
+
 test("a storage host without the library, or one that lost the upload, only delays the delivery", async t => {
   const w = world(t);
   const { library } = w.store.spaceFiles;
   w.store.spaceFiles.library = null;
   await w.capture("operation-1", Buffer.from("early"));
   while (w.calls.length < 3) await delay(2);
-  assert.equal((await w.outbox.status("operation-1")).state, "pending");
+  assert.equal((await w.outbox.status("operation-1", me)).state, "pending");
   w.before = params => { if (params.op === "commit") { w.before = null; w.store.db.exec("DELETE FROM lib_library_uploads"); fs.rmSync(w.staging, { recursive: true }); } };
   w.store.spaceFiles.library = library;
   assert.equal((await bytesOf(w, await w.settled("operation-1"))).toString(), "early");
@@ -343,7 +392,7 @@ test("a cancelled delivery never becomes a file, and only the catalog lets its u
   await w.deliveries.sweep();
   assert.equal(fs.readdirSync(w.staging).length, 1);
   w.storageAway = true;
-  assert.equal((await w.outbox.cancel("operation-1")).reason, "cancelled");
+  assert.equal((await w.outbox.cancel("operation-1", me)).reason, "cancelled");
   assert.deepEqual([w.kept(), fs.readdirSync(w.staging).length], [0, 1]);
   w.storageAway = false;
   await w.deliveries.sweep();
@@ -363,7 +412,7 @@ test("a copy without its record is dropped at start, an acknowledged one waits f
   w.outbox.close();
   for (const name of ["operation-2.bin", "operation-3.x.tmp"]) fs.writeFileSync(join(w.dir, "outbox", name), "half");
   w.startOutbox();
-  assert.deepEqual((await w.outbox.list()).map(row => [row.operationId, row.state]), [["operation-1", "pending"]]);
+  assert.deepEqual((await w.outbox.list(me)).map(row => [row.operationId, row.state]), [["operation-1", "pending"]]);
   assert.equal(w.kept(), 1);
   await w.capture("operation-4", Buffer.from("while away"));
   w.homeAway = false;
@@ -422,7 +471,9 @@ test("a paired computer hands a file over and another conversation reads that ve
       return { status: error.status ?? 502, data: { error: error.message } };
     }
   } }, { device: "laptop", guidance: { access: "sync", homeEnvironmentId: "home", spaceId: "personal", environmentId: "laptop" }, current: () => true, signal: t.signal });
+  let away = false;
   const callHome = async (method, params, signal) => {
+    if (away) offline();
     const { status, data } = await grant({ method, spaceId: "personal", params }, signal);
     if (status !== 200) throw Object.assign(new Error(data.error), { status });
     return data.value;
@@ -433,7 +484,7 @@ test("a paired computer hands a file over and another conversation reads that ve
   const server = createServer((request, response) => void handleAgentFilesHttp(request, response, backend, {})).listen(0, "127.0.0.1");
   await once(server, "listening");
   t.after(() => server.close());
-  const ask = (path, init) => fetch(`http://127.0.0.1:${server.address().port}/files/${path}`, { ...init, headers: { "x-seszat-thread-id": thread } });
+  const ask = (path, init, as = thread) => fetch(`http://127.0.0.1:${server.address().port}/files/${path}`, { ...init, headers: { "x-seszat-thread-id": as } });
   const bytes = randomBytes(5 * 1024 * 1024 + 3);
   assert.deepEqual(await (await ask("deliveries")).json(), { enabled: true, deliveries: [] });
   const query = new URLSearchParams({ name: "Zażółć.xlsx", mime: "application/vnd.ms-excel" });
@@ -450,6 +501,48 @@ test("a paired computer hands a file over and another conversation reads that ve
   assert.deepEqual(Buffer.from(await response.arrayBuffer()), bytes);
   const opened = await home.call("openSaved", "personal", { id: itemId, versionId: revisionId }, t.signal, true);
   assert.deepEqual([opened.name, opened.fileRef.delivery, sha(Buffer.from(opened.base64, "base64"))], ["Zażółć.xlsx", "confirmed", sha(bytes)]);
+  // Damaged without a change of size: the reader gets an error, never a complete wrong file.
+  const file = join(dir, "Library/files", sha(bytes));
+  const spoiled = Buffer.from(bytes);
+  spoiled[0] ^= 1;
+  const versionPath = `content?${new URLSearchParams({ itemId, revisionId })}`;
+  fs.writeFileSync(file, spoiled);
+  await assert.rejects(ask(versionPath).then(answer => answer.arrayBuffer()));
+  fs.writeFileSync(file, bytes);
+  // Another conversation, in a Space that this one cannot see and the other way round.
+  const secret = await home.call("createSpace", "personal", { name: "Secret" }, t.signal, true);
+  await home.call("editSpace", secret.id, { ...secret, seesOthers: false, visibleToOthers: false }, t.signal, true);
+  home.db.prepare("INSERT INTO lib_threads(key, spaceId) VALUES (?, ?)").run(JSON.stringify({ source: "seszat", environmentId: "laptop", threadId: "secret" }), secret.id);
+  const put = (id, as, body) => ask(`deliveries/${id}?${query}`, { method: "PUT", body }, as);
+  const settle = async (id, as) => {
+    for (let i = 0; i < 500; i++) { const answer = await (await ask(`deliveries/${id}`, {}, as)).json(); if (answer.state !== "pending") return answer; await delay(10); }
+  };
+  await put("operation-2", "secret", "hidden");
+  const hidden = await settle("operation-2", "secret");
+  assert.deepEqual([hidden.state, hidden.fileRef.spaceId], ["confirmed", secret.id]);
+  for (const init of [{}, { method: "DELETE" }]) assert.equal((await ask("deliveries/operation-2", init)).status, 404);
+  assert.equal((await ask("deliveries/operation-2/retry", { method: "POST" })).status, 404);
+  const hiddenPath = `content?${new URLSearchParams({ itemId: hidden.fileRef.itemId, revisionId: hidden.fileRef.revisionId })}`;
+  assert.equal(await (await ask(hiddenPath, {}, "secret")).text(), "hidden");
+  assert.equal((await ask(hiddenPath)).status, 404);
+  // A visible Space named like the hidden one's ID opens nothing.
+  await home.call("createSpace", "personal", { name: secret.id }, t.signal, true);
+  assert.equal((await ask(hiddenPath)).status, 404);
+  // Asking or handing over again tells what is true now, not what was true when the file was saved.
+  home.db.prepare("UPDATE lib_revisions SET spaceId=? WHERE id=?").run(secret.id, itemId);
+  for (const again of [await ask("deliveries/operation-1"), await put("operation-1", thread, bytes)]) {
+    assert.deepEqual(await again.json().then(({ state, reason, fileRef }) => [state, reason, fileRef]), ["failed", "access", undefined]);
+  }
+  home.db.prepare("UPDATE lib_revisions SET spaceId='personal' WHERE id=?").run(itemId);
+  assert.equal((await settle("operation-1")).state, "confirmed");
+  home.db.prepare("DELETE FROM lib_revisions WHERE id=?").run(itemId);
+  for (const again of [await ask("deliveries/operation-1"), await put("operation-1", thread, bytes)]) {
+    assert.deepEqual(await again.json().then(({ state, reason }) => [state, reason]), ["failed", "deleted"]);
+  }
+  assert.equal(home.db.prepare("SELECT count(*) n FROM lib_revisions WHERE id=?").get(itemId).n, 0);
+  away = true;
+  assert.equal((await ask("deliveries/operation-1")).status, 503);
+  away = false;
   assert.equal(fs.existsSync(join(dir, "tet/spaces/Personal/Zażółć.xlsx")), false);
   assert.equal(home.db.prepare("SELECT count(*) n FROM lib_file_migrations").get().n, 0);
 });

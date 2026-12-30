@@ -982,18 +982,18 @@ Then name that root in the home's private configuration and restart the home. A 
 - The computer first keeps its own copy in `userdata/secrets/deliveries` and answers `pending`. It holds that copy through restarts and outages until the home answers `confirmed`. A failed delivery keeps it until somebody retries or cancels.
 - The home opens an upload for one exact file on the Space's storage host. The computer sends the bytes there directly, using its own storage grant. An interrupted transfer continues where it stopped.
 - The storage host verifies the content and writes it to disk under its SHA-256. The home then checks access, deletion, the base version and the operation ID again, and allocates the version in the same transaction.
-- Repeating an operation returns its own version. A stale base returns `conflict` with the current revision and changes nothing.
+- Repeating an operation returns its own version, or `deleted` or `access` once it is gone for that conversation. A stale base returns `conflict` with the current revision and changes nothing.
 - Nothing is removed because of its age. A cancelled delivery loses its unfinished upload. Stored content stays, even when no version refers to it.
 
-A computer's files bridge offers this to its host. `GET /files/deliveries` tells whether the home keeps files.
+A computer's files bridge offers this to its host. Only the conversation that handed a file over can see, retry or cancel its delivery. Name it in `X-Seszat-Thread-Id`. `GET /files/deliveries` tells whether the home keeps files.
 
 | Request | Effect |
 | --- | --- |
 | `PUT /files/deliveries/<operation ID>?name=&mime=` | Hands over the body as a new document. Add `space` for another Space, or `itemId` with `baseRevisionId` for a new version. |
-| `GET /files/deliveries/<operation ID>` | `pending`, `failed` with a `reason`, or `confirmed` with `version` and [`fileRef`](#file-references-on-reads) |
+| `GET /files/deliveries/<operation ID>` | `pending`, with the `reason` `storage_full` while a disk is full, `failed` with a `reason`, or `confirmed` with `version` and [`fileRef`](#file-references-on-reads). The home answers for a confirmed one, so the request fails while it is away. |
 | `POST /files/deliveries/<operation ID>/retry` | Tries a failed delivery again |
 | `DELETE /files/deliveries/<operation ID>` | Cancels an unconfirmed delivery and drops the copy |
-| `GET /files/content?itemId=&revisionId=` | Streams one exact version |
+| `GET /files/content?itemId=&revisionId=` | Streams one exact version and breaks off before the end if its content is damaged |
 
 To stop, remove `library` and keep `libraryRoots`. New files are refused and waiting ones stay on their computers. Confirmed versions stay in the catalog, but opening them needs the setting again.
 

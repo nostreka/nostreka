@@ -93,17 +93,29 @@ export function createDeliveryOutbox({ dir, home, storage, firstRetryMs = FIRST_
     return supported;
   }
 
-  function about({ operationId, input, size, failed, result, sent }) {
-    return { operationId, name: input.name, size, ...(result ?? (failed ? { ...failed, state: "failed" } : { state: "pending", sent: sent ?? 0 })) };
+  function about({ operationId, input, size, failed, result, sent, waiting }) {
+    return { operationId, name: input.name, size, ...(result ?? (failed ? { ...failed, state: "failed" } : { ...waiting, state: "pending", sent: sent ?? 0 })) };
   }
 
-  async function status(id) {
+  // The answer kept here can be older than a deletion or a lost access, so the home confirms it every time.
+  async function present(record, caller, signal) {
+    if (record.result?.state !== "confirmed") return about(record);
+    const { threadId = null, parentThreadId = null } = caller ?? {};
+    return about({ ...record, result: await home({ op: "commit", threadId, parentThreadId, operationId: record.operationId }, signal) });
+  }
+
+  // Only the conversation that handed a file over sees or steers its delivery.
+  const owns = (record, caller) => record.caller.threadId === (caller?.threadId ?? null);
+
+  async function find(id, caller) {
     await (ready ??= load());
     if (typeof id !== "string" || !/^[\w-]{8,128}$/.test(id)) fail(400, "Invalid operation ID.");
     const record = entries.get(id)?.record ?? await readRecord(join(doneDir, id + ".json"));
-    if (!record) fail(404, "Delivery not found.");
-    return about(record);
+    if (!record || !owns(record, caller)) fail(404, "Delivery not found.");
+    return record;
   }
+
+  const status = async (id, caller, signal) => present(await find(id, caller), caller, signal);
 
   // Resolves once the bytes and the request are on this computer's disk. That is still only `pending`.
   async function capture(id, input, caller, stream, { size: declared = null, signal } = {}) {
@@ -136,7 +148,7 @@ export function createDeliveryOutbox({ dir, home, storage, firstRetryMs = FIRST_
         if (earlier) {
           const same = ({ input, caller: { threadId }, sha256 }) => JSON.stringify([INPUT.map(key => input[key]), threadId, sha256]);
           if (same(earlier) !== same(record)) fail(409, "This operation ID was already used for something else.");
-          return about(earlier);
+          return await present(earlier, caller, signal);
         }
         await fs.promises.rename(temp, pathOf(id, ".bin"));
         await writeRecord(dir, record);
@@ -145,6 +157,13 @@ export function createDeliveryOutbox({ dir, home, storage, firstRetryMs = FIRST_
         return about(record);
       } finally { await drop(temp); }
     }));
+  }
+
+  // The home tells in its answer that a disk is full. A storage host tells it with an error code.
+  async function ask(params, signal) {
+    const answer = await home(params, signal);
+    if (answer.state === "pending" && answer.reason) throw Object.assign(new Error(answer.message), { status: 503, code: answer.reason });
+    return answer;
   }
 
   async function send(record, { uploadId, offset, hostId, home: viaHome }) {
@@ -157,9 +176,10 @@ export function createDeliveryOutbox({ dir, home, storage, firstRetryMs = FIRST_
         if (!bytesRead) fail(503, "The kept copy is shorter than expected.");
         const bytes = buffer.subarray(0, bytesRead);
         ({ offset } = viaHome
-          ? await home({ op: "chunk", ...record.caller, operationId: record.operationId, offset, base64: bytes.toString("base64") }, stop.signal)
+          ? await ask({ op: "chunk", ...record.caller, operationId: record.operationId, offset, base64: bytes.toString("base64") }, stop.signal)
           : await storage(hostId, client => client.libraryChunk(uploadId, offset, bytes, stop.signal)));
         record.sent = offset;
+        delete record.waiting;
       }
     } finally { await file.close(); }
   }
@@ -167,7 +187,7 @@ export function createDeliveryOutbox({ dir, home, storage, firstRetryMs = FIRST_
   async function deliver(record) {
     const { operationId, caller, input, sha256, size } = record;
     let answer;
-    try { answer = await home({ op: "begin", ...caller, operationId, ...input, sha256, size }, stop.signal); } catch (error) {
+    try { answer = await ask({ op: "begin", ...caller, operationId, ...input, sha256, size }, stop.signal); } catch (error) {
       if (![400, 409, 413].includes(error?.status)) throw error;
       return { state: "failed", reason: "refused", message: error.message };
     }
@@ -177,7 +197,7 @@ export function createDeliveryOutbox({ dir, home, storage, firstRetryMs = FIRST_
         return { state: "failed", reason: "damaged", message: "The copy on this computer is damaged. Hand the file over again." };
       }
       await send(record, answer.upload);
-      answer = await home({ op: "commit", ...caller, operationId }, stop.signal);
+      answer = await ask({ op: "commit", ...caller, operationId }, stop.signal);
     }
     if (answer.state === "pending") fail(503, "Storage did not accept the content.");
     return answer;
@@ -203,10 +223,13 @@ export function createDeliveryOutbox({ dir, home, storage, firstRetryMs = FIRST_
     running++;
     try {
       const answer = await deliver(entry.record);
-      if (!entry.cancelled) await finish(entry, answer);
-    } catch {
+      delete entry.record.waiting;
+      if (!entry.cancelled) await withSpace(() => finish(entry, answer));
+    } catch (error) {
       // An outage. The next attempt continues where storage stopped.
       if (stop.signal.aborted || entry.cancelled) return;
+      if (error?.code === "storage_full") entry.record.waiting = { reason: "storage_full", message: error.message };
+      else delete entry.record.waiting;
       const wait = Math.min(LAST_RETRY_MS, firstRetryMs * 2 ** Math.min(entry.attempts++, 10));
       entry.timer = setTimeout(() => { entry.timer = null; pump(); }, wait).unref();
     } finally {
@@ -236,8 +259,8 @@ export function createDeliveryOutbox({ dir, home, storage, firstRetryMs = FIRST_
     pump();
   }
 
-  async function retry(id) {
-    await status(id);
+  async function retry(id, caller, signal) {
+    await find(id, caller);
     return locked(id, async () => {
       const entry = entries.get(id);
       if (entry?.record.failed) {
@@ -247,29 +270,29 @@ export function createDeliveryOutbox({ dir, home, storage, firstRetryMs = FIRST_
         entry.attempts = 0;
         pump();
       }
-      return status(id);
+      return status(id, caller, signal);
     });
   }
 
-  async function cancel(id, signal) {
-    await status(id);
+  async function cancel(id, caller, signal) {
+    await find(id, caller);
     return locked(id, async () => {
       const entry = entries.get(id);
-      if (!entry) return status(id);
+      if (!entry) return status(id, caller, signal);
       // The home decides, because it may have confirmed the version already.
       const answer = await home({ op: "cancel", ...entry.record.caller, operationId: id }, signal);
       entry.cancelled = true;
       clearTimeout(entry.timer);
       await finish(entry, answer);
-      return status(id);
+      return status(id, caller, signal);
     });
   }
 
   return {
     support, capture, status, retry, cancel, wake,
-    async list() {
+    async list(caller) {
       await (ready ??= load());
-      return [...entries.values()].map(entry => about(entry.record));
+      return [...entries.values()].filter(({ record }) => owns(record, caller)).map(({ record }) => about(record));
     },
     close() {
       stop.abort();

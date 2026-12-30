@@ -7,6 +7,7 @@ import { join } from "node:path";
 
 const RESERVE_BYTES = 100 * 1024 * 1024;
 const TICKET_MS = 10 * 60_000;
+export const EMPTY_SHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 
 function check(ok, status, message, extra) {
   if (!ok) throw Object.assign(new Error(message), { status, ...extra });
@@ -34,7 +35,7 @@ export function createLibraryFiles(db, { roots, verify, lock, sha256File, fs, no
   if (!roots.size) return null;
   db.exec(`CREATE TABLE IF NOT EXISTS lib_library_uploads (
     uploadId TEXT PRIMARY KEY, rootId TEXT NOT NULL, sha256 TEXT NOT NULL, size INTEGER NOT NULL,
-    stored INTEGER NOT NULL DEFAULT 0, createdAt TEXT NOT NULL)`);
+    stored TEXT, createdAt TEXT NOT NULL)`);
   const sql = db.createTagStore();
   const tickets = new Map();
 
@@ -61,10 +62,17 @@ export function createLibraryFiles(db, { roots, verify, lock, sha256File, fs, no
     return Boolean(stat?.isFile() && stat.size === size && await sha256File(fs, path) === sha256);
   };
 
+  // Any write changes this, also one that keeps the size.
+  async function stamp(path) {
+    const stat = await fs.promises.lstat(path, { bigint: true });
+    return [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(":");
+  }
+
   // Answers where to continue. Repeating it never starts a second upload.
   async function expect({ rootId, uploadId, sha256, size }) {
     check(typeof uploadId === "string" && uploadId.length >= 32 && /^[\w-]+$/.test(uploadId) &&
-      typeof sha256 === "string" && /^[a-f0-9]{64}$/.test(sha256) && Number.isSafeInteger(size) && size >= 0, 400, "Invalid upload.");
+      typeof sha256 === "string" && /^[a-f0-9]{64}$/.test(sha256) && Number.isSafeInteger(size) && size >= 0 &&
+      (size > 0 || sha256 === EMPTY_SHA256), 400, "Invalid upload.");
     return lock(uploadId, async () => {
       const { files, stagingDir } = await folder(rootId, true);
       sql.run`INSERT OR IGNORE INTO lib_library_uploads(uploadId, rootId, sha256, size, createdAt)
@@ -105,7 +113,11 @@ export function createLibraryFiles(db, { roots, verify, lock, sha256File, fs, no
       const row = upload(uploadId);
       const { files, stagingDir } = await folder(row.rootId, true);
       const staged = join(stagingDir, `library-${uploadId}.part`), target = join(files, row.sha256);
-      const part = await lstat(staged);
+      let part = await lstat(staged);
+      if (!part && row.size === 0) {
+        await fs.promises.writeFile(staged, "", { mode: 0o600, flag: "wx" });
+        part = await lstat(staged);
+      }
       if (part) {
         if (part.size < row.size) return { stored: false, offset: part.size };
         await syncPath(fs, staged);
@@ -115,18 +127,19 @@ export function createLibraryFiles(db, { roots, verify, lock, sha256File, fs, no
         }
         if (await held(target, row)) await fs.promises.rm(staged);
         else await fs.promises.rename(staged, target);
-      } else if (row.size === 0) {
-        await fs.promises.writeFile(target, "", { mode: 0o600, flag: "a" });
       } else {
-        // The content was verified when it got its name. Reading a large file again could outlast every retry.
-        const kept = row.stored && await lstat(target);
-        if (kept?.isFile() && kept.size === row.size) return { stored: true, offset: row.size };
-        sql.run`UPDATE lib_library_uploads SET stored=0 WHERE uploadId=${uploadId}`;
-        return { stored: false, offset: 0 };
+        // The answer to an earlier call was lost. An untouched file needs no second reading, which for a large one
+        // could outlast every retry. A touched one is verified again.
+        const same = row.stored && await lstat(target) && await stamp(target) === row.stored;
+        if (same) return { stored: true, offset: row.size };
+        if (!row.stored || !await held(target, row)) {
+          sql.run`UPDATE lib_library_uploads SET stored=NULL WHERE uploadId=${uploadId}`;
+          return { stored: false, offset: 0 };
+        }
       }
       await syncPath(fs, target);
       await syncPath(fs, files);
-      sql.run`UPDATE lib_library_uploads SET stored=1 WHERE uploadId=${uploadId}`;
+      sql.run`UPDATE lib_library_uploads SET stored=${await stamp(target)} WHERE uploadId=${uploadId}`;
       return { stored: true, offset: row.size };
     }));
   }

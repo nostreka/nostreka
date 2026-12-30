@@ -323,7 +323,9 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
   const deliveries = config.library?.rootId && lib.spaceFiles ? createDeliveries(db, { rootId: config.library.rootId, lib, storage: work.storage, changed,
     resolve({ environmentId, threadId, parentThreadId }, space) {
       const { callerSpaceId, space: chosen } = resolveAgentSpaces(environmentId, threadId, space ?? null, { parentThreadId });
-      return chosen ?? resolveAgentSpaces(environmentId, threadId, callerSpaceId, { parentThreadId }).space;
+      if (chosen) return chosen;
+      const own = resolveAgentSpaces(environmentId, threadId, callerSpaceId, { parentThreadId }).space;
+      return own.id === callerSpaceId ? own : null;
     } }) : null;
   const catalog = createCatalog(lib, hosts, readers, ref => assistant.background.spaceOfThread(ref), deliveries?.bytes);
   const spaceTopics = createSpaceTopics(db, lib);

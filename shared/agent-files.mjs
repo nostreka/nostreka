@@ -351,7 +351,7 @@ export function createAgentFilesBackend({
     if (!callHome) fail(503, "Your Tet home is unavailable here.");
     const ask = (op, params) => callHome("spaceFilesDelivery", { op, itemId, revisionId, threadId: ctx?.threadId ?? null, parentThreadId: ctx?.parentThreadId ?? null, ...params }, signal);
     let grant = await ask("read");
-    const { name, mime, size } = grant;
+    const { name, mime, size, sha256 } = grant;
     async function part(offset, length) {
       if (grant.home) return Buffer.from((await ask("readChunk", { offset, length })).base64, "base64");
       return storage(grant.hostId, async client => {
@@ -360,6 +360,7 @@ export function createAgentFilesBackend({
       });
     }
     async function* parts() {
+      const hash = createHash("sha256");
       for (let offset = 0; offset < size;) {
         const length = Math.min(DOWNLOAD_CHUNK_BYTES, size - offset);
         const bytes = await part(offset, length).catch(async error => {
@@ -369,11 +370,20 @@ export function createAgentFilesBackend({
           return part(offset, length);
         });
         if (bytes.length !== length) fail(502, "Short read from storage host.");
-        yield bytes;
+        hash.update(bytes);
         offset += length;
+        // The last part leaves only once the whole content is right, so a reader never gets a complete wrong file.
+        if (offset === size && hash.digest("hex") !== sha256) fail(502, "This version is damaged in storage.");
+        yield bytes;
       }
     }
-    return { name, mime, length: size, revisionId, stream: Readable.from(parts()) };
+    // Before the answer starts, a missing file or a small damaged one can still be a plain error.
+    const rest = parts(), first = await rest.next();
+    async function* all() {
+      if (!first.done) yield first.value;
+      yield* rest;
+    }
+    return { name, mime, length: size, revisionId, stream: Readable.from(all()) };
   }
 
   // The Space can be hidden while the bytes arrive, so its access is checked again by ID before the file
@@ -792,10 +802,10 @@ export async function handleAgentFilesHttp(request, response, backend, { signal 
       if (!deliveries) fail(404, "Files from conversations are not kept here yet.");
       const [, id, again] = delivery;
       if (!id && request.method === "GET")
-        return sendJson(response, 200, { enabled: await deliveries.support(signal), deliveries: await deliveries.list() });
-      if (again && request.method === "POST") return sendJson(response, 200, await deliveries.retry(id));
-      if (id && !again && request.method === "GET") return sendJson(response, 200, await deliveries.status(id));
-      if (id && !again && request.method === "DELETE") return sendJson(response, 200, await deliveries.cancel(id, signal));
+        return sendJson(response, 200, { enabled: await deliveries.support(signal), deliveries: await deliveries.list(ctx) });
+      if (again && request.method === "POST") return sendJson(response, 200, await deliveries.retry(id, ctx, signal));
+      if (id && !again && request.method === "GET") return sendJson(response, 200, await deliveries.status(id, ctx, signal));
+      if (id && !again && request.method === "DELETE") return sendJson(response, 200, await deliveries.cancel(id, ctx, signal));
       if (id && !again && request.method === "PUT") {
         const { "content-length": length } = request.headers;
         return sendJson(response, 200, await deliveries.capture(id, Object.fromEntries(url.searchParams), ctx, request,

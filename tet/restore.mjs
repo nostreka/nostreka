@@ -177,6 +177,16 @@ function restorePoint(root, dir, points, storageHost, chosen) {
     db.prepare("UPDATE lib_deliveries SET hostId=?, rootId=? WHERE hostId<>''").run(host, point.libraryRootId);
   // The Space folders are in the same synchronized folder, so they come back on the same host.
   db.prepare("UPDATE lib_spaces SET storageHostId=? WHERE storageHostId=?").run(host, point.storageHostId);
+  if (db.prepare("SELECT 1 FROM sqlite_schema WHERE name='lib_storage_defaults'").get())
+    db.prepare("UPDATE lib_storage_defaults SET hostId=? WHERE hostId=?").run(host, point.storageHostId);
+  // Only the storage host can match the paths. Let it read this exact point on first registration.
+  if (point.spaceFiles?.length) {
+    const pending = db.prepare("INSERT OR REPLACE INTO lib_space_restore VALUES (?,?,?)");
+    for (const spaceId of new Set(point.spaceFiles.map(row => row.spaceId))) {
+      if (db.prepare("UPDATE lib_spaces SET storageHostId=?, folderCreated=0 WHERE id=? AND (storageHostId IS NULL OR storageHostId=?)")
+        .run(host, spaceId, host).changes) pending.run(spaceId, point.backupRootId, point.name);
+    }
+  }
   // The point holds a hash in place of each content. One that stays missing moves to its own table, so that nothing
   // takes the hash for the content. The next export names it, and a later run can still fill it.
   db.exec("CREATE TABLE IF NOT EXISTS lib_missing_content(source TEXT, key TEXT, sha256 TEXT NOT NULL, PRIMARY KEY(source,key))");

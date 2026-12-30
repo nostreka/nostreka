@@ -246,9 +246,12 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
       if (targetHostId && binding.storageHostId !== targetHostId) continue;
       if (!work.storage.has(binding.storageHostId)) continue;
       try {
-        await work.storage.ensureSpace(binding.storageHostId, {
+        const restore = lib.spaceFiles.pendingRestore(sp.id);
+        const result = await work.storage.ensureSpace(binding.storageHostId, {
           id: sp.id, name: sp.name, folderName: sp.folderName, storageRootId: binding.storageRootId,
-        }, { exclusive: false });
+        }, { exclusive: false, restore });
+        if (restore && !result.restored) continue;
+        if (restore) lib.spaceFiles.finishRestore(sp.id);
         lib.markSpaceFolderCreated(sp.id);
         syncedHosts.add(binding.storageHostId);
       } catch { /* host may be offline or root unmounted; next reconnect/discovery retries */ }

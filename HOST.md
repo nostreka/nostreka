@@ -1105,9 +1105,11 @@ To restore from the synchronized folder alone, with the home and the storage hos
 1. Download the whole folder to its place on the new storage host and declare the same root IDs there.
 2. Run `nostreka-ai restore-threads /path/to/Nostreka/Backup TET_DIR STORAGE_HOST_ID` where the home will run. It puts the databases in place, so `TET_DIR` must not contain any. `STORAGE_HOST_ID` is the environment ID of the new storage host. Leave it out to keep the earlier ID.
 3. The command checks every file against its hash and restores the newest whole point. What later points say was deleted or hidden stays that way. If no point is whole, it restores what is left, lists what is missing and ends with an error. Put the missing files back and run it again. To choose a point, name its file in `points/` instead of the folder.
-4. Continue with steps 2 and 4 below. Files in Space folders come back as they are and get new IDs, which ends links to them. Links to delivered versions and conversations keep working.
+4. Continue with steps 2 and 4 below. Keep the backup root configured on the storage host through the first start. The host reads the selected point when registering each restored Space. This works both on the home and on a separate storage host.
 
-What happened after the last point is lost, except for conversations saved since.
+Keep the Space storage roots beside the backup and library in the synchronized folder. A point records each local file's ID, current revision and content hash, with a hash of the path in place of its name. It stores no second copy. A file at the same path keeps its ID. Only unchanged content keeps the revision, so an exact link never substitutes a newer edit. A moved file gets a new ID even when its bytes match. Earlier points without this index restore Space files with new IDs. Links to delivered versions and conversations keep working.
+
+Later changes survive only in synchronized Space files and conversations saved since the point.
 
 ### Restore the earlier format
 

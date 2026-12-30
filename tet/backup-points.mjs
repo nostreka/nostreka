@@ -59,7 +59,7 @@ export const neededBy = ({ databases, conversations, files }) => [
   ...files.map(sha => "files/" + sha),
 ];
 
-export function createBackupPoints(db, { backupRoots, libraryRoots, verify, lock, fs }) {
+export function createBackupPoints(db, { backupRoots, libraryRoots, verify, lock, fs, spaceIndex }) {
   if (!backupRoots.size || !libraryRoots.size) return null;
   db.exec(`CREATE TABLE IF NOT EXISTS lib_backup_checked (
       path TEXT PRIMARY KEY, stamp TEXT NOT NULL, sha256 TEXT NOT NULL, quickXor TEXT NOT NULL);
@@ -176,6 +176,7 @@ export function createBackupPoints(db, { backupRoots, libraryRoots, verify, lock
 
   async function read(ids, what, name) {
     const at = folders(ids);
+    if (what === "spaceIndex") return spaceIndex(dirname(at.backup.realPath));
     if (what === "point") return (await manifest(at, name)).value;
     const held = (await entries(at)).map(entry => ({ ...entry, checked: intact(entry) })).filter(entry => entry.checked);
     if (what === "hashes") {

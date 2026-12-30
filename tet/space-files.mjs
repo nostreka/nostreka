@@ -366,6 +366,7 @@ export function createSpaceFiles(db, options = {}) {
       ino TEXT NOT NULL,
       updatedAt TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS lib_space_restore(spaceId TEXT PRIMARY KEY, rootId TEXT, point TEXT);
     CREATE TABLE IF NOT EXISTS lib_space_files (
       spaceId TEXT NOT NULL REFERENCES lib_spaces(id) ON DELETE CASCADE,
       relPath TEXT NOT NULL,
@@ -3633,7 +3634,72 @@ export function createSpaceFiles(db, options = {}) {
   const links = createFileLinks(db, { stat, openRange, rootCapacity, effectiveBinding, freePath, startUpload, uploadStatus,
     appendUploadChunk, commitUpload, abortUpload }, { now, onChange });
 
-  const points = createBackupPoints(db, { backupRoots, libraryRoots, verify: verifyApprovedRoot, lock: withUploadLock, fs });
+  // Match by location, never by content alone. Two documents may have identical bytes.
+  const pathHash = (space, path) => sha256Buffer(JSON.stringify([effectiveBinding(space).storageRootId, space.folderName, path]));
+
+  async function spaceIndex(parent) {
+    const files = [];
+    for (const space of sql.all`SELECT * FROM lib_spaces WHERE folderName IS NOT NULL`) {
+      const binding = effectiveBinding(space);
+      if (!isLocalHost(binding.storageHostId) || !roots.has(binding.storageRootId)) continue;
+      if (!isSameOrInside(roots.get(binding.storageRootId).path, parent)) continue;
+      let spaceDir;
+      try { ({ spaceDir } = resolveSpaceDir(space)); }
+      catch (error) { if (error.status === 404) continue; throw error; }
+      reconcileSpace(space);
+      for (const row of sql.all`SELECT relPath,itemId,revisionId,sha256,diskMtimeNs FROM lib_space_files
+          WHERE spaceId=${space.id} AND deleted=0 AND dataless=0`) {
+        const { relPath, itemId, revisionId } = row;
+        // Ordinary scans leave large and binary files unopened.
+        let { sha256 } = row;
+        if (!sha256) {
+          const { fullPath } = resolveTargetPath(spaceDir, relPath, { mustExist: true });
+          sha256 = await sha256File(fs, fullPath);
+          check(diskStamp(fs.lstatSync(fullPath, { bigint: true })) === row.diskMtimeNs, 409, "Space file changed during backup.");
+          sql.run`UPDATE lib_space_files SET sha256=${sha256} WHERE spaceId=${space.id} AND relPath=${relPath}
+            AND diskMtimeNs=${row.diskMtimeNs} AND revisionId=${revisionId}`;
+        }
+        files.push({ spaceId: space.id, pathHash: pathHash(space, relPath), itemId, revisionId, sha256 });
+      }
+    }
+    return files;
+  }
+
+  function pendingRestore(spaceId) {
+    return sql.get`SELECT rootId,point FROM lib_space_restore WHERE spaceId=${spaceId}`;
+  }
+
+  function finishRestore(spaceId) {
+    sql.run`DELETE FROM lib_space_restore WHERE spaceId=${spaceId}`;
+  }
+
+  // Many Spaces can share one large manifest. Parse it once during registration.
+  let recovery;
+  function restoreSpace(space, { rootId, point }) {
+    const { realPath } = verifyApprovedRoot(backupRoots.get(rootId));
+    const folder = join(realPath, "points");
+    const match = /^\d{8}T\d{6}Z-([a-f0-9]{16})\.json$/.exec(point);
+    check(match && fs.lstatSync(folder).isDirectory(), 400, "Invalid recovery point.");
+    const path = join(folder, point);
+    if (recovery?.path !== path) {
+      const { bytes } = readFileNoFollow(fs, path);
+      check(sha256Buffer(bytes).startsWith(match[1]), 409, "Damaged recovery point.");
+      recovery = { path, spaces: Map.groupBy(JSON.parse(bytes).spaceFiles, row => row.spaceId) };
+    }
+    const saved = new Map((recovery.spaces.get(space.id) ?? []).map(row => [row.pathHash, row]));
+    const { spaceDir } = resolveSpaceDir(space);
+    reconcileSpace(space);
+    for (const row of sql.all`SELECT relPath,sha256 FROM lib_space_files WHERE spaceId=${space.id} AND deleted=0 AND dataless=0`) {
+      const old = saved.get(pathHash(space, row.relPath));
+      if (!old) continue;
+      const sha = row.sha256 ?? sha256FileSync(fs, resolveTargetPath(spaceDir, row.relPath, { mustExist: true }).fullPath);
+      sql.run`UPDATE lib_space_files SET itemId=${old.itemId}, sha256=${sha},
+        revisionId=CASE WHEN ${sha}=${old.sha256} THEN ${old.revisionId} ELSE revisionId END
+        WHERE spaceId=${space.id} AND relPath=${row.relPath}`;
+    }
+  }
+
+  const points = createBackupPoints(db, { backupRoots, libraryRoots, verify: verifyApprovedRoot, lock: withUploadLock, fs, spaceIndex });
   const library = createLibraryFiles(db, { roots: libraryRoots, verify: verifyApprovedRoot, lock: withUploadLock, sha256File, fs, now, points });
 
   return {
@@ -3644,7 +3710,7 @@ export function createSpaceFiles(db, options = {}) {
     writeBackup,
     backupFiles,
     pruneBackup,
-    points,
+    points, pendingRestore, finishRestore, restoreSpace,
     roots: listApprovedRoots,
     hasRoot: rootId => roots.has(rootId),
     hasHostRoot,

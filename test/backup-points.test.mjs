@@ -51,7 +51,7 @@ function openStore(t, dir, hostId, synced) {
 
 // A home that keeps nothing itself, a storage host whose folder a sync client carries to OneDrive, and a laptop with
 // the conversations. `cloud` is what has arrived there.
-function world(t, { library = true } = {}) {
+function world(t, { library = true, local = false } = {}) {
   t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-30T12:00:00Z") });
   t.mock.method(console, "warn", () => {});
   const dir = fs.mkdtempSync(join(tempRoot, "world-")), synced = join(dir, "Nostreka"), tet = join(dir, "tet");
@@ -59,11 +59,13 @@ function world(t, { library = true } = {}) {
   using ledger = new DatabaseSync(join(tet, "tasks/tasks.db"));
   ledger.exec("CREATE TABLE issues(title); INSERT INTO issues VALUES ('Shelter')");
   const w = { dir, synced, tet, cloud: new Map(), threads: new Map(), laptop: { environmentId: "laptop", name: "Laptop", ready: true }, elsewhere: {} };
-  const nas = openStore(t, dir, "nas", synced);
-  w.nas = nas;
+  const root = (id, name) => ({ id, path: join(synced, name), stagingDir: join(dir, "staging", name) });
+  if (local) for (const name of ["Spaces", "Backup", "Library"]) fs.mkdirSync(join(synced, name), { recursive: true });
   const db = w.db = new DatabaseSync(join(tet, "tet.sqlite"));
   db.exec("PRAGMA journal_mode=WAL");
-  const lib = w.lib = createLibrary(db, undefined, { storage: { tetDir: tet, localHostId: "home", nostrekaHome: null, seszatHome: null } });
+  const lib = w.lib = createLibrary(db, undefined, { storage: { tetDir: tet, localHostId: local ? "nas" : "home", nostrekaHome: null, seszatHome: null,
+    ...(local && { roots: [root("bulk", "Spaces")], backupRoots: [root("backup", "Backup")], libraryRoots: [root("library", "Library")] }) } });
+  const nas = w.nas = local ? lib.spaceFiles : openStore(t, dir, "nas", synced);
   t.after(() => { lib.spaceFiles.close(); db.close(); });
   db.prepare("UPDATE lib_spaces SET storageHostId='nas', storageRootId='bulk'").run();
   createConversations(db, { lib, hosts: new Map(), home: { environmentId: "home" }, changed() {} });
@@ -138,6 +140,57 @@ function rebuild(t, w, { hostId = "new-nas", cloud = w.cloud, point } = {}) {
   };
   return result;
 }
+
+for (const local of [false, true]) test(`Space document links survive a folder-only restore on ${local ? "Tet" : "another storage host"}`, async t => {
+  const w = world(t, { local }), space = w.lib.space("personal");
+  if (local) w.nas.ensureSpaceFolder(space);
+  else await w.nas.ensureSpace(space, { exclusive: false });
+  const plan = await w.nas.write(space, "private-plan.md", { text: "same" });
+  const twin = await w.nas.write(space, "second.md", { text: "same" });
+  const changed = await w.nas.write(space, "edited.md", { text: "before" });
+  const moved = await w.nas.write(space, "moved.md", { text: "moved" });
+  const folder = join(w.synced, "Spaces", space.folderName);
+  fs.writeFileSync(join(folder, "photo.bin"), "binary");
+  const link = `nostreka://document/${space.id}/${plan.itemId}/${plan.revisionId}`;
+  using tasks = new DatabaseSync(join(w.tet, "tasks/tasks.db"));
+  tasks.prepare("UPDATE issues SET title=?").run(link);
+  assert.equal((await w.run()).error, null);
+  const [point] = w.points();
+  assert.equal(point.spaceFiles.length, 5);
+  const binary = point.spaceFiles.find(row => row.sha256 === sha("binary"));
+  assert.ok(binary);
+  assert.ok(!JSON.stringify(point).includes("private-plan.md"));
+  fs.renameSync(join(folder, "moved.md"), join(folder, "elsewhere.md"));
+  fs.writeFileSync(join(folder, "edited.md"), "after");
+  w.sync();
+  const copy = rebuild(t, w);
+  assert.equal(copy.status, 0, copy.stderr);
+  using ledger = new DatabaseSync(join(copy.tet, "tasks/tasks.db"));
+  const [, itemId, revisionId] = new URL(ledger.prepare("SELECT title FROM issues").get().title).pathname.slice(1).split("/");
+  if (local) {
+    using db = new DatabaseSync(join(copy.tet, "tet.sqlite"));
+    const root = (id, name) => ({ id, path: join(copy.synced, name), stagingDir: join(copy.dir, "stage", name) });
+    const lib = createLibrary(db, undefined, { storage: { tetDir: copy.tet, localHostId: "new-nas",
+      roots: [root("bulk", "Spaces")], backupRoots: [root("backup", "Backup")] } });
+    try {
+      const sp = lib.space(space.id);
+      assert.equal(lib.spaceFiles.read(sp, undefined, { itemId, revisionId }).text, "same");
+      assert.equal(lib.spaceFiles.read(sp, undefined, { itemId: changed.itemId }).text, "after");
+    } finally { lib.spaceFiles.close(); }
+    return;
+  }
+  const { client, lib } = copy.open();
+  const [sp] = lib.uncreatedSpaces();
+  const result = await client.ensureSpace(sp, { exclusive: false, restore: lib.spaceFiles.pendingRestore(sp.id) });
+  assert.equal(result.restored, true);
+  const read = (itemId, revisionId) => client.read(sp, undefined, { itemId, revisionId });
+  assert.equal((await read(binary.itemId, binary.revisionId)).path, "photo.bin");
+  assert.equal((await read(itemId, revisionId)).path, "private-plan.md");
+  assert.equal((await read(twin.itemId, twin.revisionId)).path, "second.md");
+  assert.equal((await read(changed.itemId)).text, "after");
+  await assert.rejects(read(changed.itemId, changed.revisionId));
+  await assert.rejects(read(moved.itemId));
+});
 
 test("QuickXorHash matches OneDrive's", () => {
   // From Microsoft's reference implementation, as published in rclone's tests.

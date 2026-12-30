@@ -185,7 +185,9 @@ export function createBackup(dir, { storageHostId, rootId, libraryRootId }, { cl
     const missing = [...needed.filter(sha => !sent.has(sha)).map(sha => "files/" + sha),
       ...conversations.filter(row => !here.has(row.name)).map(row => "conversations/" + row.name)];
     const createdAt = new Date().toISOString().slice(0, 19) + "Z";
+    const spaceFiles = await live(store.points.read(ids, "spaceIndex", undefined, signal));
     const bytes = Buffer.from(JSON.stringify({ version: 1, createdAt, storageHostId, libraryRootId, library: folders.library, databases,
+      backupRootId: rootId, spaceFiles,
       conversations, documents: documents.map(({ stored, ...row }) => row), files: needed, ...access, missing }) + "\n");
     const name = `${createdAt.replace(/[-:]/g, "")}-${digest(bytes).slice(0, 16)}.json`;
     const { missing: lost } = await write(store, "points/" + name, [bytes], bytes.length);

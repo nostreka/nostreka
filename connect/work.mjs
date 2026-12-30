@@ -416,7 +416,7 @@ export function serveWork(channel, path, grant, host) {
         if (requireResult) text = workBrief(text, initialMessageId, files, rest.consultation);
         const attachments = await outgoing(files, host, signal);
         await send(host, ref, { text, attachments, ...report }, { create: true, automatic: !model, title: rest.title,
-          ...(model && { modelSelection: model.pin, routedComplexity: model.complexity }), commandId, messageId: initialMessageId, signal });
+          ...(model && { modelSelection: model.pin, routedComplexity: model.fixed ? undefined : model.complexity }), commandId, messageId: initialMessageId, signal });
         if (guided) return { ref, messageId: initialMessageId, guided: true };
       }
       return { ref, messageId: initialMessageId };

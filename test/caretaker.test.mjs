@@ -429,6 +429,24 @@ test("failed turns are tried again for hours before the person hears of them", {
   assert.equal((await stage(refs[0])).stage, "decide");
 });
 
+// Catches a whole Space standing still for half an hour after a usage limit that another model took over at once.
+test("only a failure that lasts holds up the other work", { timeout: 30000 }, async t => {
+  const { refs, sent, threads, set, stop, mode, pass, read } = await openSpace(t, ["First"]);
+  await set(refs[0], { priority: 0 });
+  await mode("act");
+  const { id } = sent[0];
+  stop(id, "failed");
+  await pass();
+  threads.get(id).result = { status: "working", runId: "other-model" };
+  threads.get(id).shell.activeRunId = "other-model";
+  await pass(minute);
+  assert.equal(read().rest, undefined);
+  stop(id, "failed");
+  await pass();
+  await pass(minute);
+  assert.ok(read().rest);
+});
+
 // Catches a new visit every minute to a task whose state the last visit left as it was, and a visit the person stopped.
 test("a visit that changes nothing is not repeated over and over", { timeout: 30000 }, async t => {
   const { refs, sent, say, stop, mode, pass, stage } = await openSpace(t, ["Waits for the store"]);

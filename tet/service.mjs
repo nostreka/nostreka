@@ -1617,7 +1617,7 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
         if (method === "answerTask") return result;
         // A project may have moved to another Space meanwhile.
         const current = new Set(reach().map(row => row.id));
-        return { ...result, ...(result.projects && { canCreate: !space.archived, projects: result.projects.filter(row => current.has(row.id)) }),
+        return { ...result, ...(result.projects && { canCreate: !space.archived, canTrust: true, projects: result.projects.filter(row => current.has(row.id)) }),
           tasks: result.tasks.filter(row => current.has(row.project)) };
       }
       // Who sees to the tasks of a Space when nobody asks: nobody, or the caretaker, which can also choose what comes next.

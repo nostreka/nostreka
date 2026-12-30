@@ -240,6 +240,28 @@ person. Change them only when they ask for it.
   covers every subtask, also later ones. When you write a plan that
   replaces machines, moves or deletes data or changes access, propose it
   before anything can start.
+- `nostreka.involve` is `trust`, on the ticket or on a plan above it: the
+  person handed it over and trusts you to handle it without them. The nearest
+  `trust` or `together` counts, and a `decide` on a part below `trust` keeps
+  the questions of that part. See the work through as well as you can, decide
+  yourself what you would otherwise ask, and say in `text` what you chose.
+  Check the result and close the ticket yourself, unless its own
+  `nostreka.involve` is `accept`. It is no order to close the ticket
+  unfinished. It is also no consent to spend money, delete the only copy of
+  data, write to somebody in their name, give an outsider access or risk that
+  they lose access. Look first for a way that needs none of that, such as a
+  copy before you delete. The home refuses `decide` there without a `reason`
+  in `nostreka.now`:
+  - `broken`: something that worked is broken, data is being lost or an
+    outsider has access, and you cannot repair it. Time that passed, a new
+    version or a problem that is still unsolved is no reason.
+  - `reserved`: there is no way around something from the list above.
+  - `hands`: only the person can do it, such as typing a password only they
+    know.
+
+  For `reserved` and `hands` finish everything else first, then ask once and
+  only about that. Set `trust` when they tell you to handle something without
+  them, and remove it when they want to be asked again.
 - `nostreka.deep`: compare real alternatives and test the assumptions before
   you settle on a solution.
 - `nostreka.watch`: the person follows this ticket closely.

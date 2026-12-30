@@ -333,6 +333,32 @@ test("what is done only with the person stays with them", { timeout: 30000 }, as
   assert.ok(sent.at(-1).text.includes("#" + first));
 });
 
+// Catches an order that still tells the agent to ask, and the caretaker asking by itself what the person handed over.
+test("what the person handed over goes on without questions", { timeout: 30000 }, async t => {
+  const { refs, sent, say, set, join, answer, stop, stage, mode, pass } = await openSpace(t, ["Alone", "Usual", "In a talk"]);
+  const [alone, usual, talk] = refs;
+  await set(alone, { involve: "trust", priority: 0 });
+  await set(usual, { priority: 0 });
+  await set(talk, { involve: "trust" });
+  await join(talk, "mine");
+  await say(talk, { state: "decide", next: "Which color?", reason: "hands" });
+  await answer(talk, "Ogarnij to sam");
+  await mode("care");
+  const order = ref => sent.find(row => row.text.includes("#" + ref));
+  assert.match(order(alone).text, /trusts you to handle this without them/);
+  assert.doesNotMatch(order(usual).text, /trusts you to handle this/);
+  assert.match(order(talk).text, /^> studio#.*\n\nOgarnij to sam\n\nThe person trusts you to handle this/);
+  // Their threads end without a result, also after the reminder.
+  for (let i = 0; i < 6; i++) {
+    for (const ref of [alone, usual]) stop(order(ref).id, "completed");
+    await pass(hour);
+  }
+  assert.equal((await stage(usual)).stage, "decide");
+  const { stage: now, wakeAt } = await stage(alone);
+  assert.equal(now, "waiting");
+  assert.ok(wakeAt);
+});
+
 // Catches a plan that stops at the person's checkpoint while nothing tells them, and their answer that reaches nobody.
 test("finished work puts the question on the person's own task, and their answer starts an agent", { timeout: 30000 }, async t => {
   const { refs, sent, threads, say, set, block, answer, end, stop, mode, pass, stage } =

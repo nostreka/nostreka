@@ -7,7 +7,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { fail } from "../shared/seszat.mjs";
-import { awaitsAcceptance } from "./task-board.mjs";
+import { awaitsAcceptance, needsNoQuestion } from "./task-board.mjs";
 
 const DEFAULT_BINARY = resolve(dirname(fileURLToPath(import.meta.url)), "..", "ntsk");
 const STARTUP_TIMEOUT_MS = 15_000;
@@ -208,6 +208,11 @@ export function createTasksClient(getEndpoint) {
   };
 }
 
+const refusal = async (tasks, method, pathname, body, signal) => {
+  const client = createTasksClient(tasks.endpoint);
+  return await awaitsAcceptance(client, method, pathname, signal) ?? await needsNoQuestion(client, method, pathname, body, signal);
+};
+
 // The ledger's own form of an error, so that ntsk shows the reason. Checks what an agent writes and can replace the body.
 async function checkedWrite(beforeWrite, write, signal) {
   try {
@@ -242,7 +247,7 @@ export async function proxyTasksRequest(request, response, tasks, {
     body = await readBoundedBody(request, MAX_REQUEST_BYTES, signal, 413, "Tasks request is too large.");
   }
 
-  let refused = await awaitsAcceptance(createTasksClient(tasks.endpoint), method, parsed.pathname, signal);
+  let refused = await refusal(tasks, method, parsed.pathname, body, signal);
   if (!refused) ({ refused, body } = await checkedWrite(beforeWrite, { method, pathname: parsed.pathname, headers: request.headers, body }, signal));
   if (refused) {
     response.writeHead(refused.status, { "Content-Type": "application/json", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
@@ -394,7 +399,7 @@ export async function proxyTasksRpc(params, tasks, { signal, onProjectMutation, 
     body = Buffer.from(bodyBase64, "base64");
     if (body.length > MAX_REQUEST_BYTES) fail(413, "Tasks request is too large.");
   }
-  let refused = await awaitsAcceptance(createTasksClient(tasks.endpoint), method, pathname, signal);
+  let refused = await refusal(tasks, method, pathname, body, signal);
   if (!refused) ({ refused, body } = await checkedWrite(beforeWrite, { method, pathname, headers: rawHeaders ?? {}, body }, signal));
   if (refused) return { status: refused.status, headers: { "content-type": "application/json" },
     bodyBase64: Buffer.from(JSON.stringify(refused)).toString("base64") };

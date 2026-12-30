@@ -5,6 +5,7 @@ import { PROVIDER_SEND_TURN_MAX_FILE_BYTES as maxFile } from "@seszat/contracts"
 import { publishRouting, routingCatalog, routingDocument, routingSnapshot } from "../client/model-routing.mjs";
 import { outgoing, pendingRequests } from "../client/transcript.mjs";
 import { deliveryActions, deliveryTargets, pullState, releaseState } from "../shared/delivery-targets.mjs";
+import { wireRef } from "../shared/file-ref.mjs";
 import { receiveFiles, sendFile } from "../shared/remote.mjs";
 import { busy, fail, granted, liveRef, modelChoices, routingTiers, send } from "../shared/seszat.mjs";
 import { readBackup } from "../tet/backup-read.mjs";
@@ -13,7 +14,7 @@ import { followed } from "../shared/followed.mjs";
 import { followThreads } from "../tet/thread-states.mjs";
 import {
   adoptWork, answerWork, jobRows, jobSummary, personMessage, scheduledTurn, reportSchema, settledJob, settleWork, stopWork, validId, validRequestId, verifyAccess, workBrief, workDocument, workFile,
-  workReport, workResult, writeWork, writtenMessage,
+  workPublication, workReport, workResult, writeWork, writtenMessage,
 } from "../tet/jobs.mjs";
 
 const RESULT_STATUSES = new Set(["working", "waiting", "completed", "failed", "cancelled", "deleted", "unknown", "idle"]);
@@ -31,6 +32,7 @@ function normalizeResult(value, threadId) {
   const runId = validId(value.runId) ? value.runId : null;
   if (value.status !== "unknown" && !runId) return { runId: null, status: "unknown" };
   const result = { runId, status: value.status };
+  if (value.status === "unknown" && value.filesPending === true) result.filesPending = true;
   if (validRequestId(value.requestId)) result.requestId = value.requestId;
   if (result.requestId && value.request?.id === result.requestId) result.request = value.request;
   if (value.report !== undefined) {
@@ -65,7 +67,7 @@ function normalizeResult(value, threadId) {
         const { messageId, fileId, name, mime, size } = file ?? {};
         if (!validId(messageId, 1024) || !validId(fileId) || !validId(name, 512) || /[\\/]/.test(name) ||
             !validId(mime) || !Number.isSafeInteger(size) || size < 1 || size > maxFile) return { runId, status: "unknown" };
-        result.files.push({ messageId, fileId, name, mime, size });
+        result.files.push({ messageId, fileId, name, mime, size, ...workPublication(threadId, file) });
       }
     }
     if (value.document !== undefined) {
@@ -295,7 +297,7 @@ export function serveWork(channel, path, grant, host) {
     const stop = new AbortController();
     const transfer = receiveFiles(files, AbortSignal.any([signal, stop.signal]));
     uploads.set(id, { transfer, stop });
-    return transfer.files;
+    return transfer.files.map((file, i) => ({ ...file, ...wireRef(files[i].fileRef), ...(files[i].forwarded === true && { forwarded: true }) }));
   }
   async function guide(space, threadId) {
     const context = host.guidance?.job(host.peer, space, threadId);
@@ -414,7 +416,7 @@ export function serveWork(channel, path, grant, host) {
         files = receive(id, files);
         const guided = await guide(space, ref.threadId);
         const report = requireResult && { outputSchema: reportSchema };
-        if (requireResult) text = workBrief(text, initialMessageId, files, rest.consultation);
+        if (requireResult) text = workBrief(text, initialMessageId, files, rest.consultation, space);
         const attachments = await outgoing(files, host, signal);
         await send(host, ref, { text, attachments, ...report }, { create: true, automatic: !model, title: rest.title,
           ...(model && { modelSelection: model.pin, routedComplexity: model.fixed ? undefined : model.complexity }), commandId, messageId: initialMessageId, signal });
@@ -570,7 +572,9 @@ export function workClient(channel, onSettled) {
       await channel.send({ id, confirmed }).catch(() => finish());
     };
     void (async () => {
-      const metadata = files?.map(({ name, mime, base64 }) => ({ name, mime, size: Buffer.byteLength(base64, "base64") }));
+      const metadata = files?.map(({ name, mime, base64, fileRef, reuse, forwarded }) =>
+        ({ name, mime, size: Buffer.byteLength(base64, "base64"), ...wireRef(fileRef), ...(forwarded === true && { forwarded: true }),
+          ...(reuse && { reuse: { itemId: reuse.itemId, revisionId: reuse.revisionId } }) }));
       await channel.send({ ...params, files: metadata, id, action });
       for (const file of files ?? []) {
         if (!waiting.has(id)) return;

@@ -1029,7 +1029,7 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
   }
 
   function versionHistory(s) {
-    const rows = sql.all`SELECT id,revisionId,data->>'name' AS name,data->>'createdAt' AS createdAt
+    const rows = sql.all`SELECT id,revisionId,data->>'name' AS name,data->>'createdAt' AS createdAt,data->>'version' AS version
       FROM lib_revisions WHERE spaceId IN (SELECT source FROM lib_access WHERE reader=${s}) ORDER BY seq DESC`;
     if (spaceFiles?.enabled) {
       const seen = new Set(rows.map(r => `${r.id}\0${r.revisionId}`));

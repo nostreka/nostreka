@@ -11,7 +11,7 @@ const CHUNK_BYTES = 2 * 1024 * 1024;
 const PARALLEL = 3;
 const FIRST_RETRY_MS = 5_000;
 const LAST_RETRY_MS = 5 * 60_000;
-const INPUT = ["space", "name", "mime", "itemId", "baseRevisionId", "attachmentId"];
+const INPUT = ["space", "name", "mime", "itemId", "baseRevisionId", "reuseItemId", "reuseRevisionId", "attachmentId"];
 
 async function digestFile(path) {
   const hash = createHash("sha256");
@@ -131,6 +131,8 @@ export function createDeliveryOutbox({ dir, home, storage, firstRetryMs = FIRST_
     }
     if (!await support(signal, sender)) fail(404, "Files from conversations are not kept here yet.");
     const wanted = Object.fromEntries(INPUT.map(key => [key, input[key] ?? null]));
+    if (!wanted.reuseItemId !== !wanted.reuseRevisionId || (wanted.reuseItemId && wanted.itemId))
+      fail(400, "Choose an existing version or publish a change.");
     if (!wanted.name || !wanted.mime) fail(400, "Give the file's name and type.");
     if (!wanted.itemId !== !wanted.baseRevisionId) fail(400, "Name both the document and the version you changed, or neither for a new document.");
     return locked(id, () => withSpace(async () => {
@@ -226,7 +228,7 @@ export function createDeliveryOutbox({ dir, home, storage, firstRetryMs = FIRST_
   async function deliver(record) {
     const { operationId, caller, input, sha256, size } = record;
     let answer;
-    try { answer = await ask({ op: "begin", ...caller, operationId, ...input, sha256, size }, stop.signal); } catch (error) {
+    try { answer = await ask({ op: input.reuseItemId ? "reuse" : "begin", ...caller, operationId, ...input, sha256, size }, stop.signal); } catch (error) {
       if (![400, 409, 413].includes(error?.status)) throw error;
       return { state: "failed", reason: "refused", message: error.message };
     }

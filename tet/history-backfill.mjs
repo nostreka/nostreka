@@ -36,7 +36,6 @@ export function createHistoryBackfill(db, {
 
   const sql = db.createTagStore();
   const iso = () => new Date(now()).toISOString();
-  const hasTable = name => Boolean(sql.get`SELECT 1 FROM sqlite_master WHERE type='table' AND name=${name}`);
   const spaceRow = id => (id ? lib.spaces().find(row => row.id === id) ?? null : null);
 
   function recordItem({ sourceKey, sourceKind, spaceId = null, storageHostId = null, state, reason = null, itemId = null, revisionId = null }) {
@@ -106,12 +105,10 @@ export function createHistoryBackfill(db, {
 
     // A worker copy keeps its original attachment identity. An integration can reuse
     // an image ID on every notice, so only the notice plus ID identifies that copy.
-    const publications = hasTable("tet_job_publications");
-    for (const row of sql.all`SELECT threadId,eventId,id,name,mime,version,bytes IS NOT NULL hasBytes FROM tet_job_files ORDER BY rowid`) {
+    for (const row of sql.all`SELECT threadId,eventId,id,name,mime,version,bytes IS NOT NULL hasBytes,publication
+      FROM tet_job_files LEFT JOIN tet_job_publications USING(threadId,eventId,id) ORDER BY tet_job_files.rowid`) {
       const { threadId, eventId, id } = row;
-      const publication = publications && sql.get`SELECT publication FROM tet_job_publications
-        WHERE threadId=${threadId} AND eventId=${eventId} AND id=${id}`;
-      const meta = publication && JSON.parse(publication.publication);
+      const meta = JSON.parse(row.publication);
       if (meta?.delivery || meta?.fileRef?.delivery === "confirmed") continue;
       const notice = eventId.startsWith("integration/");
       const matterId = /^matter\/([^/]+)\//.exec(eventId)?.[1];

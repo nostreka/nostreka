@@ -311,7 +311,10 @@ async function main(path) {
     // Single-computer local installs expose the same allowlisted /tasks/, /files/, /integrations/ and
     // widened /mcp proxy on an ephemeral loopback port for owner Seszat turns, using a per-run bearer.
     let localTasksServer, localTasksToken, preferencesToken;
-    if (socket && config.tetOnly !== true) {
+    const deliveriesOnly = config.tetOnly === true;
+    // Even a disabled library must answer the engine. A missing descriptor means
+    // the bridge is restarting and the engine must keep its queued work.
+    if (socket) {
       localTasksToken = randomBytes(32).toString("base64url");
       preferencesToken = randomBytes(32).toString("base64url");
       const localTasksGrant = grantDigest(config, "Bearer " + localTasksToken);
@@ -348,6 +351,14 @@ async function main(path) {
         { maxHeaderSize: 4096, requestTimeout: 0 },
         (req, res) => {
           const rawUrl = req.url ?? "";
+          // A dedicated home exposes only the outbox to its local engine. No Tasks,
+          // settings, integrations or other agent file operations on this listener.
+          if (deliveriesOnly && !/^\/files\/deliveries(?:\/[\w-]+(?:\/retry)?)?(?:\?|$)/.test(rawUrl) &&
+              !/^\/v1\/attachments(?:\/[\w-]+)?(?:\?|$)/.test(rawUrl)) {
+            res.writeHead(404);
+            res.end();
+            return;
+          }
           if (isAddonRoute(rawUrl)) return void addons(req, res);
           if (rawUrl.startsWith("/files/") || rawUrl.startsWith("/integrations/") ||
               rawUrl.startsWith("/spaces/") || rawUrl.startsWith("/pulls/") || rawUrl.startsWith("/models/") || isHostRoute(rawUrl) || rawUrl === "/mcp" ||
@@ -379,7 +390,7 @@ async function main(path) {
 
     if (localTasksServer) {
       const addr = localTasksServer.address();
-      localTasksFile = join(tetDir, "tasks-local.json");
+      localTasksFile = join(tetDir, deliveriesOnly ? "deliveries-local.json" : "tasks-local.json");
       writePrivateJsonAtomic(localTasksFile, {
         url: `http://127.0.0.1:${addr.port}/tasks`,
         token: localTasksToken,

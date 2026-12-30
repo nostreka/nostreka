@@ -325,7 +325,8 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
   // Off until the configuration names a library root. Before that nothing here touches the database.
   const deliveries = config.library?.rootId && lib.spaceFiles ? createDeliveries(db, { rootId: config.library.rootId, lib, storage: work.storage, changed,
     resolve(caller, space) {
-      const { environmentId, threadId, parentThreadId } = caller, from = deliverySpace(caller);
+      const { environmentId, threadId, parentThreadId, op } = caller;
+      const from = threadId != null && (op === "read" || op === "readChunk") ? fileReaderSpace(caller) : deliverySpace(caller);
       if (!from) return null;
       const { callerSpaceId, space: chosen } = resolveAgentSpaces(environmentId, threadId, space ?? null, { parentThreadId, from });
       if (chosen) return chosen;
@@ -763,6 +764,13 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
     if (typeof environmentId !== "string" || !environmentId || typeof threadId !== "string" || !threadId) return;
     const ref = liveRef(environmentId, threadId);
     if (!lib.spaceOf(ref, { requireAssignment: true })) await loadThreads(readers, [ref]).catch(() => {});
+  }
+  // meetThread may have raced the first listing of a subagent. Only a known thread
+  // or a saved assignment establishes a reader. Resolve it again after every wait.
+  function fileReaderSpace({ environmentId, threadId }) {
+    const id = environmentId && threadId && lib.spaceOf(liveRef(environmentId, threadId));
+    if (!id) fail(503, "Thread origin temporarily unavailable.");
+    return lib.spaces().find(row => row.id === id);
   }
   // The Space a file handed over in a conversation belongs to. A deleted conversation keeps the Space the person last
   // gave it, or the one it had when the file was handed over. One that nobody ever moved is in Personal, but for a
@@ -1296,14 +1304,7 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
       if (method === "spaceFilesDelivery") {
         if (s !== "personal") fail(403, "Space files bridge requires the Personal sync scope.");
         if (p.op === "search" || p.op === "openSaved") {
-          // meetThread above may have raced the first listing of a subagent. Only a known
-          // thread or a saved assignment establishes a reader, even after an async search.
-          const caller = () => {
-            const id = p.environmentId && p.threadId && lib.spaceOf(liveRef(p.environmentId, p.threadId));
-            if (!id) fail(503, "Thread origin temporarily unavailable.");
-            return lib.spaces().find(row => row.id === id);
-          };
-          const scope = fileScope(caller, p);
+          const scope = fileScope(() => fileReaderSpace(p), p);
           if (p.op === "openSaved") return collectedDocument(scope, p);
           return searchFiles(scope, { ...p, thread: p.thread && { environmentId: p.environmentId, ...p.thread } }, signal);
         }

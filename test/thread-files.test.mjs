@@ -214,15 +214,35 @@ test("a new subagent never inherits Personal while its parent is unknown", async
   const w = await world(t);
   const hidden = await secret(w);
   await w.deliver("private", "talk", "in the isolated Space");
-  await w.deliver("personal", "other", "not for the child");
+  const { fileRef: { itemId, revisionId } } = await w.deliver("personal", "other", "not for the child");
+  const read = (op, threadId = "new") => w.call("spaceFilesDelivery", {
+    op, environmentId: "laptop", threadId, space: "personal", itemId, revisionId, offset: 0, length: 3,
+  });
+  assert.equal((await read("read", "other")).home, true);
+  assert.equal((await read("readChunk", "other")).base64, Buffer.from("not").toString("base64"));
   const search = () => w.call("spaceFilesDelivery", { op: "search", environmentId: "laptop", threadId: "new", everywhere: true });
   const open = () => w.call("spaceFilesDelivery", { op: "openSaved", environmentId: "laptop", threadId: "new",
     space: "personal", itemId: "note", revisionId: "first" });
   await assert.rejects(search(), { status: 503 });
   await assert.rejects(open(), { status: 503 });
+  await assert.rejects(read("read"), { status: 503 });
+  await assert.rejects(read("readChunk"), { status: 503 });
   rows.laptop.push(thread("new", { parentThreadId: "talk", relationshipToParent: "subagent", rootThreadId: "talk" }));
   assert.deepEqual((await search()).items.map(row => [row.spaceId, row.name]), [[hidden, "private.pdf"]]);
   await assert.rejects(open(), { status: 403 });
+  await assert.rejects(read("read"), { status: 404 });
+  await assert.rejects(read("readChunk"), { status: 404 });
+
+  // A known reader can also change Space while the home reads a chunk.
+  const library = w.home.spaceFiles.library;
+  const openFile = library.openFile;
+  t.mock.method(library, "openFile", async (...args) => {
+    const result = await openFile(...args);
+    w.home.db.prepare("INSERT OR REPLACE INTO lib_threads(key, spaceId) VALUES (?, ?)").run(JSON.stringify(w.ref("other")), hidden);
+    return result;
+  });
+  await assert.rejects(read("readChunk", "other"), { status: 404 });
+  assert.equal(library.openFile.mock.callCount(), 1);
 });
 
 test("a Tet thread filter scopes the files independently of words in messages", async t => {

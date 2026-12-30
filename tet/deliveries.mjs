@@ -227,7 +227,9 @@ export function createDeliveries(db, { rootId, lib, storage, resolve, rootOf = (
     const { sha256, stored } = version(caller, p);
     if (!local(stored.hostId) || !(p.length > 0 && p.length <= MAX_CHUNK_BYTES)) fail(400, "Invalid range.");
     const { stream } = await lib.spaceFiles.library.openFile(stored.rootId, sha256, { offset: p.offset, length: p.length });
-    return { base64: Buffer.concat(await Array.fromAsync(stream)).toString("base64") };
+    const bytes = Buffer.concat(await Array.fromAsync(stream));
+    version(caller, p);
+    return { base64: bytes.toString("base64") };
   }
 
   // For the person's own reading in the app, up to what the app opens at once.
@@ -247,8 +249,9 @@ export function createDeliveries(db, { rootId, lib, storage, resolve, rootOf = (
     bytes, trash, history,
     sweep: () => Promise.all([sweep(), trash.sweep()]),
     call(p) {
-      if (!Object.hasOwn(operations, p.op)) fail(400, "Unknown delivery operation.");
-      return operations[p.op]({ environmentId: p.environmentId, threadId: p.threadId ?? null, parentThreadId: p.parentThreadId ?? null, spaceId: p.spaceId ?? null }, p);
+      if (typeof p.op !== "string" || !Object.hasOwn(operations, p.op)) fail(400, "Unknown delivery operation.");
+      return operations[p.op]({ op: p.op, environmentId: p.environmentId, threadId: p.threadId ?? null,
+        parentThreadId: p.parentThreadId ?? null, spaceId: p.spaceId ?? null }, p);
     },
   };
 }

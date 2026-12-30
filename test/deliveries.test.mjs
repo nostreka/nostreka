@@ -247,7 +247,14 @@ test("access lost during the transfer or the last check leaves only the sender's
   const status = await w.settled("operation-1");
   await w.settled("operation-2");
   await assert.doesNotReject(w.deliveries.call({ op: "read", environmentId: "laptop", threadId: thread, ...status.fileRef }));
-  w.hidden = true;
+  const { ticket } = w.store.spaceFiles.library;
+  w.store.spaceFiles.library.ticket = async (...args) => {
+    const issued = await ticket(...args);
+    w.hidden = true;
+    return issued;
+  };
+  await assert.rejects(w.deliveries.call({ op: "read", environmentId: "laptop", threadId: thread, ...status.fileRef }), { status: 404 });
+  assert.equal(w.hidden, true);
   await assert.rejects(w.deliveries.call({ op: "read", environmentId: "laptop", threadId: thread, ...status.fileRef }), { status: 404 });
 });
 
@@ -501,6 +508,9 @@ test("a paired computer hands a file over and another conversation reads that ve
   // The next start runs the old migration into Space folders. The version has to stay out of it.
   await home.close();
   home = start();
+  // This paired computer has no live thread list. Its saved assignment establishes the reader after restart.
+  assert.equal((await ask(`content?${new URLSearchParams({ itemId, revisionId })}`)).status, 503);
+  home.db.prepare("INSERT INTO lib_threads(key, spaceId) VALUES (?, 'personal')").run(rootKey("laptop", thread));
   const response = await ask(`content?${new URLSearchParams({ itemId, revisionId })}`);
   assert.equal(response.status, 200);
   assert.deepEqual(Buffer.from(await response.arrayBuffer()), bytes);
@@ -580,6 +590,11 @@ test("on a single computer Tet finishes a delivery after it was killed", async t
   t.after(kill);
   // Without its root the file is accepted on this computer and has to wait.
   let ask = await start([]);
+  // The test engine is offline. Keep the conversation's assignment through the restart.
+  {
+    using db = new DatabaseSync(join(tet, "tet.sqlite"));
+    db.prepare("INSERT INTO lib_threads(key, spaceId) VALUES (?, 'personal')").run(rootKey("home", thread));
+  }
   const bytes = randomBytes(3 * 1024 * 1024);
   const query = new URLSearchParams({ name: "Quote.pdf", mime: "application/pdf" });
   assert.equal((await (await ask(`deliveries/operation-1?${query}`, { method: "PUT", body: bytes })).json()).state, "pending");

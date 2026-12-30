@@ -1024,7 +1024,11 @@ export function createFrictionReports(db, { lib, sourceThread, kata = null, find
       const sourceTask = visibleTask(row.taskUid, state);
       const linkedTask = assessedTask ?? (taskVisible(sourceTask) ? sourceTask : null);
       const source = formatSource(row);
-      const link = linkedTask?.link ?? source.link;
+      const link = linkedTask?.link
+        ?? source.link
+        ?? (source.threadId
+          ? "t3-thread://v1/" + source.threadId
+          : "nostreka://space/" + encodeURIComponent(state.reader.id) + "/reports");
       reports.push({
         id: assessment.id,
         space: state.reader.name,

@@ -1306,4 +1306,66 @@ test("serious friction reports for the daily report deduplicate matters, filter 
     until: Date.parse("2026-03-30T06:00:00Z"),
   });
   assert.deepEqual(older.reports, []);
+
+  // Tet-originated serious reports without a task link to the Tet conversation when available,
+  // or fall back to the Space's reports section when contact() is absent; a visible task still takes precedence.
+  const tetDb = new DatabaseSync(":memory:");
+  t.after(() => tetDb.close());
+  let currentContact = { environmentId: "env", threadId: "th-tet" };
+  const tetThreads = new Map([["env:th-tet", "solo"]]);
+  const taskUid = "01MB3NZ02F25KFP7M9Q22TASK1";
+  const tetSpaces = [
+    ...spaces,
+    { id: "solo-proj", parentId: "solo", name: "solo", kataProject: "solo", seesOthers: true, visibleToOthers: true },
+  ];
+  const tetSpaceMap = new Map(tetSpaces.map(row => [row.id, row]));
+  const tetReports = createFrictionReports(tetDb, {
+    lib: { spaces: () => tetSpaces, spaceOf: ref => tetThreads.get(`${ref.environmentId}:${ref.threadId}`) ?? null },
+    now: () => clock,
+    contact: () => currentContact,
+    findSpace: (_caller, query) => tetSpaceMap.get(query),
+    sourceThread: ({ environmentId, threadId }) => ({ environmentId, threadId }),
+    kata: {
+      async inspectIssue(uid) {
+        if (uid !== taskUid) return null;
+        return { uid, spaceId: "solo-proj", ref: "tk01", title: "Naprawa kopii", stage: "working" };
+      },
+    },
+  });
+
+  const withContact = await tetReports.record(tetSpaceMap.get("solo"), {
+    symptom: "Brak alertu kopii", impact: "Nikt nie widzi awarii", space: "solo", requestId: "req-tet-contact",
+  });
+  const withTask = await tetReports.record(tetSpaceMap.get("solo"), {
+    symptom: "Certyfikat wygasa", impact: "Przerwa w dostępie", space: "solo", task: taskUid, requestId: "req-tet-task",
+  });
+  currentContact = null;
+  const withoutContact = await tetReports.record(tetSpaceMap.get("solo"), {
+    symptom: "Dysk prawie pełny", impact: "Zatrzymanie zapisu", space: "solo", requestId: "req-tet-nocontact",
+  });
+
+  clock = Date.parse("2026-03-28T15:00:00Z");
+  await tetReports.assess(tetSpaceMap.get("solo"), {
+    report: withContact.id, verdict: "confirmed", conclusion: "Alert kopii nie działa.",
+    evidence: "Brak zdarzenia.", proposal: "Napraw.", serious: true,
+  });
+  await tetReports.assess(tetSpaceMap.get("solo"), {
+    report: withTask.id, verdict: "handled", conclusion: "Naprawa w toku.",
+    task: taskUid, serious: true,
+  });
+  await tetReports.assess(tetSpaceMap.get("solo"), {
+    report: withoutContact.id, verdict: "confirmed", conclusion: "Wolne miejsce poniżej 5%.",
+    evidence: "df -h.", proposal: "Oczyść dysk.", serious: true,
+  });
+
+  const tetSerious = await tetReports.serious(tetSpaceMap.get("solo"), {
+    viewer: tetSpaceMap.get("personal"),
+    since: Date.parse("2026-03-28T06:00:00Z"),
+    until: Date.parse("2026-03-29T06:00:00Z"),
+  });
+  assert.equal(tetSerious.partial, false);
+  const byConclusion = new Map(tetSerious.reports.map(row => [row.conclusion, row.link]));
+  assert.equal(byConclusion.get("Alert kopii nie działa."), "t3-thread://v1/th-tet");
+  assert.equal(byConclusion.get("Naprawa w toku."), "nostreka://task/" + taskUid);
+  assert.equal(byConclusion.get("Wolne miejsce poniżej 5%."), "nostreka://space/solo/reports");
 });

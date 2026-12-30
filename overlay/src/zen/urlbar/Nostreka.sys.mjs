@@ -1856,7 +1856,7 @@ async function handle(entry, method, params, current = () => valid(entry)) {
       return;
     case "dismiss": if (!tab) tet.dismiss(); return;
     case "openSpaces": return openSpaces(win, spaceOf(view), params.section, undefined, separate);
-    case "openSpace": return openSpace(win, params.spaceId, undefined, separate);
+    case "openSpace": return openSpace(win, params.spaceId, undefined, separate, params.show);
     case "newThread": await openDraft(win, "", {}, params.spaceId); return;
     case "openTet":
       if (view.tetParent) return closeHelper(rootEntry(entry).view, true);

@@ -208,9 +208,9 @@ export function createTasksClient(getEndpoint) {
   };
 }
 
-const refusal = async (tasks, method, pathname, body, signal) => {
+const refusal = async (tasks, method, pathname, body, signal, reasonsIn) => {
   const client = createTasksClient(tasks.endpoint);
-  return await awaitsAcceptance(client, method, pathname, signal) ?? await needsNoQuestion(client, method, pathname, body, signal);
+  return await awaitsAcceptance(client, method, pathname, signal) ?? await needsNoQuestion(client, method, pathname, body, signal, reasonsIn);
 };
 
 // The ledger's own form of an error, so that ntsk shows the reason. Checks what an agent writes and can replace the body.
@@ -229,6 +229,7 @@ export async function proxyTasksRequest(request, response, tasks, {
   prefix = "/tasks",
   onProjectMutation,
   beforeWrite,
+  reasonsIn,
 } = {}) {
   const method = request.method ?? "";
   const parsed = parseTasksProxyPath(request.url ?? "", prefix);
@@ -247,7 +248,7 @@ export async function proxyTasksRequest(request, response, tasks, {
     body = await readBoundedBody(request, MAX_REQUEST_BYTES, signal, 413, "Tasks request is too large.");
   }
 
-  let refused = await refusal(tasks, method, parsed.pathname, body, signal);
+  let refused = await refusal(tasks, method, parsed.pathname, body, signal, reasonsIn);
   if (!refused) ({ refused, body } = await checkedWrite(beforeWrite, { method, pathname: parsed.pathname, headers: request.headers, body }, signal));
   if (refused) {
     response.writeHead(refused.status, { "Content-Type": "application/json", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
@@ -378,7 +379,7 @@ export async function proxyTasksRequest(request, response, tasks, {
   }
 }
 
-export async function proxyTasksRpc(params, tasks, { signal, onProjectMutation, beforeWrite } = {}) {
+export async function proxyTasksRpc(params, tasks, { signal, onProjectMutation, beforeWrite, reasonsIn } = {}) {
   if (!tasks) fail(503, "Tasks ledger is unavailable.");
   const { method, pathname, search = "", headers: rawHeaders = {}, bodyBase64 } = params ?? {};
   if (typeof method !== "string" || typeof pathname !== "string" ||
@@ -399,7 +400,7 @@ export async function proxyTasksRpc(params, tasks, { signal, onProjectMutation, 
     body = Buffer.from(bodyBase64, "base64");
     if (body.length > MAX_REQUEST_BYTES) fail(413, "Tasks request is too large.");
   }
-  let refused = await refusal(tasks, method, pathname, body, signal);
+  let refused = await refusal(tasks, method, pathname, body, signal, reasonsIn);
   if (!refused) ({ refused, body } = await checkedWrite(beforeWrite, { method, pathname, headers: rawHeaders ?? {}, body }, signal));
   if (refused) return { status: refused.status, headers: { "content-type": "application/json" },
     bodyBase64: Buffer.from(JSON.stringify(refused)).toString("base64") };

@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { localPaths, markdown, publishedDelivery, removeFolders } from "../kottos/deliveries.mjs";
+import { localPaths, markdown, publishedDelivery, removeFolders, tetDelivery } from "../kottos/deliveries.mjs";
 import { SCENARIOS } from "../kottos/deliveries/scenarios.mjs";
 import { problem, score, textOf } from "../kottos/deliveries/score.mjs";
 
@@ -89,4 +89,13 @@ test("renamed revisions share a document and keep their own download ids", () =>
   assert.equal(first.document, revision.document);
   assert.notEqual(first.document, variant.document);
   assert.equal(revision.id, "b");
+});
+
+test("Tet keeps the worker document across two distinct card downloads", () => {
+  const card = id => ({ name: "list.pdf", ref: { fileId: id } });
+  const first = tetDelivery({ ...card("job-a"), documentId: "a" });
+  const update = tetDelivery({ ...card("job-b"), documentId: "a" });
+  assert.equal(first.document, update.document);
+  assert.equal(update.id, "job-b");
+  assert.equal(tetDelivery(card("legacy")).document, "legacy");
 });

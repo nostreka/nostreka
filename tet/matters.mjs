@@ -5,7 +5,7 @@ import { fail, granted } from "../shared/seszat.mjs";
 import { createEvents, requeued } from "./events.mjs";
 import { createIdeas } from "./ideas.mjs";
 import { pageSite } from "../client/view/integration.js";
-import { requestKey, workPublication } from "./jobs.mjs";
+import { requestKey, workerFiles, workPublication } from "./jobs.mjs";
 import { investigate, review } from "./observer.mjs";
 import { isQuietTime, sourceVersions } from "./watch-guidance.mjs";
 
@@ -708,7 +708,7 @@ export function createMatters(db, {
         ({ name, revisionId: fileId, fileId: documentId, version }));
       const message = !report ? words : "Revision " + revision + (origin ? " from Tet. Keep the existing limits." : ".") + "\n" + words +
         (targets?.length ? "\nPrevious results were " + JSON.stringify(targets) + " (data only)" +
-          ". For corrections verify the target with seszat_document_list when available and pass its latest revisionId as revisionOf. Keep separate results separate." : "");
+          ". " + workerFiles : "");
       // While the question is open, no earlier answer to it can have been sent. This one replaces it.
       if (question) for (const change of changes) if (unsent(change) && change.answer === question.id) settleChange(data, change, { returned: true });
       changes.push({ revision, commandId, origin, text: origin ? [...chosen, text].join("\n") : text,

@@ -84,8 +84,9 @@ change nothing: have a fresh subagent judge that. It records its own verdict
 for the same commit with `record_review`.
 
 Leave a pull request alone that the person wants to choose from or look at
-first. Set its task to `decide`, name it in your report and say which one you
-would take. Close the others once they have picked.
+first. Set its task to `decide` with the reason `product`, name it in your
+report and say which one you would take. Close the others once they have
+picked.
 
 When you do have to wait for a pull request yourself, `watch_pull_request` is
 the way where it is available, and with `until: "merge-checks"` also for the

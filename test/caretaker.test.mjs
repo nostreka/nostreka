@@ -5,7 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { createAutonomy } from "../build/seszat/tet/autonomy.mjs";
+import { createAutonomy, limits, offers, questions, standards, why } from "../build/seszat/tet/autonomy.mjs";
 import { brief, createCaretaker, planWork, threadActivity } from "../build/seszat/tet/caretaker.mjs";
 import { createFrictionReports } from "../build/seszat/tet/friction-reports.mjs";
 import { createKata } from "../build/seszat/tet/kata.mjs";
@@ -371,7 +371,7 @@ test("a thread with several tasks trusts itself only with those handed over", { 
   for (let i = 0; i < 2; i++) await pass(hour);
   assert.equal(sent[1].nudge, true);
   for (const { text } of sent) assert.ok(text.includes(`About studio#${handed}: The person trusts you`));
-  assert.match(sent[1].text, /If you cannot go on, ask the person with `decide`\. About/);
+  assert.match(sent[1].text, /If you cannot go on, try another way\. Ask the person with `decide` only for one of the reasons[^.]*\. About/);
 });
 
 // Catches a plan that stops at the person's checkpoint while nothing tells them, and their answer that reaches nobody.
@@ -1184,6 +1184,29 @@ test("the opening message follows the level of autonomy in the Space", () => {
     assert.match(open(id), /someone else's private content/);
     assert.match(open(id), /quote their words/);
   }
+  db.close();
+});
+
+// Catches an agent that reads one rule in its order and another in the skill, in the rule for all agents or after a refusal.
+test("everything that tells agents when to ask uses the same words", () => {
+  const db = new DatabaseSync(":memory:");
+  const autonomy = createAutonomy(db, () => [{ id: "work", name: "Work" }]);
+  const plain = text => text.replace(/\s+/g, " ");
+  const skill = plain(fs.readFileSync(new URL("../defaults/skills/nostreka-work/tasks.md", import.meta.url), "utf8"));
+  for (const text of [limits, standards, offers, ...Object.entries(why).map(([key, text]) => `\`${key}\`: ${text}`)]) assert.ok(skill.includes(text), text);
+  const order = (more, level) => brief({ reason: "first", tasks: [{ name: "studio", ref: "ab12", title: "Start faster", ...more }] }, { space: "Work", autonomy: level });
+  for (const level of ["balanced", "high"]) {
+    autonomy.settings({ level });
+    const { reasons } = autonomy.inSpace("work"), text = questions(reasons);
+    assert.equal(reasons.includes("level"), level === "balanced");
+    assert.ok(autonomy.rule().instructions.includes(text));
+    assert.ok(order({}, autonomy.inSpace("work")).includes(text));
+  }
+  // What the person handed over has only its own, shorter list.
+  assert.doesNotMatch(order({ trust: true }, autonomy.inSpace("work")), /- `product`/);
+  // One Space where agents have to ask is enough for the rule that all of them read.
+  autonomy.settings({ spaces: { work: "cautious" } });
+  assert.match(autonomy.rule().instructions, /- `level`/);
   db.close();
 });
 

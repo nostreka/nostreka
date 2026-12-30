@@ -693,6 +693,13 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
         assistant.integrationActions(() => true).some(row => row.status === "pending") }),
     quiet: () => isQuietTime(quietHours, (config.now ?? Date.now)()) });
 
+  // Why agents may ask the person about a task of this project. Nothing where no caretaker looks after it.
+  function questionReasons(projectUid) {
+    const rows = lib.spaces(), project = rows.find(row => row.id === "kata-" + projectUid.toLowerCase());
+    const space = project && !project.archived && rows.find(row => row.id === project.parentId);
+    if (caretaker && space && !space.archived && caretaker.read(space).mode !== "off") return assistant.autonomy.inSpace(space.id).reasons;
+  }
+
   // The Space of the calling conversation, or of its parent for a subagent. Archiving it changes nothing here.
   function agentSpace(environmentId, threadId, parentThreadId) {
     const assigned = id => typeof environmentId === "string" && environmentId && typeof id === "string" && id
@@ -1102,6 +1109,7 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
         if (s !== "personal") fail(403, "Tasks bridge requires the Personal sync scope.");
         return proxyTasksRpc(p, tasks, {
           signal,
+          reasonsIn: questionReasons,
           onProjectMutation: () => {
             if (assistant.kata && !projectSync.signal.aborted) void discoverProjects();
           },
@@ -2148,6 +2156,7 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
       }
       fail(400, "Unknown document tool.");
     },
+    questionReasons,
     async checkTaskWrite(write, signal) {
       await meetThread({ environmentId: homeEnvironmentId, threadId: write.headers["x-seszat-thread-id"] });
       return documentLinks.taskWrite(write, signal);

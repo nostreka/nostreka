@@ -53,12 +53,33 @@ const linesOf = (level, values) => [
   level === "high" ? effort : "",
 ].filter(Boolean);
 
-export const always = "before you spend money, delete the only copy of data, write to somebody in their name, give an outsider access, " +
-  "risk that they lose access, or make a larger change of look or behavior that nobody settled";
+// What agents, their orders, the skill `nostreka-work` and a refused question all say in the same words. The skill repeats
+// them as text, and a test compares the two.
+export const limits = "spend money, delete the only copy of data, write to somebody in their name, give an outsider access, " +
+  "risk that they lose access, read or move someone else's private content, or do what their own rules reserve for them";
+export const always = `before you ${limits}, or make a larger change of look or behavior that nobody settled`;
+export const standards = "Choose the simplest full solution. Take half of one only when you write on the task why the full one is out and when the subject comes back. " +
+  "An old build, a cache, test data and anything with a second copy are not the only copy of data. " +
+  "A rule the person approved once, such as cleaning up after 48 hours, covers later cases of the same kind. Muting an alert about a known fault is no change to an alarm. " +
+  "Work that keeps failing or a problem you have not solved is no question. Try another way.";
+export const offers = "Say in the `hint` of each answer whether the subject comes back, and offer not doing it at all when that is a sensible answer. Go on with the work that does not depend on the answer.";
+export const why = {
+  product: "before you build, a choice that nobody settled changes what the person or the people they live with see, select or rely on every day. That is how the product looks and works, how their computers behave, " +
+    "a name or a domain, a large service added or moved, or a new concept in the product. Ask yourself whether they would notice within a week and might want it otherwise. " +
+    "Say in `notice`, beside `reason`, in one sentence what they would notice.",
+  reserved: `nothing gets around having to ${limits}.`,
+  hands: "only the person can do it in the real world, such as typing a password only they know. A trial they did not ask for or a click in your own tools does not count. When an API or access is missing, get that first.",
+  broken: "something that worked is broken, data is being lost or an outsider has access, and you cannot repair it.",
+  level: "how much the person leaves to agents here says to ask about this first.",
+};
+// `reasons` are those that count for the task or the Space.
+export const questions = reasons => `${standards}\n\nSet \`decide\` only with one of these as \`reason\` in \`nostreka.now\`:\n` +
+  reasons.map(key => `- \`${key}\`: ${why[key]}`).join("\n") + "\n\n" + offers;
 // What agents follow in one place: a level with the choices that differ from it.
 const guide = (level, items = {}) => {
   const values = { ...levels[level], ...items };
-  return { lines: linesOf(level, values), acceptsAll: values.acceptance === "all" };
+  const asks = [values.configuration, values.access, values.details].includes("ask") || values.repair !== "rollback";
+  return { lines: linesOf(level, values), acceptsAll: values.acceptance === "all", reasons: Object.keys(why).filter(key => asks || key !== "level") };
 };
 export const balanced = guide("balanced");
 
@@ -109,6 +130,8 @@ export function createAutonomy(db, spaces) {
     // The same rule reaches the agents of every Space, so it names only Spaces that all of them may see.
     rule() {
       const base = everywhere().lines, named = new Map();
+      // The longest list, because a Space with a level of its own can have more reasons.
+      const { reasons } = [everywhere(), ...Object.keys(saved.spaces).map(own)].reduce((a, b) => b.reasons.length > a.reasons.length ? b : a);
       let unnamed = false;
       if (Object.keys(saved.spaces).length) {
         const all = spaces();
@@ -124,6 +147,7 @@ export function createAutonomy(db, spaces) {
         "How much the owner leaves to agents. The owner's own rules and what they tell you directly go before this. It does not replace the permissions of this computer.",
         list(base),
         `Whatever stands here, always ask first ${always}, unless they asked for exactly that.`,
+        "A task in a Space with a caretaker takes a question only for a serious reason. " + questions(reasons),
         ...[...named].map(([text, names]) => `In ${names.length > 1 ? "the Spaces" : "the Space"} ${names.join(", ")}, with the projects inside, this applies instead:\n${text}`),
         ...(named.size || unnamed ? ["`list_spaces` tells which Space this conversation is in (`currentSpaceId`)." +
           (unnamed ? " Some Spaces with rules of their own are not named here. Call it before you rely on the first list. When its answer has `autonomy`, that applies here instead." : "")] : []),

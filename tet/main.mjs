@@ -184,6 +184,7 @@ async function main(path) {
           prefix: "/tasks",
           onProjectMutation: () => home.refreshProjects(),
           beforeWrite: home.checkTaskWrite,
+          reasonsIn: home.questionReasons,
         });
       } catch (error) {
         if (signal.aborted || response.writableEnded) return;

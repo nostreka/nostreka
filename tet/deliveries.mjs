@@ -83,6 +83,31 @@ export function createDeliveries(db, { rootId, lib, storage, resolve, changed })
     if (row.state !== "pending") return failed("cancelled", "This delivery was cancelled.");
   }
 
+  // A selected revision may no longer be the head. Bind the operation to it only after
+  // checking both access and the bytes the conversation actually sent.
+  function reuse(caller, p) {
+    const key = keyOf(p);
+    const { reuseItemId: id, reuseRevisionId: revisionId, sha256, size } = p;
+    if (!text(id, 128) || !text(revisionId, 128) || p.itemId || p.baseRevisionId) fail(400, "Invalid revision.");
+    const digest = createHash("sha256").update(JSON.stringify(["reuse", id, revisionId, sha256, size])).digest("hex");
+    const row = find(key);
+    if (row) {
+      if (row.threadId !== caller.threadId || (row.digest && row.digest !== digest))
+        return failed("reused", "This operation ID was already used for something else.");
+      return settled(row, caller);
+    }
+    const space = choose(caller, p.space);
+    if (!space) return noAccess();
+    const entry = lib.versions(space.id, id).find(v => v.revisionId === revisionId && v.spaceId === space.id);
+    if (!entry?.stored || entry.sha256 !== sha256 || entry.size !== size)
+      return failed("missing", "This file does not match an available version here.");
+    const { hostId, rootId } = entry.stored;
+    sql.run`INSERT INTO lib_deliveries(key, threadId, uploadId, digest, input, spaceId, hostId, rootId, state, createdAt, itemId, revisionId, version)
+      VALUES (${key}, ${caller.threadId}, ${randomBytes(32).toString("base64url")}, ${digest}, '{}', ${space.id}, ${hostId}, ${rootId},
+        'confirmed', ${new Date().toISOString()}, ${id}, ${revisionId}, ${entry.version})`;
+    return confirmed(find(key), caller);
+  }
+
   async function begin(caller, p) {
     const key = keyOf(p);
     const { space, name, mime, size, sha256, itemId = null, baseRevisionId = null } = p;
@@ -218,12 +243,24 @@ export function createDeliveries(db, { rootId, lib, storage, resolve, changed })
     return content;
   }
 
-  const operations = { begin, chunk, commit, cancel, read, readChunk };
+  const operations = { reuse, begin, chunk, commit, cancel, read, readChunk };
   return {
     bytes, sweep,
+    // Refresh a worker receipt after Tet cached its report while the upload was still pending.
+    receipt(worker, spaceId, file) {
+      const operationId = file.delivery?.operationId;
+      if (!worker?.environmentId || !worker.threadId || !operationId) return file;
+      const row = find(JSON.stringify([worker.environmentId, operationId]));
+      if (!row || row.threadId !== worker.threadId || row.spaceId !== spaceId || row.state === "pending") return file;
+      const result = settled(row, worker);
+      if (result?.fileRef?.spaceId === spaceId)
+        return { ...file, fileRef: result.fileRef, delivery: { operationId, state: "confirmed" } };
+      const { fileRef, ...rest } = file;
+      return { ...rest, delivery: { operationId, state: "failed", reason: result?.reason ?? "access" } };
+    },
     call(p) {
       if (!Object.hasOwn(operations, p.op)) fail(400, "Unknown delivery operation.");
-      return operations[p.op]({ environmentId: p.environmentId, threadId: p.threadId ?? null, parentThreadId: p.parentThreadId ?? null }, p);
+      return operations[p.op]({ environmentId: p.environmentId, threadId: p.threadId ?? null, parentThreadId: p.parentThreadId ?? null, messageId: p.messageId ?? null }, p);
     },
   };
 }

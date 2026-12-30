@@ -6,6 +6,7 @@ import test from "node:test";
 import { serveWork, workClient } from "../build/seszat/connect/work.mjs";
 import { createMatters } from "../build/seszat/tet/matters.mjs";
 import { createConversations } from "../build/seszat/tet/conversations.mjs";
+import { jobRef } from "../build/seszat/shared/file-ref.mjs";
 import { workResult } from "../build/seszat/tet/jobs.mjs";
 import { EnvironmentResourceNotFoundError } from "../build/seszat/node_modules/@seszat/contracts/dist/index.js";
 import { SeszatHttpError } from "../build/seszat/node_modules/@seszat/sdk/dist/index.js";
@@ -552,6 +553,35 @@ test("a matter catches up when its brief and stopped run left the thread's snaps
   assert.equal(changes[0].acknowledged, true);
 });
 
+test("a partial transfer waits for the entire original group and publishes one reply after retry", async () => {
+  using db = new DatabaseSync(":memory:");
+  const signal = AbortSignal.timeout(5000);
+  const files = ["a", "b"].map(fileId => ({ fileId, name: "same.pdf", mime: "application/pdf", size: 2 }));
+  const result = { runId: "run", userMessageId: "brief", status: "completed", files,
+    report: { summary: "Ready", verified: [], notVerified: [], files: files.map(f => f.name), revision: 1 } };
+  let now = 0;
+  const attempts = [];
+  const matters = createMatters(db, {
+    home: { ready: true }, changed() {}, now: () => now, updateWake: () => new Date(now + 60000).toISOString(),
+    allowed: () => true, jobInSpace: () => true, recent: () => ({}), jobResult: () => result,
+    storeFiles(_, eventId, group) {
+      attempts.push([eventId, group.files.map(f => f.fileId)]);
+      if (attempts.length === 1) throw new Error("Second file unavailable");
+    },
+  });
+  await matters.launch("personal", {}, { commandId: crypto.randomUUID(), title: "Group" }, signal,
+    () => ({ ref: { source: "seszat", environmentId: "worker", threadId: "work" }, messageId: "brief" }));
+  const poll = async () => { now += 60_000; await matters.check(signal, true); return matters.contactWork(() => true).matters[0]; };
+  const first = await poll();
+  assert.deepEqual([first.state, first.report, first.result, first.replies], ["working", undefined, undefined, []]);
+  result.files = files.slice(0, 1);
+  assert.equal((await poll()).result, undefined);
+  result.files = files;
+  const done = await poll();
+  assert.equal(done.replies.length, 1);
+  assert.deepEqual(attempts, Array(2).fill([done.result, ["a", "b"]]));
+});
+
 // Another matter's open question must not hold a failure check, and its corrective write must retire the old check.
 test("an unrelated question lets the failed helper retry once and supersede its deferred check", async () => {
   using db = new DatabaseSync(":memory:");
@@ -825,7 +855,7 @@ test("a tools grant carries the brief, exact requests and finished files back to
     getState: async () => ({ phase: "connected", environmentId, generation: 1 }),
     getDescriptor: async () => ({ environmentId }),
     getSessionState: async () => ({ authenticated: true, scopes: ["orchestration:read"] }),
-    getConfig: async () => ({ environment: { platform: { machine: "cloud" }, capabilities: { threadModelRouting: true } } }),
+    getConfig: async () => ({ environment: { platform: { machine: "cloud" }, capabilities: { threadModelRouting: true, fileDeliveryVersion: 1 } } }),
     rpc: async (_, { resource }) => resource ? { relativeUrl: "/api/assets/a.b/" + resource.attachmentId + ".bin" } :
       { attachmentId: "pending-" + crypto.randomUUID(), relativeUrl: "/api/attachments/upload/a.b" },
     threads: {
@@ -837,7 +867,10 @@ test("a tools grant carries the brief, exact requests and finished files back to
   serveWork(server, ":memory:", "grant", { client, ready: true, environmentId, url,
     person: { subject: "member", expiresAt: new Date(Date.now() + 60000).toISOString() },
     async fetch(path, { body }) {
-      if (!body) return new Response(outputs.get(path.split("/").at(-1).slice(0, -4)));
+      if (!body) {
+        const bytes = outputs.get(path.split("/").at(-1).slice(0, -4));
+        return new Response(bytes, { status: bytes ? 200 : 503 });
+      }
       inputs.push(await new Response(body).text());
       return new Response(null, { status: 204 });
     } });
@@ -862,6 +895,10 @@ test("a tools grant carries the brief, exact requests and finished files back to
     respondJob: (_, __, response) => call("answer", { ...target, response }), startEvent() {},
     storeFiles(_, eventId, delivery) { events.push({ eventId, ...delivery }); },
   });
+  const fileRef = { version: 1, spaceId: space, itemId: "bill", revisionId: "v2", currentRevisionId: "v3",
+    origin: "file", delivery: "confirmed", projectId: "project" };
+  files[0].forwarded = true;
+  files[1].fileRef = fileRef;
   const text = "Compare and edit";
   await matters.launch(space, origin, { title: "Report", commandId, brief: text }, signal,
     () => call("start", { space, commandId, text, requireResult: true, files }));
@@ -872,6 +909,10 @@ test("a tools grant carries the brief, exact requests and finished files back to
   assert.equal(card().title, "Report");
   assert.deepEqual(contact().jobThreads, [{ environmentId, threadId }]);
   assert.match(sent.text, /form submissions with outside effects.*preview_open with open=true/);
+  assert.match(sent.text, /seszat_document_list.*revisionOf/);
+  assert.ok(sent.text.includes(JSON.stringify(fileRef)));
+  assert.equal(sent.attachments[0].forwarded, true);
+  assert.deepEqual(sent.attachments[1].reuse, { itemId: "bill", revisionId: "v2" });
   assert.deepEqual(inputs, files.map(f => f.mime));
   assert.deepEqual(sent.attachments.map(f => f.name), files.map(f => f.name));
   assert.ok(sent.text.includes(messageId) && sent.text.includes(text));
@@ -935,6 +976,8 @@ test("a tools grant carries the brief, exact requests and finished files back to
   const draft = publishPage("Draft");
   publishPage("Chart");
   const pageId = publishPage("Page", draft);
+  const oldPdf = threadId + "-" + crypto.randomUUID() + "-pdf";
+  let pdfId;
   for (const [name, mimeType] of [["edit.png", "image/png"], ["letter.pdf", "application/pdf"],
     ["upload.html", "text/html"],
     ["letter.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"]]) {
@@ -943,8 +986,36 @@ test("a tools grant carries the brief, exact requests and finished files back to
     outputs.set(id, bytes);
     const item = { id: name, threadId, runId: next.id, type: "dynamic_tool", status: "completed", updatedAt: createdAt,
       toolName: "mcp__seszat__seszat_attachment_publish", output: { publishedFile: { id, name, mimeType, sizeBytes: bytes.length } } };
+    if (name === "letter.pdf") {
+      pdfId = id;
+      const pdf = item.output.publishedFile;
+      const prior = { ...item, id: "original", output: { publishedFile: { ...pdf, id: oldPdf, name: "original.pdf",
+        fileId: oldPdf, version: 1 } } };
+      projection.visibleTurnItems.push({ visibility: "local", sourceItemId: prior.id, sourceThreadId: threadId, item: prior });
+      projection.messages.at(-1).attachments = [{ ...pdf }];
+      Object.assign(pdf, { fileId: oldPdf, version: 2, revisionOf: oldPdf, fileRef,
+        delivery: { state: "confirmed", operationId: crypto.randomUUID() }, sourcePath: "/tmp/letter.pdf" });
+      projection.messages.at(-1).text = "[Reviewed](/tmp/letter.pdf) [Pending](/tmp/large.xlsx)";
+    }
     projection.visibleTurnItems.push({ visibility: "local", sourceItemId: name, sourceThreadId: threadId, item });
   }
+  const largeId = threadId + "-" + crypto.randomUUID() + "-xlsx";
+  const pending = { state: "pending", operationId: crypto.randomUUID() };
+  const fullSizeBytes = 63 * 1024 * 1024;
+  projection.visibleTurnItems.push({ visibility: "local", sourceItemId: "large", sourceThreadId: threadId, item: {
+    id: "large", threadId, runId: next.id, type: "dynamic_tool", status: "completed", updatedAt: createdAt,
+    toolName: "seszat_attachment_publish", output: { publishedFile: { id: largeId, fileId: largeId, version: 1,
+      name: "large.xlsx", mimeType: "application/octet-stream", sizeBytes: 50 * 1024 * 1024, fullSizeBytes, delivery: pending, sourcePath: "/tmp/large.xlsx" } },
+  } });
+  next.startedAt = createdAt;
+  next.outputSchema = sent.outputSchema;
+  next.output = { submittedAt: createdAt, value: { summary: "[Result](/tmp/letter.pdf) [Other](/other/letter.pdf)",
+    verified: [], notVerified: [], files: ["letter.pdf"], revision: 1 } };
+  const pageBytes = outputs.get(pageId);
+  outputs.delete(pageId);
+  const incomplete = await call("result", target);
+  assert.deepEqual([incomplete.status, incomplete.filesPending], ["unknown", true]);
+  outputs.set(pageId, pageBytes);
   // A settled run moves the check forward, but editing the same idle thread must not poll again.
   const update = activeRunId => shell.write({ item: { kind: "thread.updated", thread: { ...projection.thread,
     activeRunId, latestRunId: next.id, status: activeRunId ? "running" : "completed" } } });
@@ -961,22 +1032,44 @@ test("a tools grant carries the brief, exact requests and finished files back to
   await shell.close();
   assert.equal(matters.nextTimer(), idleDue);
   const delivery = events.at(-1);
-  assert.equal(delivery.files.length, 6);
-  assert.equal(delivery.files.some(file => file.fileId === draft), false);
+  assert.equal(delivery.files.length, 7);
+  assert.equal(delivery.files.some(file => file.fileId === draft || file.fileId === oldPdf), false);
+  const pdf = delivery.files.find(file => file.fileId === pdfId);
+  assert.deepEqual([pdf.documentId, pdf.version, pdf.revisionOf, pdf.fileRef], [oldPdf, 2, oldPdf, fileRef]);
+  assert.deepEqual(matters.read(space, card().id).runs.at(-1).files.find(file => file.fileId === pdfId).fileRef, fileRef);
   assert.equal(card().result, delivery.eventId);
   assert.equal(card().replies.at(-1).result, delivery.eventId);
-  assert.equal((await call("result", target)).answer, "Reviewed the sources.");
+  assert.equal((await call("result", target)).answer, "Reviewed [Pending](/tmp/large.xlsx)");
+  assert.equal(card().report.summary, "Result [Other](/other/letter.pdf)");
+  assert.ok(!JSON.stringify(delivery.files).includes("/tmp/"));
   db.exec(`CREATE TABLE lib_removed(key TEXT PRIMARY KEY);
     CREATE TABLE tet_job_files (threadId TEXT, eventId TEXT, id TEXT, name TEXT, mime TEXT, bytes BLOB, PRIMARY KEY(threadId,eventId,id));
     INSERT INTO tet_job_files VALUES ('tet','old','job-old','old.html','text/html',X'61')`);
   const conversations = () => createConversations(db, { home: { environmentId: "home" } });
   const cache = conversations();
-  for (const { fileId } of delivery.files) {
+  for (const file of delivery.files) {
+    const { fileId } = file;
+    if (file.fullSizeBytes) {
+      cache.storeFile("tet", delivery.eventId, { ...file, id: fileId }, ref);
+      continue;
+    }
     const result = await call("file", { ...target, fileId, runId: next.id });
     assert.deepEqual(Buffer.from(result.base64, "base64"), outputs.get(fileId));
     cache.storeFile("tet", delivery.eventId, result, ref);
+    cache.storeFile("tet", delivery.eventId, result, ref);
   }
   const reopened = conversations();
+  const cached = reopened.jobFiles("tet", [delivery.eventId]);
+  assert.equal(cached.length, 7);
+  const large = cached.find(file => file.id === "job-" + largeId);
+  assert.deepEqual([large.delivery, large.fullSizeBytes], [pending, fullSizeBytes]);
+  assert.throws(() => reopened.jobFile("tet", delivery.eventId, large.id), { status: 413 });
+  const copy = cached.find(file => file.id === "job-" + pdfId);
+  assert.deepEqual(jobRef(space, delivery.eventId, copy), { fileRef });
+  assert.equal(jobRef("other", delivery.eventId, copy).fileRef.delivery, "unknown");
+  assert.equal(reopened.jobFile("tet", delivery.eventId, copy.id).version, 2);
+  assert.equal(jobRef(space, delivery.eventId, cached.find(file => file.id === "job-" + pageId)).fileRef.itemId,
+    "legacy:" + JSON.stringify([space, "html", draft]));
   const html = reopened.jobFiles("tet", [delivery.eventId, "old"]).filter(file => file.mime === "text/html");
   assert.deepEqual(html.map(file => [file.name, file.publishedHeight, file.version]),
     [["old.html", undefined, undefined], ["Page.html", 321, 2], ["Chart.html", 321, 1], ["upload.html", undefined, undefined]]);
@@ -1226,6 +1319,8 @@ test("a matter takes a correction, a follow-up and a turn written in its thread,
 
   // A direct clarification keeps the result in Tet even without a structured report.
   await matters.write(space, { id, text: "Dokończ", tell: true }, origin, signal);
+  assert.ok(sent.at(-1).text.includes(JSON.stringify({ name: pdf.name, revisionId: pdf.id })));
+  assert.match(sent.at(-1).text, /seszat_document_list.*revisionOf/);
   assert.deepEqual(sent.at(-1).outputSchema, sent[0].outputSchema);
   const handed = projection.runs.at(-1);
   projection.messages.push({ id: "direct", threadId: handed.threadId, role: "user", createdBy: "user", createdAt: instant(), runId: handed.id, text: "Zmiana" });

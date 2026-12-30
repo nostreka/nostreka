@@ -120,8 +120,8 @@ async function openPortal(t, { tet, work }) {
     }
     if (action === "close") return app.close(data.id);
     if (data.method === "sendOutcome" && state.lose === "all") throw Object.assign(new Error("Offline"), { status: 503 });
-    const files = data.params.files && await Promise.all(data.params.files.map(async ({ name, mime, file }) =>
-      ({ name, mime, base64: Buffer.from(await file.arrayBuffer()).toString("base64") })));
+    const files = data.params.files && await Promise.all(data.params.files.map(async ({ name, mime, file, reuse }) =>
+      ({ name, mime, ...(reuse && { reuse }), base64: Buffer.from(await file.arrayBuffer()).toString("base64") })));
     const value = await app.call(data.id, data.method, { ...data.params, ...(files && { files }) }, { operationId: data.operationId });
     if (data.method === "send" && state.lose) throw Object.assign(new Error("No confirmation received."), { status: 503 });
     return data.method === "send" ? { environmentId: "laptop", threadId: work.created[0].threadId } : wire(value ?? null);
@@ -200,9 +200,9 @@ function tab({ portal, sealed, state }) {
   return runInNewContext(code + `
     function update(data) { view.state = current = data.state; state.view = view; }
     async function show(route) { await open(route); return view.state; }
-    function send() {
+    function send(revisions) {
       const active = view;
-      return submit(active, "send", { text: draft().text, files: [] }, async (method, params, operationId) =>
+      return submit(active, "send", { text: draft().text, files: [], revisions }, async (method, params, operationId) =>
         (await post("call", { id: active.id, method, params, operationId })).value).then(sent => { edit({ text: "" }); return sent; });
     }
     ({ show, send, type: (text, spaceId) => edit({ text, spaceId }), text: () => draft().text, target: () => draft().spaceId, start: spaceId => startThread("laptop", draft().text.trim(), spaceId ?? view.route.spaceId),
@@ -218,6 +218,31 @@ function tab({ portal, sealed, state }) {
 }
 const chat = () => ({ mode: "thread", originRef: archive });
 const texts = ({ created, sent }) => [...created.map(c => c.initialMessage), ...sent.map(([, m]) => m)].map(m => m.text.split("\n")[0]);
+
+test("a split portal fetches a selected version from Tet only for the chosen Space", { timeout: 10000 }, async t => {
+  const { tet, space } = importedHome(t, { isolated: true });
+  const work = workHost(t);
+  work.host.config.environment.capabilities.fileDeliveryVersion = 1;
+  const revision = { spaceId: space, itemId: "item", revisionId: "old" };
+  const fileRef = { version: 1, ...revision, delivery: "confirmed", origin: "file", currentRevisionId: "new" };
+  const reads = [];
+  const session = await openPortal(t, { work, tet: { ...tet, async request(call, signal) {
+    if (call.method === "openSaved") {
+      reads.push([call.spaceId, call.params.versionId]);
+      return { status: 200, data: { value: { fileRef, name: "old.pdf", mime: "application/pdf", base64: "YQ==" } } };
+    }
+    const result = await tet.request(call, signal);
+    if (call.method === "catalog") result.data.value.fileDeliveryVersion = 1;
+    return result;
+  } } });
+  const page = tab(session);
+  await page.show({ environmentId: "laptop", spaceId: space });
+  page.type("Review");
+  assert.deepEqual(reads, []);
+  await page.send([revision]);
+  assert.deepEqual(reads, [[space, "old"]]);
+  assert.deepEqual(work.created[0].initialMessage.attachments[0].reuse, { itemId: "item", revisionId: "old" });
+});
 
 // A worker in a split portal sees Personal. Only the home can prove which Space received the first message.
 test("retrying a new draft in the visible composer keeps its Space and sends it once", { timeout: 20_000 }, async t => {
@@ -459,6 +484,37 @@ test("an unreachable work host leaves an imported chat unreserved", { timeout: 2
   await assert.rejects(page.send(), { status: 503 });
   assert.equal(page.text(), "Halo?");
   assert.equal(home.db.prepare("SELECT continuation FROM lib_threads WHERE info IS NOT NULL").get().continuation, null);
+});
+
+// Drafts contain identifiers only. Both clients fetch the selected revision again at send time.
+for (const web of [false, true]) test(`a new conversation reuses an older version beside a new image (web: ${web})`, async t => {
+  const { tet } = importedHome(t);
+  const { app, host, created } = workHost(t);
+  const fileRef = { version: 1, spaceId: "personal", itemId: "item", revisionId: "first", currentRevisionId: "last",
+    origin: "file", delivery: "confirmed" };
+  const revision = { spaceId: "personal", itemId: "item", revisionId: "first" };
+  const reads = [];
+  host.config.environment.capabilities.fileDeliveryVersion = 1;
+  app.setHome(homeGrant({ ...tet, async request(call, signal) {
+    if (call.method === "openSaved") {
+      reads.push(call.params);
+      return { status: 200, data: { value: { name: "original.pdf", mime: "application/pdf", base64: "YQ==", fileRef } } };
+    }
+    const result = await tet.request(call, signal);
+    if (call.method === "catalog") Object.assign(result.data.value, { fileDeliveryVersion: 1,
+      files: [{ id: "item", spaceId: "personal", fileRef: { ...fileRef, revisionId: "last" } }] });
+    return result;
+  } }));
+  await app.refresh();
+  const view = await app.open({ id: "pick", environmentId: "laptop", spaceId: "personal" });
+  assert.equal(view.canAttachRevision, true);
+  assert.deepEqual(reads, []);
+  const image = { name: "photo.png", mime: "image/png", base64: "YQ==" };
+  await app.call("pick", "send", { text: "Compare", ...(web ? { files: [image], revisions: [revision] } :
+    { files: [image, { revision }] }) });
+  assert.deepEqual(reads, [{ id: "item", versionId: "first" }]);
+  assert.deepEqual(created[0].initialMessage.attachments.map(({ name, reuse }) => [name, reuse]),
+    [["photo.png", undefined], ["original.pdf", { itemId: "item", revisionId: "first" }]]);
 });
 
 // Catches the desktop app sending only the names of the photos it takes along from an imported chat.

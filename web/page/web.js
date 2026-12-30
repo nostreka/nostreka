@@ -2364,6 +2364,12 @@ function threadLookupOff(data, state) {
 }
 
 function threadSpaceMove(data, state) {
+  const move = threadPlacement(data, state);
+  if (!move || !state.deliveryHost || data?.fileDeliveryVersion !== 1) return move;
+  return { ...move, canAttachRevision: data.files?.some(f => f.spaceId === move.spaceId && f.fileRef?.delivery === "confirmed") };
+}
+
+function threadPlacement(data, state) {
   if (!portal || state.libraryAvailable || state.mode !== "thread" || state.recordKind) return undefined;
   if (!state.threadId && (data?.home || view.route.spaceId)) {
     return { spaceId: view.route.spaceId || "personal", spaces: data?.home ? data.spaces : state.spaces };
@@ -3108,7 +3114,12 @@ bind(async (method, params) => {
       }
       const selected = generation;
       const files = [];
+      const revisions = [];
       for (const entry of params.files || []) {
+        if (method === "send" && entry.revision) {
+          revisions.push(entry.revision);
+          continue;
+        }
         const { name, mime, file } = method !== "send" ?
           { file: entry, name: entry.name, mime: entry.type || "application/octet-stream" } : entry;
         if (active.binary) files.push({ name, mime, file });
@@ -3125,7 +3136,7 @@ bind(async (method, params) => {
       if (archive) for (const until = Date.now() + 15_000; portal.connecting() && Date.now() < until;) await pause(200);
       if (view === active && archive && !portal.replyHost(active.route.originRef)) await chooseReplyHost();
       if (view !== active) throw new DOMException("View changed", "AbortError");
-      const sent = await submit(active, method, { text, point, reply, quote, source, files, targetRunId, queue, freshContext }, call);
+      const sent = await submit(active, method, { text, point, reply, quote, source, files, ...(revisions.length && { revisions }), targetRunId, queue, freshContext }, call);
       joinInvited(active, sent);
       if (view !== active) return;
       if (archive) return openContinuation(active, sent);

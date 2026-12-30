@@ -18,6 +18,11 @@ test("v1 is optional and cannot smuggle a title or a different Space into an att
   const file = { id: "old", name: "template.pdf" };
   const legacy = attachmentRef("s1", file);
   assert.equal(legacy.fileRef.delivery, "unknown");
+  for (const state of ["pending", "failed"]) {
+    const waiting = attachmentRef("s1", { ...file, delivery: { state }, fileId: file.id, version: 1 });
+    assert.equal(waiting.fileRef.delivery, state);
+    assert.equal(waiting.fileRef.origin, "attachment");
+  }
   assert.equal(legacy.fileRef.itemId, 'legacy:["s1","attachment","old"]');
   assert.notEqual(attachmentRef("s1", { ...file, id: "copy" }).fileRef.itemId, legacy.fileRef.itemId);
   for (const change of [{ version: 2 }, { projectId: "" }, { revisionId: "" }, { delivery: "saved" }, { spaceId: "private" }])
@@ -57,6 +62,27 @@ test("old and new publications keep the old byte locator and the message revisio
     { ...example, itemId: "legacy:" + JSON.stringify(["s1", "html", first]), revisionId: first, currentRevisionId: last, origin: "html", delivery: "unknown" });
   assert.equal(renamed.fileId, draft.fileId);
   assert.equal(draft.ref.fileId, first);
+});
+
+test("only a confirmed source in this answer replaces a local link with its label", () => {
+  const thread = { id: "local", modelSelection: { model: "test" } };
+  const id = "local-" + crypto.randomUUID() + "-pdf";
+  const text = "[Here](/tmp/A.pdf) [Other](/other/A.pdf) [Web](https://example.org/A.pdf)";
+  const answer = (runId, state) => {
+    const turnItems = [{ id: "tool", type: "dynamic_tool", status: "completed", toolName: "seszat_attachment_publish",
+      runId: "one", output: { publishedFile: { id, fileId: id, version: 1, name: "A.pdf", mimeType: "application/pdf",
+        sizeBytes: 9, fileRef: { ...example, delivery: "confirmed" }, sourcePath: "/tmp/A.pdf",
+        delivery: { state, operationId: "operation-1" } } } },
+      { id: "item", type: "assistant_message", status: "completed", messageId: "answer", text, runId }]
+      .map(row => ({ ...row, threadId: thread.id, updatedAt: "2026-01-01T00:00:00Z" }));
+    return transcript({ thread, runs: [], runtimeRequests: [], messages: [], turnItems,
+      visibleTurnItems: turnItems.map(item => ({ sourceThreadId: thread.id, sourceItemId: item.id, item })) }, "host").messages;
+  };
+  const [file, response] = answer("one", "confirmed");
+  assert.equal(file.files[0].version, 1);
+  assert.equal(response.text, "Here [Other](/other/A.pdf) [Web](https://example.org/A.pdf)");
+  assert.equal(answer("two", "confirmed")[1].text, text);
+  assert.equal(answer("one", "pending")[1].text, text);
 });
 
 test("saved proof and search agree on the exact revision and hide inaccessible titles", async () => {

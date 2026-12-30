@@ -1018,6 +1018,35 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
         }
       }
     }
+    // A work host has no library grant. Only the page can read the selected bytes
+    // from the home and hand them to the host alongside the person's other uploads.
+    if (action === "call" && host.route.service === "host" &&
+        (body.method === "library" || (body.method === "send" && body.params.revisions?.length))) {
+      const [home, other] = grants("tet");
+      if (other || !home?.request || home.nav?.fileDeliveryVersion !== 1 || view.readOnly) throw ended();
+      const placement = () => {
+        const placed = view.threadId ? lastSpace(view) : undefined;
+        return placed === null ? null : placed?.parentId ?? placed?.id ?? spaceId;
+      };
+      const target = placement();
+      if (!target) throw ended();
+      const read = async (method, params) => {
+        const file = await callHome(home, view, target, method, params, signal);
+        if (views.get(data.id) !== view || host.request !== request || placement() !== target) throw ended();
+        return file;
+      };
+      if (body.method === "library") return { value: await read("library", {}) };
+      const { revisions, ...params } = body.params;
+      const files = [...params.files];
+      for (const { itemId, revisionId, spaceId } of revisions) {
+        if (target !== spaceId) throw ended();
+        const { name, mime, bytes, fileRef } = await read("openSaved", { id: itemId, versionId: revisionId });
+        if (!bytes || fileRef?.delivery !== "confirmed" || fileRef.spaceId !== target ||
+            fileRef.itemId !== itemId || fileRef.revisionId !== revisionId) throw ended();
+        files.push({ name, mime, file: new Blob([bytes], { type: mime }), reuse: { itemId, revisionId } });
+      }
+      body.params = { ...params, files };
+    }
     const ref = action === "call" && body.method === "reference" && body.params.ref;
     const link = ref?.source === "seszat" && ref.fileId === undefined;
     let value;

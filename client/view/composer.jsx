@@ -4,7 +4,7 @@ import { AppWindow, ChevronLeft, ChevronRight, FileText, Layers, MapPin, Noteboo
 import { ComposerFrame } from "../t3/ComposerFrame.jsx";
 import { ComposerPrimaryActions } from "../t3/ComposerPrimaryActions.jsx";
 import { fileLabel } from "./content.js";
-import { flash, hostError, noConfirmation, report, request, run, sendLater, t } from "./ui.js";
+import { button, dialog, el, flash, hostError, noConfirmation, report, request, run, sendLater, t } from "./ui.js";
 import { chooseSpace, currentSpace, onlySpaces } from "./spaces.js";
 import { spaceLabel } from "./integration.js";
 import { guidanceAction } from "./guidance.js";
@@ -198,6 +198,7 @@ export function Composer({ ref, state, pro, history, sent, preview, onPoint, jum
   const hasContext = !!(draft.reply || draft.quote || files.length || (draft.source && include));
   const empty = !draft.text.trim() && !hasContext;
   const destination = state.spaceMove ?? state;
+  const canAttachRevision = destination.canAttachRevision;
   const composing = tet || (!state.threadId && !state.recordKind);
   const space = composing && currentSpace(state);
   const missingSpace = composing && destination.spaceId && destination.spaceId !== "personal" && !space;
@@ -253,6 +254,26 @@ export function Composer({ ref, state, pro, history, sent, preview, onPoint, jum
   }
   function removeFile(file) {
     change({ files: files.filter(f => f.id !== file.id) });
+  }
+  async function chooseRevision() {
+    const items = await request("library");
+    const choices = el("div", "stack");
+    for (const item of items) {
+      if (item.spaceId !== destination.spaceId || item.fileRef?.delivery !== "confirmed") continue;
+      for (const version of item.versions) {
+        const name = version.name + " · " + (version.version ? "v" + version.version : new Date(version.createdAt).toLocaleString());
+        const revision = { itemId: item.id, revisionId: version.id, spaceId: item.spaceId };
+        choices.append(button(name, () => {
+          box.close();
+          const current = latest.current.files ?? [];
+          if (!current.some(f => f.revision?.revisionId === version.id && f.revision.itemId === item.id))
+            change({ files: [...current, { id: crypto.randomUUID(), name, mime: "application/octet-stream", revision }] });
+          focus();
+        }, "choice"));
+      }
+    }
+    if (!choices.childElementCount) return flash(t("No files available.", "Brak dostępnych plików."));
+    const box = dialog(t("Choose a version", "Wybierz wersję"), choices);
   }
   async function add(incoming) {
     if (blocked) return setError({ offline: t("Reconnect before attaching files.", "Połącz się ponownie, żeby dołączyć pliki.") });
@@ -530,11 +551,15 @@ export function Composer({ ref, state, pro, history, sent, preview, onPoint, jum
       onOpenPicker: () => { flushDraft(); return request("attach"); },
       alternateSend: canQueue && steer && !empty && !disabled && !problem && !unavailable ?
         () => submit(undefined, true) : undefined,
-      more: guidance ? <GuidanceButton state={state} editor={guidance} disabled={sending || choosing} /> :
+      more: (canAttachRevision || guidance || (tet && !web)) ? <>
+        {canAttachRevision && <Tool role="menuitem" icon={FileText} label={t("Choose from Files", "Wybierz z Plików")}
+          action={chooseRevision}>{t("Choose from Files", "Wybierz z Plików")}</Tool>}
+        {guidance ? <GuidanceButton state={state} editor={guidance} disabled={sending || choosing} /> :
         tet && !web ? <Tool role="menuitem" icon={AppWindow} label={t("Attach from this page", "Dołącz z tej strony")}
           action={() => { flushDraft(); return request("attachTab"); }}>
           {t("Attach from this page", "Dołącz z tej strony")}
-        </Tool> : null,
+        </Tool> : null}
+      </> : null,
     }}
     onChooseModel={showModels ? () => models.current?.open(state.autoRouting ? "modes" : "model") : undefined}
     controls={<>

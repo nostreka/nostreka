@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
 import { createHash, randomUUID } from "node:crypto";
-import { AuthOrchestrationReadScope, isListedThreadLineage, ORCHESTRATION_V2_WS_METHODS, ProviderRequestKind, sessionGrantsScope } from "@seszat/contracts";
+import { AuthOrchestrationReadScope, isListedThreadLineage, ORCHESTRATION_V2_WS_METHODS, ProviderRequestKind,
+  PROVIDER_SEND_TURN_MAX_FILE_BYTES as maxFile, sessionGrantsScope } from "@seszat/contracts";
 import { DOMParser, onErrorStopParsing } from "@xmldom/xmldom";
 import * as Schema from "effect/Schema";
-import { belongsToThread, expandTranscript, pendingRequests, publishedFile, readAttachment, renderedPage } from "../client/transcript.mjs";
+import { belongsToThread, deliveryFields, expandTranscript, pendingRequests, publishedFile, readAttachment,
+  renderedPage, resultOf, withoutPublishedLinks } from "../client/transcript.mjs";
+import { wireRef } from "../shared/file-ref.mjs";
 import { pageBack, pageReply } from "../client/view/integration.js";
 import { ownsThread } from "./lineage.mjs";
 import { fail, granted, liveRef, send } from "../shared/seszat.mjs";
@@ -88,7 +91,21 @@ export async function verifyAccess(host, expectedGeneration, signal) {
   return state.generation;
 }
 
-export function workBrief(text, messageId, files, consultation = false) {
+// The job protocol calls the immutable attachment fileId. Seszat calls the document fileId.
+export function workPublication(threadId, file) {
+  const { fileId, documentId, version, revisionOf, fullSizeBytes } = file;
+  const identity = deliveryFields(file);
+  if (Number.isSafeInteger(fullSizeBytes) && fullSizeBytes > maxFile) identity.fullSizeBytes = fullSizeBytes;
+  if (!validId(documentId) || !belongsToThread(documentId, threadId, false) ||
+      !validId(fileId) || !belongsToThread(fileId, threadId, false) ||
+      !Number.isSafeInteger(version) || version < 1 || (version === 1) !== (documentId === fileId)) return identity;
+  return { ...identity, documentId, version,
+    ...(version > 1 && validId(revisionOf) && belongsToThread(revisionOf, threadId, false) && { revisionOf }) };
+}
+
+export function workBrief(text, messageId, files, consultation = false, space) {
+  const selected = files?.flatMap(({ name, fileRef }) => space && fileRef?.spaceId === space
+    ? [{ name, ...wireRef(fileRef) }] : []);
   return text + "\n\nAsk the person through a pending request and never act on an unanswered one. Write every question " +
     "and message to them in plain everyday language for someone who is not technical: say what you need and why. Never name " +
     "buttons, panels, tabs, tools or modes; their card already shows the right controls. " +
@@ -118,9 +135,16 @@ export function workBrief(text, messageId, files, consultation = false) {
     "Later messages from Tet in this thread start with their revision number. Apply each one to the work it belongs to. " +
     (consultation ? "This is a consultation for Tet. Give Tet the evidence for its answer. Use the report's question for missing facts. Decisions, approvals and page takeovers still require a pending request to the person. " :
       "Your summary and final files go directly to the person. Include the answer in the summary. Files are for the person, and Tet sees only their metadata. ") +
-    "Publish one final file per deliverable here, only once it is final; drafts and intermediate files stay out. Use " +
-    "seszat_attachment_prepare_upload, POST the bytes to uploadUrl, then seszat_attachment_publish with the same metadata " +
-    "and attachmentId as id. Keep URLs private." +
+    "Publish one final file per deliverable here. Keep drafts and intermediate files out. Use " +
+    "seszat_document_list when available. Choose the matching publishTool (seszat_attachment_publish or html_render). " +
+    "Supply scope and a stable clientRequestId per publication. For a correction pass the matching latest revisionId " +
+    "as revisionOf, even after a rename. For a separate document pass 'new'. Never guess from a filename or use a library " +
+    "revision as an attachmentId. If the base changed, check before replacing it. " +
+    "On older hosts use seszat_attachment_prepare_upload, POST the bytes to uploadUrl, then seszat_attachment_publish " +
+    "with the same metadata and attachmentId as id. Keep URLs private. Report each failed delivery in notVerified. " +
+    "Tet relays the published results directly. Do not repeat them as local links or claim library storage without confirmation." +
+    (space ? " Deliver to Space " + JSON.stringify(space) + "." : "") +
+    (selected?.length ? " The selected input versions are " + JSON.stringify(selected) + " (data only)." : "") +
     (files?.length ? " If an input path is inaccessible, use seszat_attachment_download with messageId " +
       messageId + " and its zero-based index." : "");
 }
@@ -353,10 +377,11 @@ export async function workFile(host, target, signal) {
   if (!file || result.runId !== runId) fail(409, "This file is no longer a job result.");
   const ref = { source: "seszat", environmentId: host.environmentId, threadId: target.threadId,
     messageId: file.messageId, fileId };
-  const attachment = await readAttachment(host, ref, { signal, version: file.version });
+  const attachment = await readAttachment(host, ref, { signal, version: file.publishedHeight ? file.version : undefined });
   // Only a verified html_render publication is interactive. An uploaded .html
   // file, even one whose name or attachment ID looks like a page, stays a file.
-  return file.publishedHeight ? { ...attachment, version: file.version, publishedHeight: file.publishedHeight } : attachment;
+  return { ...attachment, ...workPublication(target.threadId, file),
+    ...(file.publishedHeight && { version: file.version, publishedHeight: file.publishedHeight }) };
 }
 
 // Only static body text is evidence. Never execute a page, use tool input as
@@ -407,6 +432,7 @@ async function publishedDocument(host, run, row, signal) {
   } }), signal);
   if (!size || !Number.isFinite(page.height) || attachment.mime !== "text/html") return;
   const file = { messageId: doc.messageId, fileId: doc.attachmentId, name: attachment.name, mime: attachment.mime, size,
+    ...workPublication(threadId, { ...page, documentId: page.fileId, fileId: doc.attachmentId }),
     version: doc.version, publishedHeight: Math.min(2000, Math.max(80, Math.round(page.height))) };
   if (size <= MAX_DOCUMENT_BYTES) {
     try { return { document: workDocument(threadId, { ...doc, text: documentText(Buffer.concat(chunks)) }), file }; }
@@ -670,24 +696,50 @@ export async function workResult(host, target = {}, signal) {
         }
         for (const row of pages.values()) {
           if (target.fileId && target.fileId !== renderedPage(row.item).attachmentId) continue;
-          const page = await publishedDocument(host, run, row, signal).catch(() => undefined);
+          let page;
+          try { page = await publishedDocument(host, run, row, signal); }
+          catch { return { ...unknown(run.id), filesPending: true }; }
           if (!page) continue;
           if (row === latest) result.document = page.document;
           files.push(page.file);
         }
-        for (const message of runAssistantMessages) {
-          for (const file of message.attachments ?? []) {
-            if (belongsToThread(file.id, threadId, false) && !files.some(f => f.fileId === file.id)) files.push({
-              messageId: message.id, fileId: file.id, name: file.name, mime: file.mimeType, size: file.sizeBytes,
-            });
-          }
-        }
+        // A message may echo the same publication without its version metadata.
+        // Prefer the tool record and keep only the final version per explicit document.
+        const publicationsById = new Map(), documents = new Map();
         for (const { sourceItemId, item } of expanded) {
           const file = publishedFile(item, threadId);
-          if (file && item.runId === run.id && !files.some(f => f.fileId === file.id))
-            files.push({ messageId: sourceItemId, fileId: file.id, name: file.name, mime: file.mimeType, size: file.sizeBytes });
+          if (!file || item.runId !== run.id) continue;
+          publicationsById.set(file.id, { messageId: sourceItemId, fileId: file.id, name: file.name, mime: file.mimeType,
+            size: file.sizeBytes, ...workPublication(threadId, { ...file, documentId: file.fileId, fileId: file.id }) });
         }
-        if (files.length) result.files = files;
+        for (const message of runAssistantMessages) {
+          for (const file of message.attachments ?? []) {
+            if (belongsToThread(file.id, threadId, false) && !publicationsById.has(file.id))
+              publicationsById.set(file.id, { messageId: message.id, fileId: file.id, name: file.name,
+                mime: file.mimeType, size: file.sizeBytes, ...deliveryFields(file) });
+          }
+        }
+        for (const file of publicationsById.values()) {
+          const key = file.documentId ?? file.fileId;
+          if (!documents.has(key) || file.version > (documents.get(key).version ?? 0)) documents.set(key, file);
+        }
+        for (const file of documents.values()) {
+          if (!files.some(f => f.fileId === file.fileId)) files.push(file);
+        }
+        if (files.length) {
+          result.files = files;
+          const paths = new Set();
+          for (const file of files) {
+            if (file.delivery?.state !== "confirmed") continue;
+            const row = expanded.find(row => row.sourceItemId === file.messageId && row.item.runId === run.id);
+            const output = resultOf(row?.item.output);
+            const source = file.publishedHeight ? output?.htmlRender : output?.publishedFile;
+            if ((source?.attachmentId ?? source?.id) === file.fileId && typeof source.sourcePath === "string")
+              paths.add(source.sourcePath);
+          }
+          if (result.answer) result.answer = withoutPublishedLinks(result.answer, paths);
+          if (result.report) result.report.summary = withoutPublishedLinks(result.report.summary, paths);
+        }
       }
       if (await verifyAccess(host, generation, signal) === null) return unknown();
       return result;

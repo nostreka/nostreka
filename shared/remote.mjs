@@ -156,6 +156,14 @@ function fileStream() {
   };
 }
 
+function selection({ reuse, fileRef }) {
+  const ref = fileRef?.delivery === "confirmed" ? fileRef : reuse;
+  if (!ref) return {};
+  const { itemId, revisionId } = ref;
+  if (typeof itemId !== "string" || typeof revisionId !== "string") throw new Error("Invalid revision.");
+  return { reuse: { itemId, revisionId } };
+}
+
 // Files on one request arrive in declaration order. A write completes only
 // when the corresponding HTTP body reader pulls the authenticated bytes.
 export function receiveFiles(metadata, signal) {
@@ -163,12 +171,12 @@ export function receiveFiles(metadata, signal) {
   if (!Array.isArray(metadata) || metadata.length > 100) throw new Error("Invalid attachments.");
   let total = 0;
   const streams = [];
-  const files = metadata.map(({ name, mime, size, base64, path }) => {
+  const files = metadata.map(({ name, mime, size, base64, path, reuse }) => {
     if (path !== undefined || base64 !== undefined || !Number.isSafeInteger(size) || size < 0 ||
         size > maxFile || (total += size) > 56 * 1024 * 1024) throw new Error("Invalid attachment.");
     const stream = fileStream();
     streams.push(stream);
-    return { name, mime, size, stream: stream.readable };
+    return { name, mime, size, ...selection({ reuse }), stream: stream.readable };
   });
   let index = 0, received = 0;
   signal.addEventListener("abort", () => {
@@ -248,9 +256,9 @@ export function homeGrant(tet, native = false, guidance) {
     if ((method === "writeMatter" || (!tet.request && (method === "sendTet" || method === "respondTet"))) &&
         params.files?.some(file => file.stream instanceof ReadableStream)) {
       const files = [];
-      for (const { name, mime, stream } of params.files) {
+      for (const { name, mime, stream, reuse } of params.files) {
         const parts = Readable.fromWeb(stream, { signal }).setEncoding("base64");
-        files.push({ name, mime, base64: (await parts.toArray()).join("") });
+        files.push({ name, mime, ...selection({ reuse }), base64: (await parts.toArray()).join("") });
       }
       params = { ...params, files };
     }
@@ -721,7 +729,7 @@ export async function remote(channel) {
       }
       const files = binary && ["sendTet", "respondTet", "writeMatter"].includes(call.method) && call.params?.files;
       if (!files?.length) return exchange({ call }, signal);
-      const metadata = files.map(({ name, mime, base64 }) => ({ name, mime, size: Buffer.byteLength(base64, "base64") }));
+      const metadata = files.map(file => ({ name: file.name, mime: file.mime, ...selection(file), size: Buffer.byteLength(file.base64, "base64") }));
       return exchange({ call: { ...call, params: { ...call.params, files: metadata } } }, signal, null, files);
     }
     return { tet: { owner, homeEnvironmentId, remote: true, guidance: tet.guidance === true, request, hostLoad, transport: () => channelTransport(channel) } };

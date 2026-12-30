@@ -51,13 +51,14 @@ export async function attach(home, hostOnly, environmentId, ended, { ownerLibrar
   } finally { clearTimeout(timer); }
 }
 
-export function upload({ name, mime, base64, path, stream, size }) {
+export function upload({ name, mime, base64, path, stream, size, reuse }) {
   if (path !== undefined || typeof name !== "string" || !name || name.length > 255 || /[\\/\p{Cc}]/u.test(name) ||
       typeof mime !== "string" || mime.length > 255 || /[\p{Cc}]/u.test(mime)) fail(400, "Invalid file upload.");
-  if (stream instanceof ReadableStream) return { name, mime, size, stream };
+  const selection = reuse ? { reuse: { itemId: reuse.itemId, revisionId: reuse.revisionId } } : {};
+  if (stream instanceof ReadableStream) return { name, mime, size, stream, ...selection };
   if (typeof base64 !== "string" || Buffer.byteLength(base64, "base64") > 50 * 1024 * 1024 ||
       !canonicalBase64(base64)) fail(400, "Invalid file upload.");
-  return { name, mime, base64 };
+  return { name, mime, base64, ...selection };
 }
 
 function changes(before, next) {
@@ -315,7 +316,7 @@ export function connect({ hosts, tet, storageHosts, standaloneLibrary, remote = 
     const waiting = thread?.workState == null ? thread?.pendingRuntimeRequest : thread.workState === "waiting";
     const inbox = { contact, unread: catalog?.unread ?? 0, notices: catalog?.notices, waitingJobs: catalog?.waitingJobs,
       integrationActions: catalog?.integrationActions?.filter(a => a.origin),
-      integrationSignIns: catalog?.integrationSignIns, lookupOff: catalog?.lookupOff,
+      integrationSignIns: catalog?.integrationSignIns, fileDeliveryVersion: catalog?.fileDeliveryVersion, lookupOff: catalog?.lookupOff,
       taskLinks: catalog?.taskLinks, decisions: catalog?.decisions, decisionsPartial: catalog?.decisionsPartial,
       contactWaiting: waiting ?? catalog?.contactWaiting, contactPresence: catalog?.contactPresence };
     if (homeOnly) return { environments: [], threads: [], home: !!catalog, homeId: catalog?.homeEnvironmentId, ...inbox,

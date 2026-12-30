@@ -711,7 +711,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
   }
   function messageFiles(v, message) {
     const files = message.eventId && same(message.ref, v.ref) && contactWork(v)?.files[message.eventId];
-    return files ? files.map(({ id, name, mime, fileRef }) => ({ id, name, mime, fileRef, ref: { ...message.ref, fileId: id } })) : message.files;
+    return files ? files.map(({ id, name, mime, fileRef, delivery, fullSizeBytes }) => ({ id, name, mime, fileRef, delivery, fullSizeBytes, ref: { ...message.ref, fileId: id } })) : message.files;
   }
   // A card's result files come with the card. The home keeps them under its result ID.
   function matterFiles(v, matter) {
@@ -913,6 +913,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       if (!tab || tab.remoteBrowserState === "expired" || tab.openedAt !== v.viewer.tab.openedAt ||
           tab.sessionThreadId !== v.viewer.tab.sessionThreadId) stopViewer(v);
     }
+    const deliveryHost = host?.config?.environment?.capabilities?.fileDeliveryVersion === 1;
     const projectId = v.ref && live.projectId !== undefined ? live.projectId : v.projectId;
     const chosen = choiceFor(v, host);
     const commandRow = v.mode === "thread" && !v.threadTab && v.ref && granted(host) &&
@@ -927,6 +928,10 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       ...live, ...v.panel, inspectable: inspectable || connectedTab, workLog: inspectable ? live.workLog : undefined, canFork: owner,
       pullRequests: v.mode === "thread" && !v.threadTab ? current?.pullRequests : undefined,
       threadTabs, threadTab: v.threadTab, parentThreadId: v.parentThreadId, nativeTabs: !!native, jobThreads: jobThreads || undefined,
+      deliveryHost,
+      canAttachRevision: catalog?.fileDeliveryVersion === 1 && !homeOffline &&
+        (v.mode === "tet" || deliveryHost) &&
+        catalog.files?.some(f => f.spaceId === spaceId && f.fileRef?.delivery === "confirmed"),
       readRevision: threadRead(v)?.revision, fileSearch: canSearchFiles(v) || undefined, dictation: v.lastDictation || undefined,
       matters,
       helper: direct(v) && !homeOffline ? catalog?.assignments.find(a => a.spaceId === spaceId && same(a.ref, v.ref))?.helper : undefined,
@@ -1196,7 +1201,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       const { files, ...rest } = data;
       keep(rest);
       if (files && (files.length || v.documents)) {
-        const refs = rest.messages.flatMap(message => message.files).filter(file => file.version).map(file => file.ref);
+        const refs = rest.messages.flatMap(message => message.files).filter(file => file.publishedHeight).map(file => file.ref);
         const documents = { environmentId: v.environmentId, threadId: id, files, refs };
         const signature = JSON.stringify(documents);
         if (signature !== v.documents) {
@@ -1217,7 +1222,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       v.resume = undefined;
       pre.listener = handle;
       if (pre.files) {
-        const refs = (pre.live.messages ?? []).flatMap(message => message.files).filter(file => file.version).map(file => file.ref);
+        const refs = (pre.live.messages ?? []).flatMap(message => message.files).filter(file => file.publishedHeight).map(file => file.ref);
         const documents = { environmentId: v.environmentId, threadId: id, files: pre.files, refs };
         v.documents = JSON.stringify(documents);
         emit("documents", documents);
@@ -2038,7 +2043,15 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     const view = state(v);
     if (v.outbox.sending || v.outbox.checking || view.readOnly || v.mode === "spaces") fail(409, "This view cannot send now.");
     const text = asking ? input.question : input.text ?? "";
-    const { source, quote, files = [], targetRunId } = input;
+    const { source, quote, targetRunId } = input;
+    const files = [...(input.files ?? []), ...(input.revisions ?? []).map(revision => ({ revision }))];
+    for (const entry of files) {
+      if (!entry.revision) continue;
+      const { itemId, revisionId, spaceId } = entry.revision;
+      if (!view.canAttachRevision || spaceId !== currentSpace(v) || typeof revisionId !== "string" || !revisionId ||
+          !catalog.files.some(f => f.id === itemId && f.spaceId === spaceId && f.fileRef?.delivery === "confirmed"))
+        fail(409, "This version is no longer available here.");
+    }
     const reply = replySelection(input.reply);
     if (input.reply != null && (!v.ref || !reply)) fail(400, "Select a message to reply to.");
     const steering = targetRunId !== undefined;
@@ -2151,7 +2164,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
         for (const { ref } of v.prefix.contextFiles ?? []) attachments.push(await file({ ref, spaceId }));
       }
       for (const entry of files) {
-        attachments.push(entry.ref ? await file({ ref: visibleFile(v, entry.ref).ref, spaceId }) :
+        attachments.push(entry.revision ? await selectedRevision(spaceId, entry.revision) : entry.ref ? await file({ ref: visibleFile(v, entry.ref).ref, spaceId }) :
           await pickedFile(entry, !contact && !archive));
       }
       check();
@@ -2368,9 +2381,18 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     // Reconnecting starts the next attempt at once. This one is for a connection that stays up and still fails.
     going.timer = setTimeout(() => void leave(key), Math.min(30_000, 1000 * 2 ** going.failures)).unref();
   }
+  async function selectedRevision(spaceId, { itemId, revisionId, spaceId: original }) {
+    if (original !== spaceId) fail(409, "This version is in another Space.");
+    const result = await file({ spaceId, item: { id: itemId, versionId: revisionId } });
+    const ref = result.fileRef;
+    if (ref?.delivery !== "confirmed" || ref.spaceId !== spaceId || ref.itemId !== itemId || ref.revisionId !== revisionId)
+      fail(409, "This version is no longer available here.");
+    return result;
+  }
+
   async function waitingUploads({ files, spaceId }) {
     const uploads = [];
-    for (const entry of files) uploads.push(entry.ref ? await file({ ref: entry.ref, spaceId }) :
+    for (const entry of files) uploads.push(entry.revision ? await selectedRevision(spaceId, entry.revision) : entry.ref ? await file({ ref: entry.ref, spaceId }) :
       await pickedFile(entry).catch(error => fail(error.status ?? 409, error.status ? error.message : "This attachment is unavailable.")));
     return uploads;
   }

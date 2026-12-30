@@ -1227,7 +1227,7 @@ export class Connect {
     this.#authorize({ manager, until });
     await this.#recordSystem().catch(() => {});
     if (fleet.installed && !this.#credentials.web && !this.#credentials.mobile) {
-      await this.#attestDesktop(status, () => requireValid(this.#fleet === fleet, 403)).catch(() => {});
+      await this.#renewAccess(status, () => requireValid(this.#fleet === fleet, 403)).catch(() => {});
     }
     return { changed, ...this.#fleetView(status) };
   }
@@ -1911,7 +1911,64 @@ export class Connect {
       const vault = { owner: manager.id, hosts: fleet.hosts, devices: fleet.devices, key: fleet.key, salt: fleet.salt, previous: fleet.previous };
       this.#fleet = { owner: manager.id, hosts: scope, web, edits: web ? new Map() : undefined, vault };
     }
-    return this.status(undefined, web ? { sessionManage: 1 } : {});
+    const result = await this.status(undefined, web ? { sessionManage: 1 } : {});
+    if (scoped || desktop) await this.routes(result).then(routes => this.#settleNeeds(result, routes)).catch(() => {});
+    return result;
+  }
+
+  // What this device lacks until somebody types the passphrase, for example after an update that changed how
+  // computers grant access. Automatic unlock and saved sessions can't grant. Every client shows these reasons
+  // and asks for the passphrase, and typing it for anything else settles them too. A new reason needs a line
+  // here, its repair where access is granted and its words in the clients.
+  #needs(status, routes, vault = this.#vault) {
+    const fleet = this.#fleet, self = status.devices?.find(d => d.id === this.id);
+    if (!fleet || !self || self.pending || self.blocked) return [];
+    const session = !!fleet.web || this.#credentials.mobile === true;
+    const needs = [];
+    if (fleet.installed) {
+      for (const r of routes) {
+        if (r.service === "host" && r.side === "device" && r.desktop !== true &&
+            fleet.hosts.some(h => h.id === r.host)) needs.push("tabs " + r.host);
+      }
+    }
+    // A saved session knows only its own scope, so it looks for what its computers offer beyond that.
+    const missing = vault
+      ? this.#missing(status, self, { web: !!fleet.web, session, desktop: fleet.installed === true }).selected
+      : fleet.hosts.flatMap(({ id: host }) => ["host", "storage"].map(service => ({ host, service })))
+        .filter(({ host, service }) => status.devices.some(d => d.id === host && d.operator && !d.pending && !d.blocked &&
+          d.approvedBy === fleet.owner && serves(d.services, service)) &&
+          !status.routes?.some(r => r.device === this.id && r.host === host && r.service === service));
+    for (const { host, service } of missing) needs.push(`access ${host} ${service}`);
+    return needs;
+  }
+
+  phraseNeeds(status, routes) {
+    const { settledNeeds = [] } = this.#credentials;
+    return [...new Set(this.#needs(status, routes).filter(n => !settledNeeds.includes(n)).map(n => n.split(" ")[0]))];
+  }
+
+  // Whatever is still missing right after the passphrase, such as a role taken from this device or an older
+  // Connect server, would not change by typing it again.
+  #settleNeeds(status, routes) {
+    const session = this.#fleet.vault || this.#fleet.web || this.#credentials.mobile === true;
+    const needs = [...this.#needs(status, routes), ...(session ? this.#needs(status, routes, null) : [])];
+    if (needs.length) this.#credentials.settledNeeds = [...new Set(needs)];
+    else delete this.#credentials.settledNeeds;
+  }
+
+  async #renewAccess(status, check) {
+    const manager = this.#manager, target = status.devices.find(d => d.id === this.id);
+    const { selected } = this.#missing(status, target, { desktop: true });
+    for (const service of selected) {
+      const route = await manager.#route(status.devices, target, service);
+      check();
+      await manager.#request("grant", route);
+    }
+    await this.#attestDesktop(status, check, selected);
+    const next = await this.status();
+    const routes = await this.routes(next);
+    check();
+    this.#settleNeeds(next, routes);
   }
 
   // Replace host routes from before Connect attested installed browsers. Without that mark a computer keeps
@@ -2174,7 +2231,9 @@ export class Connect {
     }).filter(h => h.services.length || h.manage);
     fleet.hosts = scope;
     const nextStatus = await this.status(signal, web ? { sessionManage: 1 } : {});
-    return web ? this.approvedWebRoutes(nextStatus) : this.routes(nextStatus);
+    const routes = await (web ? this.approvedWebRoutes(nextStatus) : this.routes(nextStatus));
+    this.#settleNeeds(nextStatus, routes);
+    return routes;
   }
 
   // An installed manager reviews the legacy pins once. Directory routes can

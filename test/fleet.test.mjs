@@ -1881,7 +1881,7 @@ test("peer review excludes unavailable computers and refreshes after a stale cho
   await owner.confirmFleet(phrase);
   await assert.rejects(owner.saveFleetRoles({ reviewPeers, enabled: true }), { status: 409 });
   assert.deepEqual((await owner.refreshFleet()).roles.reviewPeers, [pins[0].id, unlisted.id]);
-  assert.equal(routes.length, 0);
+  assert.ok(!routes.some(r => r.service === "peer"));
 });
 
 // Refreshing the list must not dismiss a failed grant before a manager retries it.
@@ -2684,7 +2684,9 @@ test("typing the passphrase in an open Fleet attests a browser that unlocks auto
   assert.ok(sync.fleet);
   const [before] = await hostRoutes();
   assert.equal(before.desktop, undefined);
-  assert.equal(sync.tabsNeedPhrase, true);
+  assert.deepEqual([...sync.phraseNeeds], ["tabs"]);
+  await sync.dismissPhraseNeeds();
+  assert.deepEqual([[...sync.phraseNotice], [...sync.phraseNeeds]], [[], ["tabs"]]);
   assert.equal(sync.desktopHost(before.id), undefined);
 
   await sync.confirmFleet(phrase);
@@ -2692,7 +2694,59 @@ test("typing the passphrase in an open Fleet attests a browser that unlocks auto
   assert.equal(after.length, 1);
   assert.equal(after[0].desktop, true);
   assert.equal(sync.desktopHost(after[0].id), host.id);
-  assert.equal(sync.tabsNeedPhrase, false);
+  assert.deepEqual([...sync.phraseNeeds], []);
+});
+
+// Saved sessions and automatic unlock can't take what a computer starts to offer after an update.
+test("every client asks for the passphrase once when its computers offer something new", async t => {
+  const { origin, host, phrase, routes, info } = await fleet(t, ["host", "storage"]);
+  const clients = {};
+  for (const kind of ["mobile", "web", "installed"]) {
+    const client = await Connect.begin(origin, kind);
+    let remembered;
+    await client.unlockFleet(phrase, undefined,
+      kind === "installed" ? { installed: true, remember: key => { remembered = key; } } : {});
+    await client.allowFleet({ recipient: client.id, ...(kind !== "installed" && { [kind]: true }) });
+    const hosts = kind === "installed" ? null : (kind === "web" ? client.webProfile() : client.mobileProfile()).hosts;
+    clients[kind] = { remembered, credentials: client.credentials(), hosts };
+  }
+  const resume = async (kind, old) => {
+    const { credentials, hosts, remembered } = clients[kind];
+    const client = await Connect.restore(credentials);
+    if (kind === "installed") await client.unlockFleet(undefined, undefined, { installed: true, remembered });
+    else await client[kind === "web" ? "resumeWeb" : "resumeMobile"](
+      old ? hosts.map(h => ({ ...h, services: ["host"] })) : hosts);
+    return client;
+  };
+  const ask = async client => {
+    const status = await client.status();
+    return client.phraseNeeds(status, await client.routes(status));
+  };
+  for (const kind of Object.keys(clients)) {
+    const { id } = await Connect.restore(clients[kind].credentials);
+    assert.deepEqual(await ask(await resume(kind)), [], kind);
+    // The grants of an older version did not have this service.
+    routes.splice(routes.findIndex(r => r.device === id && r.service === "storage"), 1);
+    const client = await resume(kind, true);
+    assert.deepEqual(await ask(client), ["access"], kind);
+    if (kind === "installed") await client.confirmFleet(phrase);
+    else await client[kind === "web" ? "confirmWeb" : "confirmMobile"](phrase);
+    assert.ok(routes.some(r => r.device === id && r.host === host.id && r.service === "storage"), kind);
+    assert.deepEqual(await ask(client), [], kind);
+  }
+
+  // An older Connect server keeps the old route, so the passphrase would change nothing the next time either.
+  const old = await Connect.begin(origin, "Old");
+  await old.unlockFleet(phrase);
+  await old.allowFleet({ recipient: old.id });
+  await old.unlockFleet(phrase, undefined, { installed: true });
+  assert.deepEqual(await ask(old), ["tabs"]);
+  info.keepsRoutes = true;
+  await old.confirmFleet(phrase);
+  assert.deepEqual(await ask(old), []);
+  const later = await Connect.restore(old.credentials());
+  await later.unlockFleet(phrase, undefined, { installed: true });
+  assert.deepEqual(await ask(later), []);
 });
 
 test("a standing choice travels only on the scoped subscription and never retries a dropped stream", async () => {

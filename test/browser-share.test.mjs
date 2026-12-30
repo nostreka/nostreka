@@ -58,7 +58,7 @@ function windowWithTab(remote, broker = async () => true) {
   const frame = { environmentId, ...(remote && { browserId: "browser" }) };
   const prefs = new Map(), subscriptions = [];
   const fleet = { owner: "owner", recipient: "desktop" };
-  const sync = { fleet, desktopHost: id => id === "attested" ? "computer" : undefined };
+  const sync = { fleet, phraseNeeds: [], desktopHost: id => id === "attested" ? "computer" : undefined };
   const opened = [];
   const sandbox = {
     openSettings: (_, section) => opened.push(section),
@@ -473,7 +473,7 @@ test("a shared tab reads and controls visible frames under one revocable permiss
 test("a shared tab refused for want of the passphrase says so and opens Fleet", async () => {
   const { api, sync, owner, drop, choose, opened, turn } = windowWithTab(true);
   owner.routeId = "old";
-  sync.tabsNeedPhrase = true;
+  sync.phraseNeeds = ["tabs"];
   sync.refuses = true;
   drop();
   await setImmediate();
@@ -482,7 +482,8 @@ test("a shared tab refused for want of the passphrase says so and opens Fleet", 
   await choose("Enter passphrase");
   assert.deepEqual(opened, ["fleet"]);
   // The upgraded route connects the same tab by itself.
-  sync.tabsNeedPhrase = sync.refuses = false;
+  sync.phraseNeeds = [];
+  sync.refuses = false;
   owner.routeId = "attested";
   await turn("run");
   assert.equal(api.browserAccess("remote", "thread").failed, false);

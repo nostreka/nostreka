@@ -43,7 +43,7 @@ import { locale, polish as pl, t } from "./NostrekaLanguage.sys.mjs";
 import { acceptPromptLinks, maxPrompt, retryPromptLinks } from "./NostrekaLinks.sys.mjs";
 import { installShortcuts } from "./NostrekaShortcuts.sys.mjs";
 import { installMenu, menuAction } from "./NostrekaMenu.sys.mjs";
-import { snoozeChoices, allSpaces, jobKey, jobRequest, pageBackText, pageNeed, pageRequestOf, sees, spaceActivity, spaceLabel, waitingBySpace } from "./NostrekaIntegration.sys.mjs";
+import { snoozeChoices, allSpaces, jobKey, jobRequest, pageBackText, pageNeed, pageRequestOf, phraseReason, sees, spaceActivity, spaceLabel, waitingBySpace } from "./NostrekaIntegration.sys.mjs";
 import { updateNotifications } from "./NostrekaNotifications.sys.mjs";
 import { guidanceRevokedTopic, statusTopic, sync } from "./NostrekaSync.sys.mjs";
 import { guidanceAccess } from "./NostrekaGuidance.sys.mjs";
@@ -954,6 +954,7 @@ function updateGuidanceAccess(_subject, topic, grant) {
   }
 }
 Services.obs.addObserver(updateGuidanceAccess, statusTopic);
+Services.obs.addObserver(() => { for (const win of windows) updatePhraseNotice(win); }, statusTopic);
 // An empty thread list says whether Connect is still connecting or unreachable.
 Services.obs.addObserver(() => {
   for (const win of windows) {
@@ -4728,6 +4729,24 @@ const connectAction = {
   extraPayload: { prettyName: t("Connect your devices", "Połącz urządzenia") },
 };
 
+// Only the passphrase can finish some updates, and automatic unlock never asks for it. Say so on the page the
+// person looks at. Fleet has the field.
+const phraseNotices = new WeakMap();
+function updatePhraseNotice(win) {
+  const tab = win.gBrowser.selectedTab, shown = phraseNotices.get(win);
+  const text = !isSettings(tab) && tab.linkedPanel ? phraseReason(sync.phraseNotice, t) : "";
+  if (shown?.tab === tab && shown.text === text) return;
+  shown?.bar.remove();
+  phraseNotices.delete(win);
+  if (!text) return;
+  const bar = browserNotice(tab, text, [
+    [t("Enter passphrase", "Wpisz frazę"), () => openSettings(win, "fleet")],
+    [t("Later", "Później"), () => { sync.dismissPhraseNeeds().catch(error => { console.error(error); }); }],
+  ]);
+  bar.setAttribute("role", "status");
+  phraseNotices.set(win, { tab, text, bar });
+}
+
 function browserReason(owner, threadId) {
   if (!owner?.ready || hostFor(owner.environmentId) !== owner) return "offline";
   const thread = owner.threads.get(threadId);
@@ -5431,6 +5450,7 @@ export function initWindow(win) {
     }, true);
     win.addEventListener("TabSelect", () => {
       updateAddress(win);
+      updatePhraseNotice(win);
       const tab = win.gBrowser.selectedTab;
       const view = viewFor(tab);
       if (view) {

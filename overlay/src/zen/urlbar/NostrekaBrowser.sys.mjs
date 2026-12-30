@@ -330,7 +330,7 @@ function showControls(item) {
       : (pl ? "Agent ma podgląd" : "Agent can view");
     if (group.connecting || item.checkpoint) label = pl ? "Łączę…" : "Connecting…";
     else if (!owner.ready || group.failed) {
-      const locked = owner.ready && sync.tabsNeedPhrase && !sync.desktopHost(owner.browserRouteId ?? owner.routeId);
+      const locked = owner.ready && sync.phraseNeeds.includes("tabs") && !sync.desktopHost(owner.browserRouteId ?? owner.routeId);
       label = locked ? (pl ? "Potrzebna fraza Floty" : "Fleet passphrase needed") : (pl ? "Brak połączenia" : "Disconnected");
       if (locked) buttons.push([pl ? "Wpisz frazę" : "Enter passphrase",
         () => openSettings(tab.ownerDocument.defaultView, "fleet")]);

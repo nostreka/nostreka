@@ -6,6 +6,7 @@ import { showNotifications } from "./notifications.js";
 import { passphraseField, phoneBiometryLabel, phraseUnchecked, qrSvg } from "./ui.js";
 
 const { phrase } = ChromeUtils.importESModule("resource:///modules/NostrekaConnect.sys.mjs");
+const { phraseReason } = ChromeUtils.importESModule("resource:///modules/NostrekaIntegration.sys.mjs");
 const { guidanceAccess, manageGuidance } = ChromeUtils.importESModule("resource:///modules/NostrekaGuidance.sys.mjs");
 const Nostreka = ChromeUtils.importESModule("resource:///modules/Nostreka.sys.mjs");
 const { agentTabsAllowed, setAgentTabsAllowed } = ChromeUtils.importESModule("resource:///modules/NostrekaBrowser.sys.mjs");
@@ -432,15 +433,13 @@ export function start(mark) {
       ? t("We don’t know if the passphrase changed. Enter the new one. If it doesn’t match, enter the previous one.",
         "Nie wiadomo, czy fraza się zmieniła. Wpisz nową. Jeśli nie pasuje, wpisz poprzednią.")
       : t("Unlock to see computer names, roles and sessions.", "Odblokuj Flotę, aby zobaczyć nazwy komputerów, role i sesje.")));
-    const tabs = !changed && sync.tabsNeedPhrase;
+    const why = !changed && phraseReason(sync.phraseNeeds, t);
     message("reminderTitle", changed ? t("Fleet passphrase was changed", "Fraza Floty została zmieniona")
-      : tabs ? t("Let agents use the tabs you share", "Pozwól agentom korzystać z udostępnionych kart")
+      : why ? t("Enter your Fleet passphrase", "Wpisz frazę Floty")
       : t("Check your Fleet passphrase", "Sprawdź frazę Floty"));
-    message("reminderHint", changed ? t("Enter the new one.", "Wpisz nową.") : tabs ? t(
-      "Enter your Fleet passphrase once. Your computers will then accept tabs from this browser.",
-      "Wpisz raz frazę Floty. Twoje komputery zaczną wtedy przyjmować karty z tej przeglądarki.") : t("Enter it from your saved copy. You need it to add a new device.",
+    message("reminderHint", changed ? t("Enter the new one.", "Wpisz nową.") : why || t("Enter it from your saved copy. You need it to add a new device.",
       "Wpisz ją ze swojego zapisu. Bez niej nie dodasz nowego urządzenia."));
-    get("dismissPhrase").hidden = !!changed || tabs;
+    get("dismissPhrase").hidden = !!changed || !!why;
     if (get("currentHint")) message("currentHint", changed || "");
   }
 
@@ -1856,7 +1855,7 @@ export function start(mark) {
       .filter(h => h.services.includes("host") && !sync.devices.some(d => d.id === h.id && d.blocked))
       .map(h => fleet.devices[h.id]?.computer ?? h.id)) : null;
     get("soloHostNote").hidden = !fleet || agentComputers.size !== 1;
-    const changed = !!sync.passphraseChanged, ask = !!fleet && (due || changed || sync.tabsNeedPhrase);
+    const changed = !!sync.passphraseChanged, ask = !!fleet && (due || changed || sync.phraseNeeds.length > 0);
     if (fleet && !busy) {
       if (sync.passphraseUnsure && !newFleet.page) changeResult("unsure");
       else if (!sync.passphraseUnsure && newFleet.page === "unsure") forgetNewFleet();
@@ -5240,7 +5239,7 @@ export function start(mark) {
       if (pairFleet && !get("hostRoles").hidden) return get("hostRoles").querySelector("h2, p")?.textContent;
       if (sync.passphraseChanged) return t("Enter the new Fleet passphrase", "Wpisz nową frazę Floty");
       if (pairFleet && sync.passphraseUnsure) return t("Check if the passphrase changed", "Sprawdź, czy fraza się zmieniła");
-      if (pairFleet && sync.tabsNeedPhrase) return t("Let agents use the tabs you share", "Pozwól agentom korzystać z udostępnionych kart");
+      if (pairFleet && sync.phraseNeeds.length) return t("Enter your Fleet passphrase", "Wpisz frazę Floty");
       if (pairFleet && sync.phraseCheck.due) return t("Check your Fleet passphrase", "Sprawdź frazę Floty");
     },
     integrations() {

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { button, date, dialog, el, icon, locale, passphraseField, phoneBiometryLabel, phraseUnchecked, relTime, t, untilDate } from "./ui.js";
 import { showHosts, showNewFleet } from "./new-fleet.js";
+import { phraseReason } from "./integration.js";
 import { addonText } from "./computer-settings.js";
 import { webAddons } from "./web-addons.js";
 
@@ -211,7 +212,7 @@ export function webFleet({ fleet, computers: managed, openComputerSettings, init
   let noticeText = "";
   let driftText = "";
   let contactsState = { loaded: false, loading: false, error: false, items: [] };
-  let step = initialStep || "list"; // "list" | "add-choose" | "add-host" | "add-browser" | "move" | "notme" | "restore" | "lost" | "device" | "devask" | "blocked" | "lostphrase" | "fresh"
+  let step = initialStep && initialStep !== "phrase" ? initialStep : "list"; // "list" | "add-choose" | "add-host" | "add-browser" | "move" | "notme" | "restore" | "lost" | "device" | "devask" | "blocked" | "lostphrase" | "fresh"
   let addWizard = null;
   let moveAbort = null;
   let blockPoll = null; // { id, abort: AbortController }
@@ -374,7 +375,7 @@ export function webFleet({ fleet, computers: managed, openComputerSettings, init
   async function unlockNow() {
     const res = await passphraseModal(fleet, box, signal, {
       title: t("Unlock Fleet", "Odblokuj Flotę"),
-      description: t("See your computers and sessions, and reach newly added computers. You can change access for 30 minutes.",
+      description: phraseReason(fleet.phraseNeeds?.() ?? [], t) || t("See your computers and sessions, and reach newly added computers. You can change access for 30 minutes.",
         "Zobacz swoje komputery i sesje oraz uzyskaj dostęp do nowo dodanych komputerów. Przez 30 minut możesz zmieniać uprawnienia."),
     });
     if (!res) return;
@@ -1103,11 +1104,11 @@ export function webFleet({ fleet, computers: managed, openComputerSettings, init
       const unknownApprovedHost = dirDevices.some(d => d.operator && !d.pending && !d.blocked &&
         !d.services?.includes("browser") && !knownNames.has(d.id));
       content.append(el("div", "fleet-banner row wrap",
-        el("span", "grow", unknownApprovedHost
+        el("span", "grow", phraseReason(fleet.phraseNeeds?.() ?? [], t) || (unknownApprovedHost
           ? t("A new computer is available. Unlock Fleet to use it here.",
             "Dostępny jest nowy komputer. Odblokuj Flotę, żeby z niego korzystać.")
           : t("Unlock Fleet to manage computers, roles and sessions.",
-            "Odblokuj Flotę, żeby zarządzać komputerami, rolami i sesjami.")),
+            "Odblokuj Flotę, żeby zarządzać komputerami, rolami i sesjami."))),
         button(t("Unlock Fleet", "Odblokuj Flotę"), unlockNow, "primary")));
     }
 
@@ -1733,4 +1734,5 @@ export function webFleet({ fleet, computers: managed, openComputerSettings, init
 
   render();
   void reload();
+  if (initialStep === "phrase") void unlockNow();
 }

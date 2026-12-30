@@ -4917,8 +4917,8 @@ async function deleteThread(entry, { files, pending }) {
     throw Object.assign(new Error("This thread changed."), { userSafe: true });
   const { deleted, kept, failed } = await broker("deleteThread", { environmentId: owner.environmentId, threadId, files, pending });
   closeSettled(owner, thread, { includeInspectors: true, skipSessionStore: true });
-  const note = failed ? t("Thread deleted, but its files stay in Files. Delete them there.",
-    "Usunięto wątek, ale jego pliki zostały w Plikach. Usuń je tam.") : kept &&
+  const note = failed ? t("Thread deleted. Couldn’t confirm that its files were deleted too. Check Files and Trash.",
+    "Usunięto wątek. Nie udało się potwierdzić usunięcia jego plików. Sprawdź Pliki i Kosz.") : kept &&
     t(`Thread deleted. Files in the trash: ${deleted}. Files that stay, because they changed or are used elsewhere: ${kept}.`,
       `Usunięto wątek. Pliki w koszu: ${deleted}. Pliki, które zostały, bo zmieniły się albo są używane gdzie indziej: ${kept}.`);
   if (note && !win.closed) Services.prompt.alert(win, thread.title, note);

@@ -41,8 +41,8 @@ export async function deleteThread({ title, read, remove }) {
 
 // Something to say only when the files did not go the way the person chose.
 export function deletedNote({ deleted, kept, failed }) {
-  if (failed) return t("Thread deleted, but its files stay in Files. Delete them there.",
-    "Usunięto wątek, ale jego pliki zostały w Plikach. Usuń je tam.");
+  if (failed) return t("Thread deleted. Couldn’t confirm that its files were deleted too. Check Files and Trash.",
+    "Usunięto wątek. Nie udało się potwierdzić usunięcia jego plików. Sprawdź Pliki i Kosz.");
   if (kept) return t(`Thread deleted. Files in the trash: ${deleted}. Files that stay, because they changed or are used elsewhere: ${kept}.`,
     `Usunięto wątek. Pliki w koszu: ${deleted}. Pliki, które zostały, bo zmieniły się albo są używane gdzie indziej: ${kept}.`);
   return deleted ? t("Thread deleted. Files in the trash: ", "Usunięto wątek. Pliki w koszu: ") + deleted + "." : t("Thread deleted", "Usunięto wątek");

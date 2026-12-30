@@ -76,7 +76,7 @@ test("only delivered files with the same readers can be combined", () => {
   assert.deepEqual(mergeTargets(own, files).map(row => row.key), ["saved:b"]);
 });
 
-test("the desktop checks the thread again before deleting and says when files stayed", async () => {
+test("the desktop checks the thread again before deleting and never claims to know about files it cannot confirm", async () => {
   const source = readFileSync(new URL("../overlay/src/zen/urlbar/Nostreka.sys.mjs", import.meta.url), "utf8");
   const thread = { id: "talk", title: "Shelves" }, view = { threadId: "talk" }, log = [];
   const owner = { ready: true, environmentId: "laptop", threads: new Map([["talk", thread]]), threadMenu: { operate: true } };
@@ -94,5 +94,5 @@ test("the desktop checks the thread again before deleting and says when files st
   assert.deepEqual(log.splice(0), [["deleteThread", 1], "closed"]);
   answer = { failed: true };
   await remove();
-  assert.match(log[2], /files stay/);
+  assert.match(log[2], /Couldn’t confirm/);
 });

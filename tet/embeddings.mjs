@@ -222,6 +222,9 @@ export function createEmbeddings(db, { lib, hosts, home, contact, directory, con
         ) SELECT thread FROM forgotten
       ) AND (new.key->>'messageId' IS NULL OR messageId=new.key->>'messageId');
     END;
+    CREATE TRIGGER IF NOT EXISTS tet_forget_deleted AFTER UPDATE OF spaceId ON lib_revisions WHEN new.spaceId IS NULL BEGIN
+      DELETE FROM tet_vectors WHERE revision=new.seq;
+    END;
     CREATE TEMP TABLE IF NOT EXISTS tet_evicted(thread TEXT, messageId TEXT);
     CREATE TEMP TRIGGER IF NOT EXISTS tet_evict AFTER DELETE ON main.tet_vectors BEGIN
       INSERT INTO tet_evicted VALUES(old.thread, old.messageId);
@@ -371,7 +374,7 @@ export function createEmbeddings(db, { lib, hosts, home, contact, directory, con
       if (row.spaceFile) {
         return sql.get`SELECT 1 FROM lib_space_files WHERE itemId=${row.itemId} AND revisionId=${row.id} AND deleted=0 AND dataless=0`;
       }
-      return sql.get`SELECT 1 FROM lib_revisions WHERE seq=${row.revision} AND revisionId=${row.id}`;
+      return sql.get`SELECT 1 FROM lib_revisions WHERE seq=${row.revision} AND revisionId=${row.id} AND spaceId IS NOT NULL`;
     };
     let rows = [], chars = 0;
     async function flush() {
@@ -410,7 +413,7 @@ export function createEmbeddings(db, { lib, hosts, home, contact, directory, con
       const page = sql.all`SELECT seq revision,id,revisionId,data,
           (data->>'searchable'='text' AND bytes IS NOT NULL) hasText
         FROM lib_revisions
-        WHERE seq>${after} AND seq<=${lastRevision}
+        WHERE seq>${after} AND seq<=${lastRevision} AND spaceId IS NOT NULL
           AND NOT EXISTS (SELECT 1 FROM tet_vectors WHERE revision=lib_revisions.seq)
           AND NOT EXISTS (SELECT 1 FROM lib_revisions newer WHERE newer.id IS lib_revisions.id AND newer.seq>lib_revisions.seq)
         ORDER BY seq LIMIT ${chunkSize}`;
@@ -640,7 +643,7 @@ export function createEmbeddings(db, { lib, hosts, home, contact, directory, con
     const revRows = sql.all`SELECT seq,id,spaceId,revisionId,data,
         (data->>'searchable'='text' AND bytes IS NOT NULL) hasText
       FROM lib_revisions
-      WHERE lower(data->>'name')='decisions.md'
+      WHERE lower(data->>'name')='decisions.md' AND spaceId IS NOT NULL
         AND NOT EXISTS (SELECT 1 FROM lib_revisions newer WHERE newer.id IS lib_revisions.id AND newer.seq>lib_revisions.seq)`;
     for (const row of revRows) {
       engine.signal.throwIfAborted();

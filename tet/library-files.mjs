@@ -144,8 +144,8 @@ export function createLibraryFiles(db, { roots, verify, lock, sha256File, fs, no
     }));
   }
 
-  // The home asks for this once its catalog says nobody needs the upload. A file under `files/` always stays,
-  // because another version can share its content.
+  // The home asks for this once its catalog says nobody needs the upload. A file under `files/` stays, because
+  // another version can share its content.
   async function forget(uploadId) {
     return lock(uploadId, async () => {
       const row = sql.get`SELECT rootId FROM lib_library_uploads WHERE uploadId=${uploadId}`;
@@ -155,6 +155,16 @@ export function createLibraryFiles(db, { roots, verify, lock, sha256File, fs, no
       sql.run`DELETE FROM lib_library_uploads WHERE uploadId=${uploadId}`;
       return true;
     });
+  }
+
+  // The home asks for this after a permanent deletion. An upload that names the same content still needs it. Nothing
+  // can come between the check and the removal.
+  async function remove(rootId, sha256) {
+    check(typeof sha256 === "string" && /^[a-f0-9]{64}$/.test(sha256), 400, "Invalid file version.");
+    const { files } = await folder(rootId, true);
+    if (sql.get`SELECT 1 FROM lib_library_uploads WHERE rootId=${rootId} AND sha256=${sha256}`) return false;
+    fs.rmSync(join(files, sha256), { force: true });
+    return true;
   }
 
   async function openFile(rootId, sha256, { offset = 0, length } = {}) {
@@ -193,5 +203,5 @@ export function createLibraryFiles(db, { roots, verify, lock, sha256File, fs, no
     return openFile(entry.rootId, entry.sha256, range);
   }
 
-  return { has: rootId => roots.has(rootId), expect, append, store, forget, ticket, open, openFile };
+  return { has: rootId => roots.has(rootId), expect, append, store, forget, remove, ticket, open, openFile };
 }

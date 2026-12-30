@@ -200,6 +200,7 @@ const homeMethods = new Set([
   "documentLinks", "citedSource", "taskBoard", "createTask", "changeTasks", "answerTask", "caretaker", "delivery", "frictionReports",
   "history", "search", "similarThreads", "reference", "library", "openFile", "openSaved",
   "conversationLookup", "createSpace", "editSpace", "spaceDeletePreview", "deleteSpace", "previewMove", "move", "moveSaved", "saveFile", "saveNote", "undoSave",
+  "threadFiles", "deleteThreadFiles", "deletedFiles", "deleteFile", "restoreFile", "purgeFile",
   "spaceStorageBindings", "spaceStorageStatus", "setSpaceStorage", "recreateSpaceFolder",
   "contact", "contactReference", "contactSearch", "contactFile", "searchSettings", "memoryPages", "contactMemory", "resolveGuidanceProposal", "contactWork", "writeMatter",
   "integrations", "resolveIntegrationAction",
@@ -225,7 +226,7 @@ export function homeGrant(tet, native = false, guidance) {
     if (guidance && !homeMethods.has(method) && !routing) return guidance({ method, spaceId, params }, signal);
     // The owner decides where a thread belongs from any device. Nothing else here may name a live thread.
     const moving = ["previewMove", "move"].includes(method) && params.ref?.source === "seszat";
-    const lookup = method === "conversationLookup" && params.ref?.source === "seszat";
+    const lookup = ["conversationLookup", "threadFiles", "deleteThreadFiles"].includes(method) && params.ref?.source === "seszat";
     if ((!homeMethods.has(method) && !routing) ||
         (method !== "contactReference" && !moving && !lookup && params.ref?.source === "seszat") ||
         params.statement?.source === "seszat" || params.thread?.source === "seszat" ||
@@ -237,6 +238,10 @@ export function homeGrant(tet, native = false, guidance) {
     if (moving) {
       const { ref: { environmentId, threadId }, to, preview } = params;
       params = { ref: { source: "seszat", environmentId, threadId }, to, preview };
+    }
+    if (method === "threadFiles" || method === "deleteThreadFiles") {
+      const { ref, files, pending } = params;
+      params = { ref: { source: "seszat", environmentId: ref?.environmentId, threadId: ref?.threadId }, files, pending };
     }
     if (method === "conversationLookup") {
       const { ref, off } = params;

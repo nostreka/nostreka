@@ -10,7 +10,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fail } from "../shared/seszat.mjs";
 import { addonRoutes, isAddonRoute } from "../shared/addons.mjs";
 import { createDeliveryOutbox } from "../shared/delivery-outbox.mjs";
-import { createAgentFilesBackend, handleAgentFilesHttp, isPreferencesRoute } from "../shared/agent-files.mjs";
+import { createAgentFilesBackend, handleAgentFilesHttp, isHostRoute } from "../shared/agent-files.mjs";
 import { credential } from "./credentials.mjs";
 import { grantDigest, openDevices, readConfig } from "./devices.mjs";
 import { serveDocuments } from "./documents.mjs";
@@ -349,13 +349,13 @@ async function main(path) {
           const rawUrl = req.url ?? "";
           if (isAddonRoute(rawUrl)) return void addons(req, res);
           if (rawUrl.startsWith("/files/") || rawUrl.startsWith("/integrations/") ||
-              rawUrl.startsWith("/spaces/") || rawUrl.startsWith("/pulls/") || rawUrl.startsWith("/models/") || isPreferencesRoute(rawUrl) || rawUrl === "/mcp" ||
+              rawUrl.startsWith("/spaces/") || rawUrl.startsWith("/pulls/") || rawUrl.startsWith("/models/") || isHostRoute(rawUrl) || rawUrl === "/mcp" ||
               rawUrl.startsWith("/mcp?")) {
             const controller = new AbortController();
             res.on("close", () => controller.abort());
             const { authorization } = req.headers;
             if (!authorization || req.headers.origin || req.headers["sec-fetch-site"] ||
-                !timingSafeEqual(grantDigest(config, authorization), isPreferencesRoute(rawUrl) ? preferencesGrant : localTasksGrant)) {
+                !timingSafeEqual(grantDigest(config, authorization), isHostRoute(rawUrl) ? preferencesGrant : localTasksGrant)) {
               res.writeHead(401, {
                 "Content-Type": "application/json",
                 "Cache-Control": "no-store",

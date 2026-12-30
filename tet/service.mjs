@@ -31,7 +31,7 @@ import { parallel } from "../shared/parallel.mjs";
 import { changedParts } from "../shared/parts.mjs";
 import { heldProjects } from "../shared/spaces.mjs";
 import { createLibrary, documentType, MAX_DESCRIPTION, OWNER, projectDocument, sees } from "./library.mjs";
-import { listed, listThreads, loadThreads, ownsThread, sourceThread } from "./lineage.mjs";
+import { forkedFrom, listed, listThreads, loadThreads, ownsThread, sourceThread } from "./lineage.mjs";
 import { createEmbeddings } from "./embeddings.mjs";
 import { createMemory } from "./memory.mjs";
 import { createFollowUps } from "./schedules.mjs";
@@ -321,12 +321,19 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
   }
   // Off until the configuration names a library root. Before that nothing here touches the database.
   const deliveries = config.library?.rootId && lib.spaceFiles ? createDeliveries(db, { rootId: config.library.rootId, lib, storage: work.storage, changed,
-    resolve({ environmentId, threadId, parentThreadId }, space) {
-      const { callerSpaceId, space: chosen } = resolveAgentSpaces(environmentId, threadId, space ?? null, { parentThreadId });
+    resolve(caller, space) {
+      const { environmentId, threadId, parentThreadId } = caller, from = deliverySpace(caller);
+      if (!from) return null;
+      const { callerSpaceId, space: chosen } = resolveAgentSpaces(environmentId, threadId, space ?? null, { parentThreadId, from });
       if (chosen) return chosen;
-      const own = resolveAgentSpaces(environmentId, threadId, callerSpaceId, { parentThreadId }).space;
+      const own = resolveAgentSpaces(environmentId, threadId, callerSpaceId, { parentThreadId, from }).space;
       return own.id === callerSpaceId ? own : null;
-    } }) : null;
+    },
+    rootOf({ environmentId, threadId }) {
+      const root = threadId && sourceThread(readers, liveRef(environmentId, threadId));
+      return root ? JSON.stringify(liveRef(root.environmentId, root.threadId)) : null;
+    },
+    gone }) : null;
   const catalog = createCatalog(lib, hosts, readers, ref => assistant.background.spaceOfThread(ref), deliveries?.bytes);
   const spaceTopics = createSpaceTopics(db, lib);
   embeddings = createEmbeddings(db, { lib, hosts: readers, home, config, directory: dirname(path),
@@ -723,6 +730,24 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
     const ref = liveRef(environmentId, threadId);
     if (!lib.spaceOf(ref, { requireAssignment: true })) await loadThreads(readers, [ref]).catch(() => {});
   }
+  // The Space a file handed over in a conversation belongs to. A deleted conversation keeps the Space the person last
+  // gave it, or the one it had when the file was handed over. One that nobody ever moved is in Personal, but for a
+  // subagent whose main conversation is unknown nothing says who may see the file.
+  function deliverySpace({ environmentId, threadId, parentThreadId, spaceId }) {
+    const own = id => id && sourceThread(readers, liveRef(environmentId, id)) ? agentSpace(environmentId, id) : null;
+    const live = own(threadId) ?? own(parentThreadId);
+    if (live || !threadId) return live ?? agentSpace(environmentId, threadId, parentThreadId);
+    const savedAt = (at, id) => at ? lib.savedSpaceOf(liveRef(at, id)) : null;
+    const saved = id => id ? savedAt(environmentId, id) ?? savedAt(lib.environmentOf(id), id) : null;
+    const kept = saved(threadId) ?? saved(parentThreadId) ?? spaceId;
+    if (kept) return lib.spaces().find(row => row.id === kept) ?? null;
+    return parentThreadId && gone({ environmentId, threadId }) ? null : agentSpace(environmentId, threadId, parentThreadId);
+  }
+  // The computer's own list of conversations no longer has this one.
+  function gone({ environmentId, threadId }) {
+    const host = readers.get(environmentId);
+    return !!threadId && !!host?.ready && host.lineage?.config === host.config && !listed(host, threadId);
+  }
   const agentSees = caller => row => sees(caller, row);
 
   function findAgentSpace(caller, spaceQuery, wanted = () => true) {
@@ -746,8 +771,8 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
     fail(404, "Space not found.");
   }
 
-  function resolveAgentSpaces(environmentId, threadId, spaceQuery, { parentThreadId = null } = {}) {
-    const caller = agentSpace(environmentId, threadId, parentThreadId);
+  function resolveAgentSpaces(environmentId, threadId, spaceQuery, { parentThreadId = null, from } = {}) {
+    const caller = from ?? agentSpace(environmentId, threadId, parentThreadId);
     const bindingOf = row => {
       const eff = lib.spaceFiles?.enabled
         ? lib.spaceFiles.effectiveBinding(row)
@@ -1213,7 +1238,9 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
       }
       if (method === "spaceFilesDelivery") {
         if (s !== "personal") fail(403, "Space files bridge requires the Personal sync scope.");
-        if (p.op === "support") return { enabled: !!deliveries };
+        if (p.op === "removed") return { attachmentIds: lib.hiddenFiles().filter(file => file.environmentId === p.environmentId).map(file => file.fileId) };
+        if (deliveries && ["support", "begin", "read"].includes(p.op)) await meetThread(p);
+        if (p.op === "support") return { enabled: !!deliveries, ...(deliveries && p.threadId && { spaceId: deliverySpace(p)?.id }) };
         if (!deliveries) fail(503, "Files from conversations are not kept here yet.");
         return deliveries.call(p);
       }
@@ -2010,6 +2037,27 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
       }
       case "saveFile": return modified(await catalog.saveFile(s, p));
       case "saveNote": return modified(await catalog.saveNote(s, p));
+      case "threadFiles": case "deleteThreadFiles": {
+        if (!ownerRequest) fail(403, "Use your own Tet home.");
+        const { environmentId, threadId } = p.ref ?? {};
+        if (typeof environmentId !== "string" || typeof threadId !== "string" || !environmentId || !threadId) fail(400, "Choose a conversation.");
+        if (!deliveries) return method === "threadFiles" ? { files: [], pending: [], kept: 0 } : { deleted: 0, kept: 0 };
+        const ref = liveRef(environmentId, threadId);
+        const rows = await listThreads(online(readers, environmentId));
+        const thread = rows.find(row => row.id === threadId);
+        // The conversation goes first. If that fails, its files are still there.
+        if (method === "deleteThreadFiles" && thread) fail(409, "Delete the conversation first.");
+        if (method === "threadFiles" && (!thread || sourceThread(readers, ref) !== ref)) fail(404, "Conversation unavailable.");
+        const shared = forkedFrom(rows, threadId, thread?.lineage?.rootThreadId ?? threadId);
+        return method === "threadFiles" ? deliveries.trash.threadFiles(ref, lib.spaceOf(ref), shared)
+          : modified(deliveries.trash.deleteThreadFiles(ref, p, shared));
+      }
+      case "deletedFiles": case "deleteFile": case "restoreFile": case "purgeFile": {
+        if (!ownerRequest) fail(403, "Use your own Tet home.");
+        if (!deliveries) fail(503, "Files from conversations are not kept here yet.");
+        if (method === "deletedFiles") return deliveries.trash.list(s);
+        return modified(deliveries.trash[{ deleteFile: "remove", restoreFile: "restore", purgeFile: "purge" }[method]](s, p));
+      }
       case "undoSave": return modified(lib.undo(s, p.id, p.revisionId));
       case "spaceFilesWrite":
         return modified(await requireSpaceFiles().write(space, p.path, {

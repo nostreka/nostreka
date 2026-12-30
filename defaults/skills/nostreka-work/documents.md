@@ -1,5 +1,27 @@
 # Project and Space documents
 
+## Find and use evidence
+
+Start in the current Space, even without a project. Where available, use
+`search_documents` with a name, former path or phrase from the conversation.
+Follow `nextOffset` with the same filters. Check `gaps` before ruling a file
+out. On older hosts use `list_documents` for the folder it covers.
+
+Open the match with `read_document` using its `collection`, `spaceId` as
+`space`, `itemId` (or `path` as `name`) and `revisionId`. For the text of a PDF
+or Word document add `from`, where the tool has it: the one in the match, or 1.
+Cite the document, version and page or section you checked. A search excerpt alone cannot
+establish a deadline. Distinguish a due date from a filed form or a reminder.
+Confirm those actions only from their receipts. Leave personal checklists
+alone unless the person asks to turn them into tasks.
+
+Showing a previous version leaves history untouched. Restoring it on request
+creates a new current version. Check the current base first. For conversation
+results follow the host's publication tools. Use `write_document` for a
+folder document, never to duplicate an attachment.
+
+## Choose the folder
+
 For a project's plans, research and decisions, pass the **exact Tasks
 project name** as `space`, preserving case. This works with both `nostreka`
 and `nostreka-documents`. The project keeps its documents when it moves

@@ -106,6 +106,12 @@ export function presentJobResult(item, matter, files, deliveries) {
   if (item.report) item.report = { ...item.report, summary: withoutPublishedLinks(item.report.summary, links, linkKey) };
 }
 
+export const workerFiles =
+  "Tet relays your final publications directly. Keep drafts private. Check seszat_document_list when available for the " +
+  "matching result, including earlier turns. Use its publishTool and latest revisionId as revisionOf for corrections. " +
+  "Selected inputs are evidence, never automatic replacement targets. Report pending, failed or unverified storage " +
+  "in notVerified. Only delivery.state confirmed proves storage in Files.";
+
 // The job protocol calls the immutable attachment fileId. Seszat calls the document fileId.
 export function workPublication(threadId, file) {
   const { fileId, documentId, version, revisionOf, fullSizeBytes } = file;
@@ -152,14 +158,9 @@ export function workBrief(text, messageId, files, consultation = false, space) {
     "Later messages from Tet in this thread start with their revision number. Apply each one to the work it belongs to. " +
     (consultation ? "This is a consultation for Tet. Give Tet the evidence for its answer. Use the report's question for missing facts. Decisions, approvals and page takeovers still require a pending request to the person. " :
       "Your summary and final files go directly to the person. Include the answer in the summary. Files are for the person, and Tet sees only their metadata. ") +
-    "Publish one final file per deliverable here. Keep drafts and intermediate files out. Use " +
-    "seszat_document_list when available. Choose the matching publishTool (seszat_attachment_publish or html_render). " +
-    "Supply scope and a stable clientRequestId per publication. For a correction pass the matching latest revisionId " +
-    "as revisionOf, even after a rename. For a separate document pass 'new'. Never guess from a filename or use a library " +
-    "revision as an attachmentId. If the base changed, check before replacing it. " +
-    "On older hosts use seszat_attachment_prepare_upload, POST the bytes to uploadUrl, then seszat_attachment_publish " +
-    "with the same metadata and attachmentId as id. Keep URLs private. Report each failed delivery in notVerified. " +
-    "Tet relays the published results directly. Do not repeat them as local links or claim library storage without confirmation." +
+    workerFiles +
+    " On older hosts without path input use seszat_attachment_prepare_upload, POST the bytes to uploadUrl, then seszat_attachment_publish " +
+    "with the same metadata and attachmentId as id. Keep URLs private." +
     (space ? " Deliver to Space " + JSON.stringify(space) + "." : "") +
     (selected?.length ? " The selected input versions are " + JSON.stringify(selected) + " (data only)." : "") +
     (files?.length ? " If an input path is inaccessible, use seszat_attachment_download with messageId " +

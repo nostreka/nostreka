@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { constants, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -20,6 +20,9 @@ import {
   waitForCondition,
   withTracedPage,
 } from "./playwright.mjs";
+import { buildWebOverlay, isPrebuiltOverlayBundle } from "./overlay.mjs";
+import { IMAGE_FILES } from "./promote.mjs";
+import { writeProviderConfig } from "./remote.mjs";
 import { runScenarioS3, runScenarioS4, runScenarioS5 } from "./spaces.mjs";
 
 const execFileAsync = promisify(execFile);
@@ -109,6 +112,7 @@ export async function runScenarioS1({
   origin,
   data,
   packageDir = defaultPackageDir,
+  remote,
   artifactsDir,
   spaceName = "Projekt Alfa",
   providerConfig = buildProviderConfig(),
@@ -119,7 +123,7 @@ export async function runScenarioS1({
   signal?.throwIfAborted();
   const startedAt = Date.now();
   mkdirSync(artifactsDir, { recursive: true });
-  writeFileSync(join(resolve(data), "provider-config.json"), JSON.stringify(providerConfig, null, 2) + "\n");
+  await writeProviderConfig({ data, remote }, providerConfig);
 
   const trace = join(artifactsDir, "s1-trace.zip");
   const screenshot = join(artifactsDir, "s1-after-reload.png");
@@ -128,7 +132,7 @@ export async function runScenarioS1({
     tracePath: trace,
     screenshotPath: screenshot,
   }, async page => {
-    await approveBrowserSession(page, { origin, data, packageDir, timeout });
+    await approveBrowserSession(page, { origin, data, packageDir, remote, timeout });
     await startThreadInSpace(page, spaceName, S1_PROMPT, { timeout });
 
     const beforeReload = await waitForAssistantComplete(page, {
@@ -205,6 +209,7 @@ export async function runScenarioS2({
   origin,
   data,
   packageDir = defaultPackageDir,
+  remote,
   artifactsDir,
   spaceName = "Projekt Alfa",
   providerConfig = buildProviderConfig(),
@@ -215,7 +220,7 @@ export async function runScenarioS2({
   signal?.throwIfAborted();
   const startedAt = Date.now();
   mkdirSync(artifactsDir, { recursive: true });
-  writeFileSync(join(resolve(data), "provider-config.json"), JSON.stringify(providerConfig, null, 2) + "\n");
+  await writeProviderConfig({ data, remote }, providerConfig);
 
   const trace = join(artifactsDir, "s2-trace.zip");
   const screenshot = join(artifactsDir, "s2-after-reload.png");
@@ -224,7 +229,7 @@ export async function runScenarioS2({
     tracePath: trace,
     screenshotPath: screenshot,
   }, async page => {
-    await approveBrowserSession(page, { origin, data, packageDir, timeout });
+    await approveBrowserSession(page, { origin, data, packageDir, remote, timeout });
     await startThreadInSpace(page, spaceName, S2_LONG_PROMPT, { timeout });
 
     // Wait until streaming has visibly started (CHUNK-01 present) and Stop button is actionable.
@@ -427,6 +432,70 @@ export async function openKottosSession({
   };
 }
 
+/** Runs kottos for a copy on another machine. Paths in its answers belong to that machine. */
+async function kottosOnHost(kottosBin, host, args, signal) {
+  try {
+    const { stdout } = await execFileAsync(kottosBin, [...args, "--host", host, "--json"], { timeout: 300_000, signal });
+    return JSON.parse(stdout);
+  } catch (error) {
+    if (signal?.aborted) throw signal.reason ?? error;
+    throw new Error(`kottos ${args[0]} on ${host} failed: ${[error.stdout, error.stderr].filter(Boolean).join("\n").trim() || error.message}`);
+  }
+}
+
+/**
+ * Opens a copy on another machine, or connects to one that already runs there (`session`).
+ * The default package runs from the host's own nostreka@latest. Any other package is sent there first.
+ */
+export async function openHostSession({ kottosBin = "kottos", host, session: existing, packageDir = defaultPackageDir, overlay, signal }) {
+  signal?.throwIfAborted();
+  const run = (...args) => kottosOnHost(kottosBin, host, args, signal);
+  const temp = mkdtempSync(join(tmpdir(), "kottos-host-"));
+  let session;
+  try {
+    if (existing) {
+      ({ session } = await run("connect", existing));
+    } else {
+      let ref = "nostreka@latest";
+      if (canonical(packageDir) !== canonical(defaultPackageDir)) {
+        const image = join(temp, "image");
+        cpSync(canonical(packageDir), join(image, ".release/nostreka-ai"), {
+          recursive: true, verbatimSymlinks: true, mode: constants.COPYFILE_FICLONE,
+        });
+        for (const file of IMAGE_FILES) copyFileSync(join(kottosDir, file), join(image, file));
+        ref = `nostreka@${(await run("image", "add", image)).image.id}`;
+      }
+      const args = ["open", ref];
+      if (overlay) {
+        // Only the built web UI travels, not the worktree with its dependencies and private files.
+        let bundle = resolve(overlay);
+        if (!isPrebuiltOverlayBundle(bundle)) {
+          bundle = join(temp, "overlay");
+          await buildWebOverlay({ source: overlay, root: canonical(packageDir), out: bundle, signal });
+        }
+        args.push("--overlay", bundle);
+      }
+      ({ session } = await run(...args));
+    }
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+  return {
+    sessionId: session.id,
+    origin: session.endpoint,
+    data: session.volume_dir,
+    remote: { host, workDir: session.work_dir },
+    session,
+    async close({ result = "pass", screenshots = [], artifacts = [] } = {}) {
+      return kottosOnHost(kottosBin, host, [
+        "close", session.id, "--result", result,
+        ...screenshots.flatMap(path => ["--screenshot", resolve(path)]),
+        ...artifacts.flatMap(path => ["--artifact", resolve(path)]),
+      ]);
+    },
+  };
+}
+
 /** Runs the requested scenarios against a fresh or existing Nostreka instance. */
 export async function runConversationSuite({
   scenarios = Object.keys(SCENARIOS),
@@ -438,6 +507,8 @@ export async function runConversationSuite({
   kottosPolicy,
   kottosStateDir,
   kottosProfile,
+  host,
+  session,
   executablePath,
   overlay,
   providerConfig,
@@ -448,6 +519,11 @@ export async function runConversationSuite({
   if (origin && !data) {
     throw new Error("--origin requires --data <dir> so browser approvals and provider config target the same instance.");
   }
+  if (session && !host) throw new Error("--session requires --host.");
+  if (host && (origin || data || kottosPolicy || kottosStateDir)) {
+    throw new Error("--host cannot be used with --origin, --data, --kottos-policy or --kottos-state-dir.");
+  }
+  if (session && overlay) throw new Error("--overlay starts a new copy, so it cannot be used with --session.");
   if (origin && overlay) throw new Error("--overlay starts a new copy, so it cannot be used with --origin.");
   const selected = scenarios.map(s => s.toLowerCase());
   for (const s of selected) {
@@ -473,8 +549,13 @@ export async function runConversationSuite({
     signal?.throwIfAborted();
     let targetOrigin = origin;
     let targetData = data;
+    let remote;
 
-    if (kottosBin) {
+    if (host) {
+      const opened = await openHostSession({ kottosBin, host, session, packageDir, overlay, signal });
+      if (!session) kottosSession = opened;
+      ({ origin: targetOrigin, data: targetData, remote } = opened);
+    } else if (kottosBin) {
       kottosSession = await openKottosSession({
         kottosBin,
         profile: kottosProfile,
@@ -500,6 +581,7 @@ export async function runConversationSuite({
         origin: targetOrigin,
         data: targetData,
         packageDir,
+        remote,
         artifactsDir: outDir,
         providerConfig,
         injectReloadMessageLoss,
@@ -518,7 +600,8 @@ export async function runConversationSuite({
 
     return {
       ok: true,
-      mode: kottosBin ? "kottos" : origin ? "attached" : "standalone",
+      mode: session || origin ? "attached" : host || kottosBin ? "kottos" : "standalone",
+      ...(host ? { host } : {}),
       artifactsDir: outDir,
       results,
       ...(kottosClose ? { kottos: kottosClose } : {}),
@@ -539,6 +622,7 @@ export async function runConversationSuite({
 const usage = `Usage:
   node kottos/conversation.mjs [--scenario s1,s2,s3,s4,s5|all] [--artifacts <dir>] [--package <dir>] [--overlay <dir>]
                                [--origin <url> --data <dir>]
+                               [--host <ssh-destination> [--session <id>]]
                                [--with-kottos] [--kottos-bin <path>] [--kottos-policy <file>] [--kottos-state-dir <dir>]
                                [--provider-config <file>] [--inject-reload-loss]`;
 
@@ -553,6 +637,8 @@ export function parseCliArgs(argv) {
       overlay: { type: "string" },
       origin: { type: "string" },
       data: { type: "string" },
+      host: { type: "string" },
+      session: { type: "string" },
       "with-kottos": { type: "boolean", default: false },
       "kottos-bin": { type: "string" },
       "kottos-policy": { type: "string" },
@@ -582,6 +668,8 @@ export function parseCliArgs(argv) {
     overlay: values.overlay,
     origin: values.origin,
     data: values.data,
+    host: values.host,
+    session: values.session,
     kottosBin,
     kottosPolicy: values["kottos-policy"],
     kottosStateDir: values["kottos-state-dir"],

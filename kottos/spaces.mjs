@@ -2,13 +2,14 @@
 // Playwright scenarios for Spaces and the web UI (S3: switching Spaces, S4: a saved document,
 // S5: a form on a narrow screen). kottos/conversation.mjs runs them together with S1 and S2.
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { FIXTURE } from "./nostreka.mjs";
 import {
   approveBrowserSession, openSpace, openSpaceArea, startThreadInSpace, waitForAssistantComplete, waitForCondition, withTracedPage,
 } from "./playwright.mjs";
+import { writeProviderConfig } from "./remote.mjs";
 
 const [ALFA, BIS] = FIXTURE;
 const THREAD_PROMPT = "Wątek S3 w: ";
@@ -16,7 +17,7 @@ const THREAD_PROMPT = "Wątek S3 w: ";
 const threadReply = space => `Odpowiedź S3 dla ${space.name}`;
 const NARROW = { width: 390, height: 844 };
 
-async function runScenario({ name, screenshotName, viewport, browser, origin, data, packageDir, artifactsDir, timeout = 45_000, signal }, steps) {
+async function runScenario({ name, screenshotName, viewport, browser, origin, data, packageDir, remote, artifactsDir, timeout = 45_000, signal }, steps) {
   signal?.throwIfAborted();
   const startedAt = Date.now();
   mkdirSync(artifactsDir, { recursive: true });
@@ -27,7 +28,7 @@ async function runScenario({ name, screenshotName, viewport, browser, origin, da
     const errors = [];
     page.on("pageerror", error => errors.push(error.message));
     page.on("console", message => { if (message.type() === "error") errors.push(`${message.text()} ${message.location().url}`); });
-    await approveBrowserSession(page, { origin, data, packageDir, timeout });
+    await approveBrowserSession(page, { origin, data, packageDir, remote, timeout });
     const result = await steps(page, { timeout, signal }, errors);
     assert.deepEqual(errors, [], `${name}: the page reported errors.`);
     return result;
@@ -66,10 +67,10 @@ async function openDocument(page, space) {
 const documentParagraphs = page => page.locator(".file-preview .markdown p").allInnerTexts();
 
 /** S3: similarly named Spaces keep their threads, tasks, files and documents apart, also when switched quickly. */
-export function runScenarioS3(options) {
+export async function runScenarioS3(options) {
   // The first matching rule wins, so the longer name comes first.
   const rules = [BIS, ALFA].map(space => ({ match: THREAD_PROMPT + space.name, mode: "stream", text: threadReply(space), chunks: 2, delayMs: 10 }));
-  writeFileSync(join(resolve(options.data), "provider-config.json"), JSON.stringify({ rules }) + "\n");
+  await writeProviderConfig(options, { rules });
   return runScenario({ ...options, name: "S3", screenshotName: "s3-after-switch.png" }, async (page, wait, errors) => {
     for (const space of [ALFA, BIS]) {
       await startThreadInSpace(page, space.name, THREAD_PROMPT + space.name, wait);

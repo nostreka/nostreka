@@ -158,7 +158,19 @@ Run through Kottos (opens a session from `kottos/kottos.profile.json`, or from `
 node kottos/conversation.mjs --with-kottos [--package /path/to/nostreka-ai] --artifacts /tmp/kottos-n05
 ```
 
-Or attach to an already-open Kottos session:
+Run on another machine that has Kottos, over SSH. Both sides need the same Kottos version with `--host`. The browser stays on yours:
+
+```sh
+node kottos/conversation.mjs --host user@host --artifacts /tmp/release                 # the host's nostreka@latest
+node kottos/conversation.mjs --host user@host --overlay . --artifacts /tmp/fix         # with the web UI of this worktree
+node kottos/conversation.mjs --host user@host --package kottos/.test/nostreka-ai --artifacts /tmp/full
+```
+
+Every run has its own copy and data, so you can start them at the same time. Only the built web UI travels for `--overlay`, and it must fit the release that is `latest` on the host. `--package` sends the whole package as an image that no channel points to. `kottos image gc --host user@host` removes it when nothing uses it.
+
+To run your own test before and after a fix, open both copies with `openHostSession` from `kottos/conversation.mjs` and pass each result to `approveBrowserSession` from `kottos/playwright.mjs`. `--host user@host --session ID` runs the scenarios on a copy that is already open and leaves it running.
+
+Or attach to an already-open local Kottos session:
 
 ```sh
 node kottos/conversation.mjs --origin http://127.0.0.1:PORT --data /path/to/volume_dir --artifacts /tmp/kottos-n05
@@ -191,7 +203,7 @@ Set `NOSTREKA_AI_PACKAGE` to `kottos/.test/nostreka-ai` to run them on a test pa
 
 ## Keeping the last two working releases (`kottos/promote.mjs`)
 
-Use a Kottos CLI with `image promote --if-latest` on your PATH (or set `KOTTOS_BIN`). All commands must use the same Kottos state directory. For an isolated trial, set `KOTTOS_STATE_DIR` to a new directory outside the checkout.
+Use a Kottos CLI with `image promote --if-latest` on your PATH (or set `KOTTOS_BIN`). All commands must use the same Kottos state directory. For an isolated trial, set `KOTTOS_STATE_DIR` to a new directory outside the checkout. Set `KOTTOS_HOST=user@host` to keep the releases of another machine.
 
 ```sh
 node kottos/release.mjs prepare --out /path/to/candidate --latest

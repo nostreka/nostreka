@@ -90,6 +90,8 @@ test("the home groups only work assigned to or claimed by this thread", async t 
   for (const ref of [first.short_id, "studio#" + first.short_id, first.uid]) {
     assert.equal(await waitsFor(ref), undefined);
   }
+  const second = await post(issues, { title: "Second step", links: [{ type: "blocks", to_ref: first.short_id, incoming: true }] });
+  assert.equal(await waitsFor(second.short_id), undefined);
   const closed = await post(issues + "/" + first.short_id + "/actions/close", {
     reason: "done", message: "Finished the first step and verified its result.",
     evidence: [{ type: "external", account: "Checked the result of the first step." }],
@@ -99,7 +101,9 @@ test("the home groups only work assigned to or claimed by this thread", async t 
   home.db.prepare("INSERT INTO tet_care_work(id,spaceId,data) VALUES (?,?,?)").run("job", "personal", JSON.stringify(job));
   assert.equal(await make(), plan);
   assert.equal(await waitsFor(plan), undefined);
-  assert.equal(await waitsFor(part.short_id), plan);
+  assert.equal(await waitsFor(part.short_id), undefined);
+  assert.equal(await make({ links: [{ type: "blocks", to_ref: part.short_id, incoming: true },
+    { type: "parent", to_ref: plan }] }), plan);
   const automatic = await post(issues, { title: "Upgrade", metadata: { "maintenance.key": "check" } });
   assert.equal(automatic.metadata["nostreka.involve"], "trust");
   assert.deepEqual((await ledger("GET", issues + "/" + automatic.short_id)).data.links, []);

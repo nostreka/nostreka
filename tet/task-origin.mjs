@@ -29,7 +29,7 @@ export function taskOrigin(db, { tasks, snapshot, assigned }) {
           ["together", "trust"].includes(issue.metadata?.["nostreka.involve"]) || issue.metadata?.["nostreka.paused"]) return;
       if (uid === source && !given.includes(uid) && !issue.owner) return;
       const parents = links.filter(link => link.type === "parent" && link.from.uid === uid);
-      if (!parents.length) return issue;
+      if (!parents.length) return issue.short_id;
       if (parents.length !== 1) return;
       uid = parents[0].to.uid;
     }
@@ -49,15 +49,12 @@ export function taskOrigin(db, { tasks, snapshot, assigned }) {
         if (!current || !(current.projection.scheduled || scheduledTurn(current.projection))) {
           // A retry can arrive after reassignment. Keep explicitly keyed work independent.
           if (headers["idempotency-key"] || headers["x-idempotency-key"]) return;
+          // A prerequisite can depend on the prospective parent through any number of steps.
+          // Adding a child would then prevent the parent from closing.
+          if (links.some(link => link.type === "blocks" && link.incoming)) return;
           const parent = await parentFor(environmentId, threadId, project, signal);
           if (!parent) return;
-          // A parent must close last. Never make it a prerequisite of its own child.
-          for (const link of links) {
-            if (link.type !== "blocks" || !link.incoming) continue;
-            const ref = link.to_ref.split("#").at(-1).trim().toLowerCase();
-            if (ref === parent.short_id || ref === parent.uid.toLowerCase()) return;
-          }
-          return Buffer.from(JSON.stringify({ ...input, links: [...links, { type: "parent", to_ref: parent.short_id }] }));
+          return Buffer.from(JSON.stringify({ ...input, links: [...links, { type: "parent", to_ref: parent }] }));
         }
       }
       return Buffer.from(JSON.stringify({ ...input, metadata: { ...metadata, "nostreka.involve": "trust" } }));

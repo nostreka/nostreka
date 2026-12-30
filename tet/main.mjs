@@ -186,6 +186,7 @@ async function main(path) {
           prefix: "/tasks",
           onProjectMutation: () => home.refreshProjects(),
           beforeWrite: home.checkTaskWrite,
+          onOwnership: home.onOwnership,
           reasonsIn: home.questionReasons,
         });
       } catch (error) {

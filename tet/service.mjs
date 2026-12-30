@@ -7,6 +7,7 @@ import { reconcileHandoffs, storageRoute } from "../shared/transport.mjs";
 import { chunkSize } from "../client/space-download.mjs";
 import { addonState } from "./addon-state.mjs";
 import { available, createCatalog } from "./catalog.mjs";
+import { taskOrigin } from "./task-origin.mjs";
 import { awaitsPerson } from "./task-board.mjs";
 import { spaceReport } from "./space-report.mjs";
 import { createPullDelivery } from "./pull-delivery.mjs";
@@ -682,6 +683,21 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
     },
   });
 
+  const origin = taskOrigin(db, {
+    tasks, assigned: (environmentId, threadId) => caretaker.assigned(environmentId, threadId),
+    snapshot(environmentId, threadId) {
+      const host = readers.get(environmentId);
+      if (listed(host, threadId)) return host.client.threads.getSnapshot(threadId, { bounded: true });
+    },
+  });
+  const taskHostOf = threadId => lib.environmentOf(threadId) ?? homeEnvironmentId;
+  async function checkTaskWrite(write, signal) {
+    const { environmentId, headers } = write;
+    await meetThread({ environmentId, threadId: headers["x-seszat-thread-id"] });
+    const body = await documentLinks.taskWrite(write, signal);
+    return await origin.apply({ ...write, body: body ?? write.body }, signal) ?? body;
+  }
+
   const dailyReport = caretaker && createDailyReport(db, {
     spaces: () => lib.spaces(), care: space => caretaker.read(space), settings: assistant.autonomy.settings,
     enabled: () => granted(home) && home.ready && assistant.backgroundWork.enabled, quietHours, now: config.now,
@@ -1125,11 +1141,8 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
           onProjectMutation: () => {
             if (assistant.kata && !projectSync.signal.aborted) void discoverProjects();
           },
-          beforeWrite: async write => {
-            const threadId = write.headers["x-seszat-thread-id"];
-            await meetThread({ environmentId: p.environmentId, threadId });
-            return documentLinks.taskWrite({ ...write, environmentId: p.environmentId }, signal);
-          },
+          beforeWrite: write => checkTaskWrite({ ...write, environmentId: p.environmentId }, signal),
+          onOwnership: (uid, threadId) => origin.record(p.environmentId, uid, threadId),
         });
       }
       if (method === "agentLookupContext" || method === "agentContextAccess") {
@@ -2175,10 +2188,8 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
       fail(400, "Unknown document tool.");
     },
     questionReasons,
-    async checkTaskWrite(write, signal) {
-      await meetThread({ environmentId: homeEnvironmentId, threadId: write.headers["x-seszat-thread-id"] });
-      return documentLinks.taskWrite(write, signal);
-    },
+    checkTaskWrite: (write, signal) => checkTaskWrite({ ...write, environmentId: taskHostOf(write.headers["x-seszat-thread-id"]) }, signal),
+    onOwnership: (uid, threadId) => origin.record(taskHostOf(threadId), uid, threadId),
     refreshProjects() {
       if (assistant.kata && !projectSync.signal.aborted) void discoverProjects();
     },

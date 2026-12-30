@@ -330,7 +330,7 @@ export function createPullHandovers(db, { kata, getSpace, findProject, discoverP
     const url = op?.pull.url ?? parsed.url;
     const entry = { head, thread: parentThreadId || threadId, by: threadId, at: at() };
     if (!ref) ref = await kata.create(project, { title: title.trim().slice(0, 200), body: url, once: "pull:" + url,
-      metadata: { "seszat.threads": [entry.thread], "nostreka.pulls": { [url]: entry }, "nostreka.now": handedNow(url, entry, title) } }, signal);
+      metadata: { "nostreka.involve": "trust", "seszat.threads": [entry.thread], "nostreka.pulls": { [url]: entry }, "nostreka.now": handedNow(url, entry, title) } }, signal);
     const target = await kata.pullTask(project, ref, signal);
     if (target.stage === "done") fail(409, "This task is closed. Name an open one, or give a title for a new one.");
     if (target.pulls.some(item => item.merges && keyOf(pullLink(item.url)) === id)) return elsewhere;

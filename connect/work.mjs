@@ -12,7 +12,7 @@ import { listed, listThreads, ownsThread } from "../tet/lineage.mjs";
 import { followed } from "../shared/followed.mjs";
 import { followThreads } from "../tet/thread-states.mjs";
 import {
-  adoptWork, answerWork, jobRows, jobSummary, personMessage, reportSchema, settledJob, settleWork, stopWork, validId, validRequestId, verifyAccess, workBrief, workDocument, workFile,
+  adoptWork, answerWork, jobRows, jobSummary, personMessage, scheduledTurn, reportSchema, settledJob, settleWork, stopWork, validId, validRequestId, verifyAccess, workBrief, workDocument, workFile,
   workReport, workResult, writeWork, writtenMessage,
 } from "../tet/jobs.mjs";
 
@@ -176,6 +176,7 @@ async function readHistory(host, action, { threadId, messageId, query, threadIds
     checkThread(projection.thread);
     const { items, messages } = historyWindow(projection.visibleTurnItems, projection.messages, threadId);
     result = { projection: { thread: historyThread(projection.thread),
+      ...(scheduledTurn(projection) && { scheduled: true }),
       requests: projection.runtimeRequests?.length ? pendingRequests(projection) : [],
       runs: projection.runs.map(({ id, userMessageId }) => ({ id, userMessageId })),
       visibleTurnItems: items, messages },

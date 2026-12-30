@@ -1061,6 +1061,10 @@ export function createCaretaker(db, { kata, handovers, problems = async () => []
 
   return {
     check, hide,
+    assigned(environmentId, threadId) {
+      return sql.all`SELECT data FROM tet_care_work WHERE ended IS NULL AND data->>'$.ref.environmentId'=${environmentId}
+        AND data->>'$.ref.threadId'=${threadId}`.flatMap(({ data }) => JSON.parse(data).tasks.map(task => task.uid));
+    },
     read(space) {
       const setting = settings(space.id), { mode, rest: until } = setting;
       const jobs = atWork(space.id);

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 // All tasks of a Space or a project: what is going on, what waits for the person and how much they want to take part.
-import { quickReply } from "./quick-reply.js";
+import { holdTime, quickReply, taskAnswer, trustLabel } from "./quick-reply.js";
 import { getReplyDraft, setReplyDraft } from "./task-drafts.js";
-import { changesFor, common, countTab, involvement, planOf, settings, stageOf, taskKey, visibleTasks } from "./task-list.js";
+import { changesFor, common, countTab, involvement, planOf, settings, stageOf, taskKey, trustedPlanOf, visibleTasks } from "./task-list.js";
 import { button, dialog, el, icon, locale, notice, report, request, t, tool } from "./ui.js";
 
 const stages = {
@@ -15,12 +15,16 @@ const stages = {
   done: [t("Closed", "Zamknięte"), "closed", "green"],
 };
 const involvements = {
+  trust: [trustLabel, t("Agents decide on their own and write down what they chose. They ask only about what they may not or cannot do without you.",
+    "Agenci sami podejmują decyzje i zapisują, co wybrali. Zapytają tylko o to, czego bez Ciebie nie wolno im zrobić albo nie potrafią.")],
   report: [t("When it’s done", "Po zakończeniu"), t("You get a summary once everything works.", "Gdy wszystko zadziała, dostaniesz podsumowanie.")],
   accept: [t("To accept the result", "Przy odbiorze"), t("The task closes only after you accept it. Tasks that build on it wait for that too.", "Zadanie zamkniemy dopiero po Twojej akceptacji. Poczekają na nią też zadania, które od niego zależą.")],
   decide: [t("For important decisions", "Przy ważnych decyzjach"), t("Agents bring options and wait for your choice.", "Agenci przedstawią opcje i poczekają na Twój wybór.")],
   together: [t("Only with me", "Tylko ze mną"), t("Agents work on it only in a conversation with you. The caretaker leaves it and its subtasks alone.",
     "Agenci pracują nad tym tylko w rozmowie z Tobą. Opiekun nie rusza ani tego, ani podzadań.")],
 };
+// An older home does not know "trust".
+const involvementsFor = (canTrust, value) => Object.entries(involvements).filter(([key]) => key !== "trust" || canTrust || value === "trust");
 const priorities = [["0", t("First in line", "Pierwszeństwo")], ["1", "P1"], ["2", "P2"], ["3", "P3"], ["4", "P4"], ["none", t("No priority", "Bez priorytetu")]];
 const deepLabel = t("Deeper analysis", "Pogłębiona analiza");
 const tabs = [["open", t("Open", "Otwarte")], ["done", t("Closed", "Zamknięte")], ["all", t("All", "Wszystkie")]];
@@ -82,10 +86,12 @@ async function changeTasks({ changes, undo }, use) {
 }
 
 // How the person wants to work on these tasks. An undefined value means that the tasks differ.
-function settingsForm(values, change, plan) {
+function settingsForm(values, change, { canTrust, plan, trustedPlan } = {}) {
   const group = "involve-" + Math.random().toString(36).slice(2);
-  const choices = Object.entries(involvements).map(([key, [label, hint]]) => {
-    const input = Object.assign(el("input"), { type: "radio", name: group, checked: values.involve === key, disabled: plan !== undefined });
+  const choices = involvementsFor(canTrust, values.involve).map(([key, [label, hint]]) => {
+    const input = Object.assign(el("input"), { type: "radio", name: group, checked: values.involve === key,
+      // Clearing the setting would just follow the plan again.
+      disabled: plan !== undefined || (key === "report" && trustedPlan !== undefined && values.involve === "trust") });
     input.onchange = () => change("involve", key);
     return el("label", "option", input, el("span", "grow", el("strong", "", label), el("small", "", hint)));
   });
@@ -99,7 +105,9 @@ function settingsForm(values, change, plan) {
     mixed ? "" : String(values.priority ?? "none"), value => { if (value) change("priority", value === "none" ? null : Number(value)); });
   return el("div", "task-settings", el("fieldset", "", el("legend", "", t("When do you want to step in?", "Kiedy chcesz się włączyć?")),
     plan !== undefined && el("small", "", plan ? t(`Set for the whole plan “${plan}”. You can change it there.`, `Ustawione dla całego planu „${plan}”. Tam możesz to zmienić.`) :
-      t("Set for a whole plan in another project. You can change it there.", "Ustawione dla całego planu w innym projekcie. Tam możesz to zmienić.")), ...choices),
+      t("Set for a whole plan in another project. You can change it there.", "Ustawione dla całego planu w innym projekcie. Tam możesz to zmienić.")),
+    trustedPlan !== undefined && el("small", "", trustedPlan ? t(`The whole plan “${trustedPlan}” is left to agents. You can choose differently for this task.`, `Cały plan „${trustedPlan}” jest zostawiony agentom. Dla tego zadania możesz wybrać inaczej.`) :
+      t("A whole plan in another project is left to agents. You can choose differently for this task.", "Cały plan w innym projekcie jest zostawiony agentom. Dla tego zadania możesz wybrać inaczej.")), ...choices),
     el("div", "task-options",
       el("label", "option", el("span", "grow", el("strong", "", t("Priority", "Priorytet")),
         el("small", "", t("Agents take the first in line before anything else.", "Agenci biorą zadania z pierwszeństwem przed resztą."))), priority),
@@ -110,11 +118,11 @@ function settingsForm(values, change, plan) {
 const valuesOf = tasks => Object.fromEntries(settings.map(key => [key, common(tasks, key)]));
 
 // What the details of a task say about the work, with everything the person can do there. `reread` gets the task anew.
-export function taskWork(task, { changed, start, caretaker, close, reread }) {
+export function taskWork(task, { changed, start, caretaker, close, reread, canTrust }) {
   const node = el("div", "stack task-work");
   const adopt = next => {
     Object.assign(task, { text: undefined, next: undefined, options: undefined, at: undefined, asked: undefined, children: undefined, priority: undefined, watch: undefined, deep: undefined,
-      paused: undefined, involve: undefined, together: undefined }, next);
+      paused: undefined, involve: undefined, together: undefined, trust: undefined }, next);
     draw();
     changed();
   };
@@ -142,8 +150,9 @@ export function taskWork(task, { changed, start, caretaker, close, reread }) {
     let next;
     try {
       // `asked` names what is on the screen, so the answer cannot land on anything newer.
-      next = await request("answerTask", { project: question.project, ref: question.ref, action,
-        text: action === "answer" ? text : undefined, asked: question.asked });
+      const reply = taskAnswer(question, action, text);
+      if (action === "trust" && !await waitForUndo(reply)) return;
+      next = await request(reply.method, reply.params);
     } catch (error) {
       if (error.status !== 409) throw error;
       const now = await reread();
@@ -160,6 +169,33 @@ export function taskWork(task, { changed, start, caretaker, close, reread }) {
     }
     adopt(next);
   };
+  // The dialog stays open during the same undo window as the queue. Leaving sends the answer early.
+  function waitForUndo(reply) {
+    return new Promise(resolve => {
+      const box = node.closest("dialog");
+      const send = () => finish(true);
+      const timer = setTimeout(send, holdTime);
+      const undo = button(t("Undo", "Cofnij"), () => finish(false), "accent");
+      const pending = el("div", "row", el("span", "grow", trustLabel), undo);
+      pending.role = "status";
+      node.insertBefore(pending, asked);
+      asked.hidden = true;
+      undo.focus();
+      void request("holdAnswer", { answer: reply }).catch(() => {});
+      box?.addEventListener("close", send);
+      window.addEventListener("pagehide", send);
+      function finish(sendNow) {
+        clearTimeout(timer);
+        box?.removeEventListener("close", send);
+        window.removeEventListener("pagehide", send);
+        if (!sendNow) void request("holdAnswer", { answer: null }).catch(() => {});
+        asked.hidden = false;
+        draw();
+        if (!sendNow) asked.querySelector(".reply-trust")?.focus();
+        resolve(sendNow);
+      }
+    });
+  }
   function asks(question) {
     if (task.stage === "decide" || task.stage === "accept") return quickReply(question, {
       answer: (action, text) => enqueue(() => { if (question === askedAt) return answer(question, action, text); }) });
@@ -185,7 +221,7 @@ export function taskWork(task, { changed, start, caretaker, close, reread }) {
       task.stage === "accept" ? t("What to try", "Co wypróbować") : t("Next step", "Następny krok")), el("p", "passage", task.next));
     const form = el("details", "", el("summary", "", t("How we work on it", "Jak pracujemy"), el("small", "", [involvements[involvement(task)][0],
       task.deep && deepLabel, task.priority !== undefined && priorities[task.priority]?.[1]].filter(Boolean).join(" · "))),
-      settingsForm(valuesOf([task]), set, planOf(task)));
+      settingsForm(valuesOf([task]), set, { canTrust: task.canTrust || canTrust, plan: planOf(task), trustedPlan: trustedPlanOf(task) }));
     form.open = !!node.querySelector("details")?.open;
     const controls = "input,select,button,textarea";
     const kept = [...node.querySelectorAll(controls)].indexOf(document.activeElement);
@@ -258,7 +294,7 @@ function ordered(tasks, view, nameOf, folded) {
 // `place` is where the person left the board.
 export function taskBoard({ keyed, openTask, newTask, place }) {
   const fresh = () => ({ tab: "open", query: "", project: "", stage: "", priority: "", involve: "", sort: "updatedAt", asc: false });
-  let { tasks, projects = [], partial = false, view = fresh() } = place ?? {}, failure, shown = [], last;
+  let { tasks, projects = [], partial = false, canTrust = false, view = fresh() } = place ?? {}, failure, shown = [], last;
   const folded = new Set(place?.folded);
   const selected = new Set();
   // Counts changes and reads, so a slow answer never replaces a newer one.
@@ -367,7 +403,7 @@ export function taskBoard({ keyed, openTask, newTask, place }) {
     const extra = [task.children && t(`${task.children.total - task.children.open} of ${task.children.total} subtasks`,
       `podzadania ${task.children.total - task.children.open}/${task.children.total}`),
       task.stage !== "done" && { accept: t("You accept", "Odbiór"), decide: t("You decide", "Decyduję"),
-        together: t("Only with you", "Tylko ze mną") }[involvement(task)], task.deep && deepLabel].filter(Boolean).join(" · ");
+        together: t("Only with you", "Tylko ze mną"), trust: involvements.trust[0] }[involvement(task)], task.deep && deepLabel].filter(Boolean).join(" · ");
     const subject = el("span", "grow", el("span", "truncate", task.title), meta, extra && el("small", "truncate", extra));
     const open = button(subject, () => openTask(task), "ticket-open");
     open.title = project + ref + " · " + task.title;
@@ -426,7 +462,7 @@ export function taskBoard({ keyed, openTask, newTask, place }) {
       count.textContent = length ? t(`Changes ${length} of ${countOf(rows.length)}`, `Zmiany w ${length} z ${rows.length} ${rows.length === 1 ? "zadania" : "zadań"}`) : "";
     };
     const names = el("details", "", el("summary", "", countOf(rows.length)), ...rows.map(task => el("small", "", task.title)));
-    const box = dialog(t("Edit tasks", "Edytuj zadania"), names, settingsForm(before, (key, value) => { set[key] = value; update(); }),
+    const box = dialog(t("Edit tasks", "Edytuj zadania"), names, settingsForm(before, (key, value) => { set[key] = value; update(); }, { canTrust }),
       el("div", "row end", count, button(t("Cancel", "Anuluj"), () => box.close()), save));
     box.classList.add("task-details");
     update();
@@ -445,7 +481,7 @@ export function taskBoard({ keyed, openTask, newTask, place }) {
       projectFilter.hidden = projects.length < 2 && !view.project;
       options(stageFilter, [["", t("Every stage", "Każdy stan")], ...Object.entries(stages).filter(([key]) => present.has(key) || key === view.stage).map(([key, [label]]) => [key, label])], view.stage);
       options(priorityFilter, [["", t("Every priority", "Każdy priorytet")], ...priorities], view.priority);
-      options(involveFilter, [["", t("Your part", "Twój udział")], ...Object.entries(involvements).map(([key, [label]]) => [key, label]), ["deep", deepLabel]], view.involve);
+      options(involveFilter, [["", t("Your part", "Twój udział")], ...involvementsFor(canTrust, view.involve).map(([key, [label]]) => [key, label]), ["deep", deepLabel]], view.involve);
       const orderedRows = ordered(tasks, view, nameOf, folded);
       shown = orderedRows.map(row => row.task);
       const visible = new Set(shown.map(taskKey));
@@ -509,7 +545,7 @@ export function taskBoard({ keyed, openTask, newTask, place }) {
     try {
       const answer = await request("taskBoard");
       if (mine !== version) return;
-      ({ tasks, projects, partial } = answer);
+      ({ tasks, projects, partial, canTrust = false } = answer);
       if (create) create.hidden = !answer.canCreate || !projects.length;
       failure = undefined;
     } catch (error) {
@@ -538,5 +574,5 @@ export function taskBoard({ keyed, openTask, newTask, place }) {
       tasks = tasks.filter(task => inside.has(task.project));
       draw();
     },
-    place: () => ({ tasks, projects, partial, view, folded: [...folded], filters: !filters.hidden }) };
+    place: () => ({ tasks, projects, partial, canTrust, view, folded: [...folded], filters: !filters.hidden }) };
 }

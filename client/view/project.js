@@ -40,7 +40,8 @@ function proposal({ id, reason, evidence, duplicate }, project, reload) {
 }
 
 // `project` names the project when the page belongs to the Space that holds it. `start` hands the task to a new thread.
-export async function details({ ref, message, project }, current, reload, start, caretaker) {
+// `canTrust` tells whether the home lets the person leave a task to agents.
+export async function details({ ref, message, project }, current, reload, start, caretaker, canTrust) {
   const read = () => request("projectTasks", { issue: ref, project }).catch(error => {
     if (error.name === "AbortError") throw error;
     throw new Error(t("Couldn’t open this task.", "Nie udało się otworzyć zadania."));
@@ -59,7 +60,7 @@ export async function details({ ref, message, project }, current, reload, start,
     described.hidden = !next.body;
     return next;
   };
-  const work = stage && taskWork(task, { reread, changed: () => void reload(), start, caretaker, close: () => box.close() });
+  const work = stage && taskWork(task, { reread, changed: () => void reload(), start, caretaker, canTrust, close: () => box.close() });
   const box = dialog(task.title, el("small", "", "#" + ref, owner && " · " + owner), task.source && sourceRow(task.source, () => box.close()),
     task.proposal && proposal(task.proposal, project, reload), work,
     ...(task.links ?? []), described, message && el("section", "stack",

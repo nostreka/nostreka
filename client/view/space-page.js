@@ -528,7 +528,7 @@ export function spacePage(main) {
     const id = ++selection;
     const current = () => id === selection && page.isConnected && (!task.project || inside(task.project));
     try {
-      const box = await details(task, current, () => Promise.all([load(), showing === "tasks" && board.load()]), canStart() ? handOver : undefined, cared(task));
+      const box = await details(task, current, () => Promise.all([load(), showing === "tasks" && board.load()]), canStart() ? handOver : undefined, cared(task), tasks?.canTrust || board?.place().canTrust);
       if (!box) return;
       opened = { box, project: task.project, title: box.ariaLabel, direct };
       drawPath();

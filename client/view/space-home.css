@@ -110,6 +110,7 @@
 .task-reply { gap: 8px; }
 .reply-choices { display: grid; gap: 7px; }
 .reply-choices + .reply-choices { margin-top: 9px; }
+.reply-trust { justify-self: start; }
 .reply-choices legend { font-size: 14px; }
 .reply-choices.single > button { justify-self: start; min-height: 38px; padding-inline: 14px 16px; font-size: 13.5px; }
 .reply-choice {

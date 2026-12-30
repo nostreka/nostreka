@@ -1,14 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
 import { button, dialog, el, icon, locale, notice, report, request, t, tool } from "./ui.js";
-import { quickReply } from "./quick-reply.js";
+import { holdTime, quickReply, taskAnswer } from "./quick-reply.js";
 import { forgetPicks, getReplyDraft, onReplyDrafts, setReplyDraft } from "./task-drafts.js";
 import { taskKey } from "./task-list.js";
 
 const kinds = { decide: t("Decisions", "Do decyzji"), accept: t("To accept", "Do odbioru") };
 const stamp = new Intl.DateTimeFormat(locale, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 const keyOf = item => JSON.stringify([item.uid, taskKey(item), item.stage, item.asked ?? item.updatedAt]);
-// An answer waits this long before it goes out, so a slip can be taken back.
-const HOLD = 8000;
 
 // What waits for the person: tasks, questions of threads and whatever else is answered where it is, which has `open`.
 // `placeOf` names the Space of an item where the page shows several.
@@ -94,9 +92,8 @@ export function spaceQueue({ openTask, changed, refresh, automatic, placeOf = ()
   function hold(item, action, value, text) {
     const key = keyOf(item), writing = document.activeElement?.localName === "textarea" && pane.contains(document.activeElement);
     void flush();
-    const answer = item.message ? item.message(value) :
-      { method: "answerTask", params: { project: item.project, ref: item.ref, asked: item.asked, action, text: action === "answer" ? value : undefined } };
-    held = { item, action, answer, draft: getReplyDraft(item), timer: setTimeout(flush, HOLD) };
+    const answer = item.message ? item.message(value) : taskAnswer(item, action, value);
+    held = { item, action, answer, draft: getReplyDraft(item), timer: setTimeout(flush, holdTime) };
     // The shell sends it should this page be closed meanwhile.
     void request("holdAnswer", { answer }).catch(() => {});
     gone.add(key);

@@ -2,7 +2,7 @@
 import { createRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
-import { ArrowDown, ArrowLeft, ChevronDown, Ellipsis, Eye, Folder, Layers, MessageSquare, MessagesSquare, Minimize2, PanelRight, SquareArrowOutUpRight, Server, SquareTerminal, X } from "lucide-react";
+import { ArrowDown, ArrowLeft, ChevronDown, Ellipsis, Eye, Files, Folder, Layers, MessageSquare, MessagesSquare, Minimize2, PanelRight, SquareArrowOutUpRight, Server, SquareTerminal, X } from "lucide-react";
 import { makeWorkspaceFileDropHandlers } from "../t3/workspaceFileDrop";
 import { useTimelineFollow } from "../t3/useTimelineFollow";
 import { date, flash, hostError, report, request, run, sendLater, t } from "./ui.js";
@@ -114,6 +114,11 @@ function Header({ state, details, select, canDetail, preview, toggle, focus, pan
           disabled={offline}
           onClick={e => run(e.currentTarget, () => request("openSpace", { spaceId: space.id }))}>
           <Layers /><span className="truncate">{spaceLabel(space, t)}</span>
+        </button>}
+        {!lost && (space || (tet && state.libraryAvailable)) && !tetPopover && <button className="thread-files" title={t("Files of this Space", "Pliki tego Space")}
+          aria-label={t("Files", "Pliki")} disabled={offline || state.homeOffline}
+          onClick={e => run(e.currentTarget, () => request("openSpace", { spaceId: tet ? state.spaceId : space.id, show: { tab: "files" } }))}>
+          <Files /><span>{t("Files", "Pliki")}</span>
         </button>}
         {!lost && !tet && details && !recordKind && (!web || state.threadId || state.projectId) && (!state.readOnly || state.projectId) &&
           <button className="thread-project" title={folder + t(" · Choose folder", " · Wybierz folder")} disabled={offline || busy || !!state.parentThreadId || state.readOnly}

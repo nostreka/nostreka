@@ -317,6 +317,7 @@ export function serveWork(channel, path, grant, host) {
     if (action === "hello") {
       const config = await client.getConfig().catch(() => null);
       return { name, environmentId, result: 3, adopt: true, prepare: true, guidanceSync: true,
+      ...(config?.environment.capabilities?.fileDeliveryRetryVersion === 1 && { fileDeliveryRetryVersion: 1 }),
       modelRouting: routing, modelChoices: routing, gitSources: typeof host.gitSources === "function", history: 1, threadStates: true, settle: true,
       // Homes that read these from `delivery` offered a consent they could not act on.
       ...(routing && pullAction && { pullActions: deliveryActions(config) }),
@@ -435,6 +436,16 @@ export function serveWork(channel, path, grant, host) {
       if (action === "answer") return answerWork(host, target, response, signal);
       if (action === "file") return sendFile(channel, id, await workFile(host, { ...target, runId, fileId }, signal), signal);
       return workResult(host, { ...target, inputsOnly: rest.inputsOnly === true, ...(runId != null && { runId }), ...(after != null && { after }) }, signal);
+    }
+    if (action === "retryFileDelivery") {
+      const { operationId } = rest;
+      if (!validId(threadId) || typeof operationId !== "string" || !/^[\w-]{8,128}$/.test(operationId))
+        fail(400, "Invalid delivery.");
+      if (!db.prepare("SELECT 1 FROM jobs WHERE grantId=? AND space=? AND threadId=?").get(grant, space, threadId))
+        fail(403, "Work unavailable.");
+      if ((await client.getConfig()).environment.capabilities.fileDeliveryRetryVersion !== 1)
+        fail(426, "Update the work host to retry saving.");
+      return client.rpc("attachments.retryDelivery", { threadId, operationId }, signal);
     }
     // A lost acknowledgement is resolved by looking the command up, never by sending it again.
     // A refusal (4xx) always comes before anything is sent; after that only 503 is possible.

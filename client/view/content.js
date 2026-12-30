@@ -32,7 +32,15 @@ export const hostFile = host => host ? t(`File on ${host}, not a copy in this co
 // Only what is known. An older record has no delivery state, so nothing says that it was saved.
 export function fileNote(file) {
   if (file.missing) return t("Unavailable", "Niedostępny");
-  if (file.fileRef?.delivery === "pending") return t("Saving…", "Zapisywanie…");
+  if (file.fileRef?.delivery === "pending") {
+    if (file.delivery?.reason === "storage_full") return t("Waiting for space", "Brak miejsca na zapis");
+    if (file.delivery?.reason === "unavailable") return t("Waiting for connection", "Zapis czeka na połączenie");
+    return t("Saving…", "Zapisywanie…");
+  }
+  if (file.fileRef?.delivery === "failed" && file.delivery?.reason === "conflict")
+    return t("Not saved · A newer version exists", "Nie zapisano · Istnieje nowsza wersja");
+  if (file.fileRef?.delivery === "failed" && file.delivery?.reason === "missing_base")
+    return t("Save the previous version first", "Najpierw zapisz poprzednią wersję");
   if (file.fileRef?.delivery === "failed") return t("Not saved", "Nie zapisano");
   return olderVersion(file) ? t("Newer version available", "Jest nowsza wersja") : "";
 }

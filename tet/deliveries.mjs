@@ -282,6 +282,25 @@ export function createDeliveries(db, { rootId, lib, storage, resolve, rootOf = (
     return { base64: bytes.toString("base64") };
   }
 
+  // Each range requires the same readable, immutable version, including after a reconnect.
+  async function savedChunk(space, { id, versionId, offset }) {
+    if (!text(id, 128) || !text(versionId, 128) || !Number.isSafeInteger(offset) || offset < 0)
+      fail(400, "Invalid download.");
+    const entry = lib.version(space, id, versionId);
+    if (!entry?.stored) fail(404, "This version is unavailable.");
+    const { size, sha256, stored: { hostId, rootId } } = entry;
+    if (offset > size) fail(400, "Invalid range.");
+    const length = Math.min(512 * 1024, size - offset);
+    const bytes = await onStorage(hostId, async client => {
+      const { ticket } = await client.libraryTicket(rootId, sha256);
+      const { stream } = await client.libraryRead(ticket, { offset, length });
+      return Buffer.concat(await Array.fromAsync(stream));
+    });
+    if (lib.version(space, id, versionId)?.sha256 !== sha256) fail(404, "This version is unavailable.");
+    if (bytes.length !== length) fail(502, "Incomplete download.");
+    return { offset, size, sha256, base64: bytes.toString("base64") };
+  }
+
   // For the person's own reading in the app, up to what the app opens at once.
   async function bytes({ sha256, size, stored: { hostId, rootId } }) {
     if (size > MAX_INLINE_READ_BYTES) fail(413, "This file is too large to open here.");
@@ -318,7 +337,7 @@ export function createDeliveries(db, { rootId, lib, storage, resolve, rootOf = (
 
   const operations = { reuse, begin, chunk, commit, cancel, read, readChunk };
   return {
-    bytes, trash, history,
+    bytes, savedChunk, trash, history,
     sweep: () => Promise.all([sweep(), trash.sweep()]),
     // Refresh a worker receipt after Tet cached its report while the upload was still pending.
     receipt(worker, spaceId, file) {

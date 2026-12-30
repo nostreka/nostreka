@@ -254,8 +254,10 @@ export function createDeliveryOutbox({ dir, home, storage, firstRetryMs = FIRST_
     } else {
       // Its bytes may be the only copy. They stay until somebody retries or cancels.
       const { state, ...failed } = answer;
-      record.failed = failed;
-      await writeRecord(dir, record);
+      // Status can trigger an immediate restart. Publish a failure only once it survives one.
+      const next = { ...record, failed };
+      await writeRecord(dir, next);
+      entry.record = next;
     }
   }
 
@@ -311,9 +313,9 @@ export function createDeliveryOutbox({ dir, home, storage, firstRetryMs = FIRST_
     return locked(id, async () => {
       const entry = entries.get(id);
       if (entry?.record.failed) {
-        delete entry.record.failed;
-        delete entry.record.sent;
-        await writeRecord(dir, entry.record);
+        const { failed, sent, ...next } = entry.record;
+        await writeRecord(dir, next);
+        entry.record = next;
         entry.attempts = 0;
         pump();
       }

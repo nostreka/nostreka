@@ -13,6 +13,38 @@ import { createConversations } from "../build/seszat/tet/conversations.mjs";
 import { createLibrary } from "../build/seszat/tet/library.mjs";
 import { workspace } from "../build/seszat/client/workspace.mjs";
 
+test("a paired device retries the failed file in Tet, after checking the current message again", async () => {
+  const threadId = "contact", operationId = "operation-one", space = { id: "personal" };
+  const ref = { source: "seszat", threadId, environmentId: "home" };
+  const delivery = { operationId, state: "failed", reason: "access" };
+  const message = { threadId, id: "msg", role: "user", createdBy: "user", createdAt: "2026-01-01T00:00:00Z",
+    text: "Files", attachments: [{ type: "file", name: "one.pdf", mimeType: "application/pdf", sizeBytes: 2, id: "one", delivery }] };
+  const item = { type: "user_message", threadId, id: "item", messageId: message.id, updatedAt: message.createdAt, status: "completed" };
+  const projection = { thread: { id: threadId, modelSelection: { model: "test" } }, messages: [message], runs: [],
+    runtimeRequests: [], turnItems: [item], visibleTurnItems: [{ sourceThreadId: threadId, sourceItemId: item.id, visibility: "local", item }] };
+  const calls = [];
+  const home = { environmentId: ref.environmentId, ready: true, config: { environment: { capabilities: { fileDeliveryRetryVersion: 1 } } },
+    client: { threads: { async *subscribe() { yield { state: { projection } }; }, getSnapshot: async () => ({ projection }) },
+      rpc: async (method, input) => { calls.push([method, input]); return { ok: true }; } } };
+  const read = createContactReader({ home, conversation: { contact: () => ref }, rest: 0 });
+  const a = { binary: true, async send(data) { b.onmessage(data); } };
+  const b = { binary: true, async send(data) { a.onmessage(data); } };
+  serveRemote(a, { tet: { owner: "owner", homeEnvironmentId: "home", async request({ method, params }, signal) {
+    try { return { status: 200, data: { value: await read(method, space, params, signal) } }; }
+    catch (error) { return { status: error.status ?? 500, data: {} }; }
+  } } });
+  const { tet } = await remote(b);
+  const call = (method, params) => tet.request({ method, spaceId: space.id, params }, AbortSignal.timeout(3000));
+  const file = (await call("contact", {})).data.value.messages[0].files[0];
+  assert.equal(file.canRetryDelivery, true);
+  assert.equal(file.ref.spaceId, space.id);
+  const retry = () => call("retryFileDelivery", { ref: file.ref, operationId });
+  assert.equal((await retry()).data.value.ok, true);
+  delivery.state = "pending";
+  assert.equal((await retry()).status, 404);
+  assert.deepEqual(calls, [["attachments.retryDelivery", { threadId, operationId }]]);
+});
+
 // A paired device can answer one live question, but cannot resolve an approval or a replaced prompt.
 test("contact answers keep the original question and attachment binding across the relay", async () => {
   const threadId = "contact", questionId = "choice", requestId = "pending";

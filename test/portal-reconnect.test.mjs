@@ -1379,6 +1379,8 @@ test("the portal opens a confirmed file from the home, also without its computer
   };
   assert.equal(await preview(), "offer.pdf");
   assert.deepEqual(calls, [["home", "openSaved", "item"]]);
+  await page.portal.post("call", { id: page.view.id, method: "savedChunk", params: { ...saved, offset: 1024 } });
+  assert.deepEqual(calls.at(-1), ["home", "savedChunk", "item"]);
   assert.equal(await preview({}), "copy.pdf");
   // A file that belongs to another Space than its thread is not asked for there.
   assert.equal(await preview({ saved: { ...saved, spaceId: "personal" } }), "copy.pdf");

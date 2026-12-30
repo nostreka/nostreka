@@ -63,3 +63,15 @@ export function catalogRef(row, currentRevisionId) {
   // Only a version in the library was verified there before the catalog named it.
   return fileRef ? { fileRef: row.stored ? { ...fileRef, delivery: "confirmed" } : fileRef } : {};
 }
+
+const terminal = new Set(["conflict", "deleted", "cancelled", "reused", "damaged", "unsupported", "missing"]);
+
+export function retryable(file) {
+  const delivery = file?.delivery;
+  return !file?.missing && delivery?.state === "failed" && typeof delivery.operationId === "string" &&
+    /^[\w-]{8,128}$/.test(delivery.operationId) && !terminal.has(delivery.reason);
+}
+
+export function supportsRetry(home) {
+  return home.ready && home.config?.environment?.capabilities?.fileDeliveryRetryVersion === 1;
+}

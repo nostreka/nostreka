@@ -919,7 +919,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     }
     // A work host has no library. The home opens a confirmed version, also while that computer is off.
     const wanted = action === "call" &&
-      (body.method === "openSaved" ? body.params : body.method === "previewFile" && body.params.saved);
+      (["openSaved", "savedChunk"].includes(body.method) ? body.params : body.method === "previewFile" && body.params.saved);
     // Losing that computer ends its view, but the conversation stays on screen.
     const kept = wanted && !view && active();
     const thread = view ? view.host.route.service === "host" && view :
@@ -930,14 +930,16 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       const shown = () => active()?.id === data.id || (view && views.get(data.id) === view);
       try {
         if (!libraryOnline() || lastSpace(thread)?.id !== saved.spaceId) throw offline();
-        const value = await callHome(home, {}, saved.spaceId, "openSaved", { id: saved.id, versionId: saved.versionId }, signal);
+        const chunk = body.method === "savedChunk";
+        const value = await callHome(home, {}, saved.spaceId, chunk ? "savedChunk" : "openSaved",
+          { id: saved.id, versionId: saved.versionId, ...(chunk && { offset: saved.offset }) }, signal);
         withheld.forget(saved);
         if (!shown()) throw ended();
         return { value };
       } catch (error) {
         // Only a library out of reach leads back to the message's copy. A deleted version stays deleted.
         withheld.note(saved, error);
-        if (!preview || signal?.aborted || !shown()) throw error;
+        if (!preview || error.status === 413 || signal?.aborted || !shown()) throw error;
         const status = withheld.status(saved);
         if (status) throw failure(status, "This file is no longer available.");
       }

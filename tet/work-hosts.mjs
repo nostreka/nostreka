@@ -55,6 +55,7 @@ export function workHosts(file, home, changed, tet, people, onImportGrants, onSt
       if (action === "adopt" && !target.adopt) fail(503, "Update the work host to adopt agent threads.");
       if (action === "modelChoices" && !target.modelChoices) fail(503, "Update Nostreka AI on this work host before choosing its helper's model.");
       if (action === "prepare" && !target.prepare) fail(503, "Update the work host before starting work here.");
+      if (action === "retryFileDelivery" && !target.fileDeliveryRetry) fail(503, "Update the work host to retry file delivery.");
       if (action === "settle" && !target.settle) fail(503, "Update the work host to close finished threads.");
       if ((action === "result" || action === "write" || fields.requireResult) && !target.result) {
         fail(503, "Update the work host to run matters.");
@@ -250,7 +251,7 @@ export function workHosts(file, home, changed, tet, people, onImportGrants, onSt
       const target = targets.get(route.id);
       if (current() && target?.request === request) jobSettled?.(space, liveRef(target.environmentId, threadId));
     });
-    const { environmentId, name, result, adopt, prepare, guidanceSync, gitSources, modelRouting, modelChoices, history, threadStates, settle, machine, pullActions, releaseJobs: offered } = await request("hello");
+    const { environmentId, name, result, adopt, prepare, guidanceSync, gitSources, modelRouting, modelChoices, history, threadStates, settle, fileDeliveryRetryVersion, machine, pullActions, releaseJobs: offered } = await request("hello");
     // An older computer names nothing it can do on a pull request.
     const actions = Array.isArray(pullActions) ? pullActions.filter(action => typeof action === "string") : [];
     const jobs = Array.isArray(offered) ? offered.filter(job => typeof job === "string") : [];
@@ -268,13 +269,13 @@ export function workHosts(file, home, changed, tet, people, onImportGrants, onSt
     // Reserve the environment before a second grant can complete its hello.
     targets.set(route.id, target);
     const reconnect = !target.ready;
-    const refresh = reconnect || target.name !== name || target.result !== (result >= 3) || target.adopt !== (adopt === true) ||
+    const refresh = reconnect || target.fileDeliveryRetry !== (fileDeliveryRetryVersion === 1) || target.name !== name || target.result !== (result >= 3) || target.adopt !== (adopt === true) ||
       target.guidanceSync !== (guidanceSync === true) || target.gitSources !== (gitSources === true) ||
       target.modelRouting !== (modelRouting === true) || target.modelChoices !== (modelChoices === true) || target.history !== (history === 1) || target.threadStates !== (threadStates === true) || target.machine !== machine ||
       target.delivery?.join() !== actions.join() || target.releaseJobs?.join() !== jobs.join();
     Object.assign(target, { name, machine, request, ready: true, lazy: route.mode === "control", result: result >= 3, adopt: adopt === true, prepare,
       modelRouting: modelRouting === true, modelChoices: modelChoices === true, guidanceSync: guidanceSync === true, gitSources: gitSources === true,
-      history: history === 1, threadStates: threadStates === true, settle: settle === true, delivery: actions, releaseJobs: jobs });
+      fileDeliveryRetry: fileDeliveryRetryVersion === 1, history: history === 1, threadStates: threadStates === true, settle: settle === true, delivery: actions, releaseJobs: jobs });
     connectReader(target, route.id);
     if (reconnect && target.modelRouting && home.ready) {
       void pushRouting(target).catch(() => {}).then(() => {
@@ -502,6 +503,9 @@ export function workHosts(file, home, changed, tet, people, onImportGrants, onSt
     releaseJob(environmentId, input, signal) {
       if (environmentId !== home.environmentId) return this.call(environmentId, "releaseJob", input, signal);
       return releaseJob ? releaseJob(input, signal) : fail(503, "This computer can’t do that yet.");
+    },
+    canRetryDelivery(environmentId) {
+      return [...targets.values()].some(t => t.environmentId === environmentId && t.ready && t.fileDeliveryRetry);
     },
     list() {
       const hosts = Array.from(targets.values(), ({ environmentId, name, ready, result, adopt, machine }) =>

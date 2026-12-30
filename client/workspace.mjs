@@ -10,7 +10,7 @@ import { busy, checkReplyModel, contextMessage, continuationDeleted, fail, grant
 import { findFile, forkableRuns, rewindTargets, readAsset, readAttachment, outgoing, pendingRequests, replySelection, validPoint } from "./transcript.mjs";
 import { answerError } from "../shared/answer.mjs";
 import { maxRecording } from "../shared/dictation.mjs";
-import { messageFile, readFileRef } from "../shared/file-ref.mjs";
+import { messageFile, readFileRef, retryable, supportsRetry } from "../shared/file-ref.mjs";
 import { parallel } from "../shared/parallel.mjs";
 import { isOpen, sees } from "../shared/spaces.mjs";
 import { handoffStatus, refused, viewer } from "./hosts.mjs";
@@ -315,7 +315,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
   }
   async function library(method, space, params, signal) {
     if (!home) fail(503, "Connect to Tet to use your library.");
-    const permitted = () => (readable(params.ref) || (method === "reference" && contactRef(params.ref))) &&
+    const permitted = () => (readable(params.ref) || (["reference", "retryFileDelivery"].includes(method) && contactRef(params.ref))) &&
       readable(params.statement);
     if (!permitted()) fail(403, "Access to this computer is unavailable.");
     // Tet has its own sessions. A device can search only the threads it can still open.
@@ -710,13 +710,27 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     if (v.work && v.mode === "tet" && v.work.targetThreadId === v.ref?.threadId && v.work.spaceId === currentSpace(v) &&
         contactRef(v.ref)) return v.work;
   }
+  function canRetryDelivery(v, file) {
+    const { ref } = file;
+    if (!retryable(file) || readOnly(v) || v.threadTab || ref?.source !== "seszat" || !same(ref, v.ref)) return false;
+    if (v.contactOnly || ref.fileId?.startsWith("job-"))
+      return !!(contactRef(ref) && !homeOffline && !v.contactOffline && file.canRetryDelivery);
+    const host = hosts.get(ref.environmentId);
+    return !!(host?.operate && readable(ref) && supportsRetry(host) &&
+      (!viewer(host) || v.stream?.projection()?.thread?.ownerSubject === host.person.subject));
+  }
   function messageFiles(v, message) {
     const files = message.eventId && same(message.ref, v.ref) && contactWork(v)?.files[message.eventId];
-    return files ? files.map(({ id, name, mime, fileRef, delivery, fullSizeBytes }) => ({ id, name, mime, fileRef, delivery, fullSizeBytes, ref: { ...message.ref, fileId: id } })) : message.files;
+    return files ? files.map(({ id, name, mime, fileRef, delivery, fullSizeBytes, canRetryDelivery }) =>
+      ({ id, name, mime, fileRef, delivery, fullSizeBytes, canRetryDelivery, ref: { ...message.ref, fileId: id } })) : message.files;
   }
   // A card's result files come with the card. The home keeps them under its result ID.
   function matterFiles(v, matter) {
     return matter.files?.map(file => ({ ...file, ref: { ...v.ref, messageId: matter.result, fileId: file.id } }));
+  }
+  function withRetry(v, file) {
+    if (!file.delivery && !file.canRetryDelivery) return file;
+    return { ...file, canRetryDelivery: canRetryDelivery(v, file) };
   }
   function matterResult(v, messageId) {
     for (const matter of contactWork(v)?.matters ?? []) {
@@ -891,7 +905,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     v.lastTabs = host?.threads.get(v.ref?.threadId)?.tabs;
     // A Tet grant names the jobs. Only an independent work-host session
     // supplies their live pages and opens the viewer.
-    const withFiles = item => item.result ? { ...item, files: matterFiles(v, item) } : item;
+    const withFiles = item => item.result ? { ...item, files: matterFiles(v, item)?.map(file => withRetry(v, file)) } : item;
     const matters = contactWork(v)?.matters?.map(matter => ({
       ...withFiles(matter), replies: matter.replies?.map(withFiles),
       ...(matter.adopted && { adopted: { ...matter.adopted, host: hosts.get(matter.thread?.environmentId)?.name ?? matter.adopted.host } }),
@@ -978,10 +992,10 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       libraryRevision: v.mode === "spaces" ? (spaceId === "personal" ? personalFiles : libraryRevision) : undefined,
       messages: (v.prefix?.messages || []).concat(live.messages.map(message => {
         const files = messageFiles(v, message);
-        if (message.eventId) return { ...message, files };
+        if (message.eventId) return { ...message, files: files?.map(file => withRetry(v, file)) };
         if (files?.length) message = { ...message, files: files.map(file =>
           // Without a home this computer doesn't know the Space of a thread, so the reference keeps its own.
-          messageFile(catalog ? spaceId : readFileRef(file.fileRef)?.spaceId ?? spaceId, file)) };
+          messageFile(catalog ? spaceId : readFileRef(file.fileRef)?.spaceId ?? spaceId, withRetry(v, file))) };
         if (message.queuedRunId && hasThread(v) && host?.config) {
           const run = v.stream?.projection()?.runs.find(r => r.id === message.queuedRunId);
           return { ...message, queuedModel: modelLabel(host.config, run?.modelSelection ?? modelSelection) };
@@ -1891,7 +1905,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       return result;
     } catch (error) {
       withheld.note(version, error);
-      if (transfer?.signal?.aborted) throw error;
+      if (transfer?.signal?.aborted || error.status === 413) throw error;
     }
     const status = withheld.status(version);
     if (status) fail(status, "This file is no longer available.");
@@ -2836,6 +2850,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       const held = new Set([spaceId, ...catalog.spaces.filter(s => s.parentId === spaceId).map(s => s.id)]);
       return (await library(method, spaceId, {}, v.cancel.signal)).filter(item => held.has(item.spaceId));
     }
+    if (method === "savedChunk") return library(method, spaceId, params, v.cancel.signal);
     if (deliveredFileMethods.includes(method)) {
       if (readOnly(v) && !["fileHistory", "deletedFiles"].includes(method)) fail(403, "Read-only Space.");
       const value = await library(method, spaceId, params, v.cancel.signal);
@@ -3099,6 +3114,29 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
         return detail;
       }
       case "feedback": return feedback(v, params.point);
+      case "savedChunk": {
+        const { id, versionId, offset } = params;
+        return action(method, { id, versionId, offset });
+      }
+      case "retryFileDelivery": {
+        const file = visibleFile(v, params.ref);
+        if (!canRetryDelivery(v, file) || file.delivery.operationId !== params.operationId)
+          fail(409, "This file is no longer waiting for a retry.");
+        const { ref, delivery: { operationId } } = file;
+        if (v.contactOnly || ref.fileId.startsWith("job-")) {
+          try {
+            return await action(method, { ref, operationId });
+          } finally {
+            if (active(v)) {
+              clearTimeout(v.workSync?.retry);
+              v.workSync = null;
+              syncWork(v);
+            }
+          }
+        }
+        const { threadId, environmentId } = ref;
+        return online(hosts, environmentId).client.rpc("attachments.retryDelivery", { threadId, operationId }, signal);
+      }
       case "previewFile": {
         const { ref, fileRef } = visibleFile(v, params.ref);
         const revision = accessRevision;

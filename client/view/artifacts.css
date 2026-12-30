@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 .result-file { position: relative; max-width: 100%; gap: 1px; }
+.result-file .retry-save { margin-inline-end: 6px; flex: none; font-size: 13px; }
 .result-file:not(.picture) { border: 1px solid var(--line); background: var(--raised); border-radius: 12px; }
 .result-file .open-result { color: var(--ink); padding: 9px 12px 9px 9px; font-size: 13px; font-weight: 510; gap: 10px; text-align: start; }
 .result-file:not(.picture) svg { width: 16px; height: 16px; color: var(--muted); }

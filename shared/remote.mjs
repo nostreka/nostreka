@@ -206,11 +206,11 @@ const homeMethods = new Set([
   ...spaceFileMethods,
   "identity", "changes", "catalog", "panel", "projectTasks", "projectDocuments", "spaceTasks", "spaceDocuments", "spaceTopics", "editSpaceTopics", "spaceDecisions", "documentDecisions", "resolveTaskProposal", "resolveTask",
   "documentLinks", "citedSource", "taskBoard", "createTask", "changeTasks", "answerTask", "caretaker", "delivery", "frictionReports",
-  "history", "search", "similarThreads", "reference", "library", "openFile", "openSaved",
+  "history", "search", "similarThreads", "reference", "library", "openFile", "openSaved", "savedChunk",
   "conversationLookup", "createSpace", "editSpace", "spaceDeletePreview", "deleteSpace", "previewMove", "move", "moveSaved", "saveFile", "saveNote", "undoSave",
   "fileSearch", ...deliveredFileMethods, "threadFiles", "deleteThreadFiles",
   "spaceStorageBindings", "spaceStorageStatus", "setSpaceStorage", "recreateSpaceFolder",
-  "contact", "contactReference", "contactSearch", "contactFile", "searchSettings", "memoryPages", "contactMemory", "resolveGuidanceProposal", "contactWork", "writeMatter",
+  "contact", "contactReference", "contactSearch", "contactFile", "searchSettings", "memoryPages", "contactMemory", "resolveGuidanceProposal", "contactWork", "retryFileDelivery", "writeMatter",
   "integrations", "resolveIntegrationAction",
   "reminders", "watches", "changeReminder", "quietHours", "backgroundSettings", "autonomySettings", "tetModel", "readNotification", "pause", "resume", "cancel", "watch", "helper",
   "reserve", "finishHandoff", "preparePost", "postOutcome", "sendTet", "respondTet", "stopTet", "cancelQueuedTet",
@@ -234,7 +234,7 @@ export function homeGrant(tet, native = false, guidance) {
     if (guidance && !homeMethods.has(method) && !routing) return guidance({ method, spaceId, params }, signal);
     // The owner decides where a thread belongs from any device. Nothing else here may name a live thread.
     const moving = ["previewMove", "move"].includes(method) && params.ref?.source === "seszat";
-    const lookup = ["conversationLookup", "threadFiles", "deleteThreadFiles"].includes(method) && params.ref?.source === "seszat";
+    const lookup = ["conversationLookup", "threadFiles", "deleteThreadFiles", "retryFileDelivery"].includes(method) && params.ref?.source === "seszat";
     if ((!homeMethods.has(method) && !routing) ||
         (method !== "contactReference" && !moving && !lookup && params.ref?.source === "seszat") ||
         params.statement?.source === "seszat" || params.thread?.source === "seszat" ||

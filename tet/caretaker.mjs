@@ -319,6 +319,12 @@ export function createCaretaker(db, { kata, handovers, problems = async () => []
     for (const { uid } of job.tasks) sql.run`INSERT INTO tet_care_reviews VALUES (${uid},${now()}) ON CONFLICT(uid) DO UPDATE SET at=excluded.at`;
   }
   const rest = spaceId => sql.run`UPDATE tet_care SET rest=${now() + 30 * minute} WHERE spaceId=${spaceId}`;
+  // At a usage limit the computer goes on with another model within seconds. Only a failure that lasts holds up other work.
+  const restAfter = job => {
+    if (job.quiet.status !== "failed" || job.quiet.rested || now() - job.quiet.at < minute / 2) return;
+    save(Object.assign(job, { quiet: { ...job.quiet, rested: true } }));
+    rest(job.spaceId);
+  };
   const reportState = spaceId => sql.get`SELECT until,tries,head FROM tet_care_reports WHERE spaceId=${spaceId}` ?? { until: 0, tries: 0, head: null };
   function recordReportFailure(spaceId, head) {
     const prev = reportState(spaceId);
@@ -456,8 +462,7 @@ export function createCaretaker(db, { kata, handovers, problems = async () => []
     if (status === "deleted") return void end(job, status);
     if (job.quiet?.status !== status || job.quiet.runId !== runId) {
       save(Object.assign(job, { quiet: { status, runId, at: now() } }));
-      if (status === "failed") rest(job.spaceId);
-    }
+    } else restAfter(job);
     // A disconnected computer can still be working. Keep the reservation even after lending the slot.
     if (status === "away" || status === "unknown") return now() - job.quiet.at < hour;
     const tasks = job.tasks.map(({ uid }) => board.tasks.find(task => task.uid === uid));
@@ -609,8 +614,7 @@ export function createCaretaker(db, { kata, handovers, problems = async () => []
     const open = waiting.filter(({ pull }) => job.pulls.includes(versionOf(pull)) && !settled(pull));
     if (job.quiet?.status !== status || job.quiet.runId !== runId) {
       save(Object.assign(job, { quiet: { status, runId, at: now() } }));
-      if (status === "failed") rest(job.spaceId);
-    }
+    } else restAfter(job);
     const failures = job.failures ?? 0;
     const silence = { completed: open.length ? 5 * minute : 0, failed: 30 * minute * 2 ** failures, deleted: 0, cancelled: 5 * minute, held: HELD }[status] ?? hour;
     if (now() - job.quiet.at < silence) return true;
@@ -652,8 +656,7 @@ export function createCaretaker(db, { kata, handovers, problems = async () => []
     if (status === "deleted") return void end(job, status);
     if (job.quiet?.status !== status || job.quiet.runId !== runId) {
       save(Object.assign(job, { quiet: { status, runId, at: now() } }));
-      if (status === "failed") rest(job.spaceId);
-    }
+    } else restAfter(job);
     if (status === "away" || status === "unknown") return now() - job.quiet.at < hour;
     let batch;
     try { batch = await reports(space, signal); } catch (error) {

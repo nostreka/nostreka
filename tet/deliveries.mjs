@@ -16,6 +16,8 @@ export function createDeliveries(db, { rootId, lib, storage, resolve, changed })
     key TEXT PRIMARY KEY, threadId TEXT, uploadId TEXT UNIQUE NOT NULL, digest TEXT NOT NULL, input TEXT NOT NULL,
     spaceId TEXT NOT NULL, hostId TEXT NOT NULL, rootId TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'pending',
     itemId TEXT, revisionId TEXT, version INTEGER, createdAt TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS lib_delivery_failures (
+      key TEXT PRIMARY KEY, threadId TEXT NOT NULL, spaceId TEXT NOT NULL, reason TEXT NOT NULL);
     CREATE INDEX IF NOT EXISTS lib_delivery_items ON lib_deliveries(itemId) WHERE itemId IS NOT NULL`);
   const sql = db.createTagStore();
   const local = hostId => lib.spaceFiles.isLocalHost(hostId);
@@ -243,6 +245,28 @@ export function createDeliveries(db, { rootId, lib, storage, resolve, changed })
     return content;
   }
 
+  // A report may already be on the person's screen when the home refuses a
+  // revision, even before an upload exists. Keep the error apart from the
+  // resumable upload so a retry can still use the same operation and bytes.
+  function rememberFailure(caller, p, answer) {
+    if (!caller.threadId || answer.reason === "reused") return;
+    // Status reads use commit too. Only a new attempt or cancellation clears a refusal.
+    if (p.op === "commit" && answer.state !== "failed") return;
+    const key = keyOf(p);
+    const row = find(key);
+    if (row && row.threadId !== caller.threadId) return;
+    if (answer.state === "failed" && (!row || row.state === "pending")) {
+      const spaceId = row?.spaceId ?? choose(caller, null)?.id;
+      if (!spaceId) return;
+      const saved = sql.run`INSERT INTO lib_delivery_failures VALUES (${key}, ${caller.threadId}, ${spaceId}, ${answer.reason})
+        ON CONFLICT(key) DO UPDATE SET reason=excluded.reason, spaceId=excluded.spaceId
+        WHERE threadId=excluded.threadId AND (reason<>excluded.reason OR spaceId<>excluded.spaceId)`;
+      if (saved.changes) changed?.();
+    } else if (sql.run`DELETE FROM lib_delivery_failures WHERE key=${key} AND threadId=${caller.threadId}`.changes) {
+      changed?.();
+    }
+  }
+
   const operations = { reuse, begin, chunk, commit, cancel, read, readChunk };
   return {
     bytes, sweep,
@@ -250,17 +274,24 @@ export function createDeliveries(db, { rootId, lib, storage, resolve, changed })
     receipt(worker, spaceId, file) {
       const operationId = file.delivery?.operationId;
       if (!worker?.environmentId || !worker.threadId || !operationId) return file;
-      const row = find(JSON.stringify([worker.environmentId, operationId]));
-      if (!row || row.threadId !== worker.threadId || row.spaceId !== spaceId || row.state === "pending") return file;
-      const result = settled(row, worker);
-      if (result?.fileRef?.spaceId === spaceId)
+      const key = JSON.stringify([worker.environmentId, operationId]);
+      const row = find(key);
+      if (row && (row.threadId !== worker.threadId || row.spaceId !== spaceId)) return file;
+      const result = (row && settled(row, worker)) ??
+        sql.get`SELECT reason FROM lib_delivery_failures WHERE key=${key} AND threadId=${worker.threadId} AND spaceId=${spaceId}`;
+      if (!result) return file;
+      if (result.fileRef?.spaceId === spaceId)
         return { ...file, fileRef: result.fileRef, delivery: { operationId, state: "confirmed" } };
       const { fileRef, ...rest } = file;
-      return { ...rest, delivery: { operationId, state: "failed", reason: result?.reason ?? "access" } };
+      return { ...rest, delivery: { operationId, state: "failed", reason: result.reason ?? "access" } };
     },
-    call(p) {
+    async call(p) {
       if (!Object.hasOwn(operations, p.op)) fail(400, "Unknown delivery operation.");
-      return operations[p.op]({ environmentId: p.environmentId, threadId: p.threadId ?? null, parentThreadId: p.parentThreadId ?? null, messageId: p.messageId ?? null }, p);
+      const caller = { environmentId: p.environmentId, threadId: p.threadId ?? null,
+        parentThreadId: p.parentThreadId ?? null, messageId: p.messageId ?? null };
+      const answer = await operations[p.op](caller, p);
+      if (["begin", "commit", "reuse", "cancel"].includes(p.op)) rememberFailure(caller, p, answer);
+      return answer;
     },
   };
 }

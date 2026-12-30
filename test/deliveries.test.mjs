@@ -15,6 +15,7 @@ import { createDeliveryOutbox } from "../build/seszat/shared/delivery-outbox.mjs
 import { guidanceGrant } from "../build/seszat/shared/guidance.mjs";
 import { serveStorage, storageClient } from "../build/seszat/shared/storage-protocol.mjs";
 import { createStorageStore } from "../build/seszat/storage/store.mjs";
+import { createConversations } from "../build/seszat/tet/conversations.mjs";
 import { createDeliveries } from "../build/seszat/tet/deliveries.mjs";
 import { createLibrary } from "../build/seszat/tet/library.mjs";
 import { createHome } from "../build/seszat/tet/service.mjs";
@@ -73,7 +74,7 @@ function world(t, { fs: fsImpl, local = false } = {}) {
     w.hidden = false;
     w.lib = createLibrary(db, undefined, { storage: { tetDir: join(dir, "tet"), localHostId: "home", nostrekaHome: null, seszatHome: null, libraryRoots: [root("HomeLibrary")] } });
     if (!local) db.prepare("UPDATE lib_spaces SET storageHostId='nas', storageRootId='bulk' WHERE id='personal'").run();
-    deliveries = w.deliveries = createDeliveries(db, { rootId: "library", lib: w.lib,
+    deliveries = w.deliveries = createDeliveries(db, { rootId: "library", lib: w.lib, changed: () => w.changed?.(),
       storage: { call: (_, run) => w.storageAway ? offline() : run(fromHome) },
       resolve: (caller, space) => {
         if (w.hidden) throw Object.assign(new Error("Not visible."), { status: 403 });
@@ -211,6 +212,53 @@ test("a result over the attachment limit is read from storage on a second device
   assert.equal(read.digest("hex"), hash.digest("hex"));
 });
 
+test("a cached group learns about a late conflict and keeps the other confirmed result", async t => {
+  const w = world(t);
+  const worker = { ...me, environmentId: "laptop" };
+  const cache = () => createConversations(w.db, { home: { environmentId: "home" } });
+  const group = () => cache().jobFiles("tet", ["report"]).map(file => w.deliveries.receipt(worker, "personal", file));
+  await w.capture("first-doc", Buffer.from("one"));
+  const one = await w.settled("first-doc");
+  const base = { itemId: one.fileRef.itemId, baseRevisionId: one.fileRef.revisionId };
+  const started = Promise.withResolvers(), resume = Promise.withResolvers();
+  w.before = async p => {
+    if (p.op === "commit" && p.operationId === "late-edit") {
+      started.resolve();
+      await resume.promise;
+    }
+  };
+  await w.capture("late-edit", Buffer.from("edit"), base);
+  await started.promise;
+  const report = cache();
+  report.storeFile("tet", "report", { id: "original", name: "Original.pdf", mime: "application/pdf",
+    base64: "b25l", fileRef: one.fileRef, delivery: { operationId: "first-doc", state: "confirmed" } }, worker);
+  report.storeFile("tet", "report", { id: "result", name: "Correction.pdf", mime: "application/pdf",
+    fullSizeBytes: 60 * 1024 * 1024, delivery: { operationId: "late-edit", state: "pending" } }, worker);
+  assert.deepEqual(group().map(f => f.delivery.state), ["confirmed", "pending"]);
+  await w.capture("wins-race", Buffer.from("newer"), base);
+  const newest = await w.settled("wins-race");
+  let refreshed = false;
+  w.changed = () => { refreshed = true; };
+  resume.resolve();
+  assert.equal((await w.settled("late-edit", "failed")).reason, "conflict");
+  assert.equal(refreshed, true);
+  const [first, late] = group();
+  assert.deepEqual(late.delivery, { operationId: "late-edit", state: "failed", reason: "conflict" });
+  assert.equal(late.fileRef, undefined);
+  assert.equal(first.delivery.state, "confirmed");
+  assert.deepEqual(first.fileRef, { ...one.fileRef, currentRevisionId: newest.fileRef.revisionId });
+  w.startHome();
+  assert.deepEqual(group()[1].delivery, late.delivery);
+  assert.equal(w.kept(), 1);
+  // Undo the concurrent edit, then retry with the original operation and base.
+  w.lib.undo("personal", base.itemId, newest.fileRef.revisionId);
+  await w.outbox.retry("late-edit", me);
+  const retried = await w.settled("late-edit");
+  assert.equal(retried.version, 3);
+  assert.deepEqual(group()[1].fileRef, retried.fileRef);
+  assert.equal(group()[0].fileRef.revisionId, one.fileRef.revisionId);
+});
+
 test("an interrupted upload continues where storage stopped", async t => {
   const w = world(t);
   const bytes = randomBytes(9 * 1024 * 1024);
@@ -252,6 +300,11 @@ test("a repeated older request answers with its own version and never undoes a n
   // A stale base is a conflict. Its bytes stay on the computer and nothing changes here.
   await w.capture("operation-3", Buffer.from("stale"), base);
   const conflict = await w.settled("operation-3", "failed");
+  const cached = { delivery: { operationId: "operation-3", state: "pending" } };
+  const worker = { ...me, environmentId: "laptop" };
+  assert.equal(w.deliveries.receipt(worker, "personal", cached).delivery.reason, "conflict");
+  assert.equal(w.deliveries.receipt({ ...worker, threadId: "other" }, "personal", cached), cached);
+  assert.equal(w.deliveries.receipt(worker, "other-space", cached), cached);
   assert.deepEqual([conflict.reason, conflict.currentRevisionId], ["conflict", newest.fileRef.revisionId]);
   assert.deepEqual([w.rows().length, w.kept()], [3, 1]);
   // The same content again adds nothing.

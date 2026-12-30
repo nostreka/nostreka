@@ -5,9 +5,9 @@
 import { execFile, spawn } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { parseArgs, promisify } from "node:util";
@@ -30,13 +30,17 @@ function shellQuote(value) {
 
 // The same layout as the official image, with the data directory in place of /data.
 // Nothing else comes from the caller, whose own Nostreka and providers stay out.
-export function environment(data, { provider = "none", providerConfig } = {}) {
+export function environment(data, { provider = "none", providerConfig, setup } = {}) {
   const env = { HOME: data, NOSTREKA_HOME: join(data, "host"), CODEX_HOME: join(data, ".codex"), TMPDIR: join(data, "tmp"),
     PATH: "/usr/bin:/bin", LANG: "C.UTF-8" };
   if (provider === "controlled") {
     env.PATH = `${join(data, "bin")}:${env.PATH}`;
     env.NOSTREKA_KOTTOS_PROVIDER_CONFIG = providerConfig ? resolve(providerConfig) : join(data, "provider-config.json");
     env.NOSTREKA_KOTTOS_PROVIDER_LOG = join(data, "provider-events.jsonl");
+  }
+  if (provider === "real") {
+    env.PATH = [join(data, "bin"), ...setup.path ?? [], env.PATH].join(":");
+    Object.assign(env, setup.env);
   }
   return env;
 }
@@ -47,6 +51,20 @@ function installControlledProvider(data) {
   mkdirSync(join(data, ".codex"), { recursive: true, mode: 0o700 });
   const shim = `#!/bin/sh\nexec ${shellQuote(process.execPath)} ${shellQuote(providerScript)} "$@"\n`;
   writeFileSync(join(bin, "codex"), shim, { mode: 0o755 });
+}
+
+// Real models for replays. The caller names every setting, sign-in and program the copy may use.
+function installRealProviders(data, home, { settings, files = [] }) {
+  mkdirSync(join(data, "bin"), { recursive: true, mode: 0o700 });
+  mkdirSync(join(data, ".codex"), { recursive: true, mode: 0o700 });
+  mkdirSync(join(home, "userdata"), { recursive: true, mode: 0o700 });
+  writeFileSync(join(home, "userdata/settings.json"), JSON.stringify(settings), { mode: 0o600 });
+  for (const { from, to, link } of files) {
+    const target = join(data, to);
+    mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
+    if (link) symlinkSync(from, target);
+    else cpSync(from, target, { recursive: true });
+  }
 }
 
 async function freePort() {
@@ -151,12 +169,13 @@ async function seed(root, data, origin, signal, env, { waitForProvider = false }
 }
 
 /** Runs until the signal aborts. Calls ready() once a browser can ask for access. */
-export async function serve({ root, data, port, overlay, artifacts, provider = "controlled", providerConfig, signal, ready }) {
+export async function serve({ root, data, port, overlay, artifacts, provider = "controlled", providerConfig, setup, signal, ready }) {
   data = resolve(data);
-  if (!["controlled", "none"].includes(provider)) throw new Error(`Unsupported provider mode: ${provider}. Use controlled or none.`);
+  if (!["controlled", "none"].includes(provider) && !(provider === "real" && setup))
+    throw new Error(`Unsupported provider mode: ${provider}. Use controlled or none.`);
   mkdirSync(data, { recursive: true, mode: 0o700 });
   if (readdirSync(data).length) throw new Error(`${data} is not empty. A clean Nostreka needs a new data directory.`);
-  const env = environment(data, { provider, providerConfig });
+  const env = environment(data, { provider, providerConfig, setup });
   const work = join(data, "work");
   const app = join(root, "nostreka-ai");
   const node = join(root, "node");
@@ -199,6 +218,7 @@ export async function serve({ root, data, port, overlay, artifacts, provider = "
   }
   for (const dir of [env.NOSTREKA_HOME, env.TMPDIR, work]) mkdirSync(dir, { mode: 0o700 });
   if (provider === "controlled") installControlledProvider(data);
+  if (provider === "real") installRealProviders(data, env.NOSTREKA_HOME, setup);
   const started = [];
   const web = async port => overlayResult
     ? start(node, [overlayResult.runtime.webMain, "--port", String(port)], env, "web ready", signal, started)
@@ -224,7 +244,7 @@ export async function serve({ root, data, port, overlay, artifacts, provider = "
     const { build, commit } = JSON.parse(readFileSync(join(root, "release.json"), "utf8")) ?? {};
     const providerInfo = provider === "controlled"
       ? { mode: "controlled", model: PROVIDER_MODEL, config: env.NOSTREKA_KOTTOS_PROVIDER_CONFIG, log: env.NOSTREKA_KOTTOS_PROVIDER_LOG }
-      : { mode: "none" };
+      : { mode: provider };
     const instance = {
       origin: `http://127.0.0.1:${port}`,
       data,

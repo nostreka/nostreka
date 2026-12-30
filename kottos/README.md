@@ -288,3 +288,33 @@ On success, `prepare` atomically commits `nostreka-ai.json`, `nostreka-ai-linux-
 - `sources.seszat` and `sources.tasks`
 
 On any verification failure or signal (`SIGINT`, `SIGTERM`, `SIGHUP`), staging files under `.kottos-staging-*` are removed and `--out` is left unchanged. Re-running `prepare` against an `--out` directory that already contains the matching verified OCI archive skips re-downloading it while still running full verification.
+
+## Replaying file deliveries (`kottos/deliveries.mjs`)
+
+Replays synthetic conversations about files with real models and counts what the person really received. Run it before and after a change to agent instructions or file tools and compare the two reports.
+
+```sh
+node kottos/deliveries.mjs --setup /private/setup.json --out /path/to/report --attempts 3 [--family NAME] [--scenario NAME] [--rules DIR] [--package DIR]
+```
+
+Every model family gets its own clean copy, and every attempt with Tet another one. All of them are deleted at the end. Add `--keep` to look at one afterwards. The model calls count against your subscription. A full run with three attempts takes several minutes, so leave it in the background.
+
+- **Scenarios** are in `kottos/deliveries/scenarios.mjs`: ten deliveries of five documents (`racks`), `two-pdfs`, `variants`, an edit after `/compact` (`compaction`), a result beside a file that should stay a link (`local-link`) and work that Tet delegates (`tet`). Agents get the command `make-table`, so a replay does not measure typesetting.
+- **Judging** reads the files, not the agent's words. Documents are recognized by product codes in their contents. Install `pdftotext` so it can also read PDFs with embedded fonts. The report counts results that exist only as a local path, revisions that became separate documents, revisions of the wrong document, repeated deliveries and local links beside a delivered file.
+- **Second device**: at the end the work folder is deleted. A new browser session is approved, opens the conversation and downloads every delivered file through the web app. This does not cover the native mobile app.
+- **Rules**: `--rules` saves every `.md` file of a directory as the owner's instruction in the copy, to compare the defaults with a personal overlay. Harness-specific rules need a directory of their own.
+- **Report**: `report.md` has one row per family and scenario. `report.json` names every file and what became of it.
+
+The setup file stays outside the repository because it describes your providers:
+
+```json
+{
+  "path": ["/usr/local/bin"],
+  "env": {},
+  "files": [{ "from": "/path/to/host/claude", "to": "host/claude" }],
+  "providers": { "claudeAgent": { "driver": "claudeAgent", "config": { "binaryPath": "/path/to/claude" } } },
+  "families": { "anthropic": { "provider": "claudeAgent", "model": "MODEL", "options": { "effort": "medium" } } }
+}
+```
+
+`providers` takes the same entries as `providerInstances` in Seszat's `settings.json`. `files` copies programs or sign-ins into the copy's data directory, or links them with `"link": true`. Claude needs the SDK that `nostreka-ai claude-sdk` installs.

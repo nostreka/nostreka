@@ -156,9 +156,10 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
     if (hidden(s, threadId, eventId) || deleted(fileId)) available(null);
     const { id, name, mime, bytes, publishedHeight, version, publication } = available(sql.get`SELECT * FROM tet_job_files LEFT JOIN tet_job_publications USING(threadId,eventId,id)
       WHERE threadId=${threadId} AND eventId=${eventId} AND id=${fileId}`);
-    if (bytes == null && !JSON.parse(publication)?.fullSizeBytes) available(null);
-    if (bytes == null) fail(413, "Open this large result in Files after delivery.");
-    return { id, name, mime, ...JSON.parse(publication), ...noticeRef(threadId, eventId, { id }, s),
+    const published = JSON.parse(publication);
+    // A restore can also lack the content.
+    if (bytes == null) published?.fullSizeBytes ? fail(413, "Open this large result in Files after delivery.") : available(null);
+    return { id, name, mime, ...published, ...noticeRef(threadId, eventId, { id }, s),
       ...(publishedHeight && { publishedHeight, version }), base64: Buffer.from(bytes).toString("base64") };
   }
   function isContact(ref) {

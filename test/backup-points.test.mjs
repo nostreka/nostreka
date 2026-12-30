@@ -657,6 +657,31 @@ test("a home restored without some content shows it as missing and goes on expor
   assert.equal(conversation.jobFile("tet", "e", "job-1").base64, result.toString("base64"));
 });
 
+// Catches one result too large for an attachment that stops every later export of the conversation with Tet.
+test("a large result known only by its receipt doesn't stop the export of its conversation", async t => {
+  for (const library of [true, false]) await t.test(library ? "points" : "earlier format", async t => {
+    const w = world(t, { library });
+    const conversation = createConversations(w.db, { lib: w.lib, hosts: new Map(), home: { environmentId: "home" }, changed() {} });
+    w.db.exec("INSERT INTO tet_job_files(threadId,eventId,id,name,mime) VALUES ('tet','e','job-1','big.xlsx','application/octet-stream')");
+    w.db.prepare("INSERT INTO tet_job_publications VALUES ('tet','e','job-1',?)").run(JSON.stringify({ fullSizeBytes: 63 * 1024 * 1024 }));
+    assert.throws(() => conversation.jobFile("tet", "e", "job-1"), { status: 413 });
+    const row = { id: "tet", title: "Tet", createdAt, updatedAt: createdAt, archived: false, parent: false };
+    const host = { environmentId: "laptop", name: "Laptop", ready: true };
+    const answers = { backupThreads: [row], backupMessages: [{ id: "m", role: "assistant", author: "Tet", text: "Ready", createdAt,
+      files: conversation.jobFiles("tet", ["e"]) }] };
+    const work = { list: () => [host], storage: { list: () => [], call: (_, run) => run(w.nas) }, call: async (_, action) => structuredClone(answers[action]) };
+    // Messages come from the stand-in computer. After that it counts as the home, which reads result copies from its database.
+    let asked = 0;
+    const hosts = { values: () => [], has: () => asked++ > 0 };
+    const backup = createBackup(w.tet, w.setting, { hosts, work, lib: w.lib, conversation, changed() {} });
+    await backup.start();
+    await backup.close();
+    const [name] = walk(join(w.synced, "Backup", library ? "conversations" : "threads"));
+    const [file] = JSON.parse(fs.readFileSync(join(w.synced, "Backup", library ? "conversations" : "threads", name), "utf8")).messages[0].files;
+    assert.deepEqual([file.name, file.missing], ["big.xlsx", true]);
+  });
+});
+
 // Catches a cleanup that judges content by its age or by points alone, while a newer conversation relies on it.
 test("content a conversation uses again after the newest point survives cleanup and deletion", async t => {
   const w = world(t);

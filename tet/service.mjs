@@ -19,6 +19,7 @@ import { lookupContext } from "./context-lookup.mjs";
 import { createSpaceDecisions } from "./decisions.mjs";
 import { createCaretaker, threadActivity } from "./caretaker.mjs";
 import { createDeliveries } from "./deliveries.mjs";
+import { createHistoryBackfill } from "./history-backfill.mjs";
 import { createDeliveryGrants } from "./delivery-grants.mjs";
 import { createReleaseJobGrants } from "./release-jobs.mjs";
 import { createBackup } from "./backup.mjs";
@@ -33,7 +34,7 @@ import { parallel } from "../shared/parallel.mjs";
 import { changedParts } from "../shared/parts.mjs";
 import { heldProjects } from "../shared/spaces.mjs";
 import { createLibrary, documentType, MAX_DESCRIPTION, OWNER, projectDocument, sees } from "./library.mjs";
-import { forkedFrom, listed, listThreads, loadThreads, ownsThread, sourceThread } from "./lineage.mjs";
+import { forkedFrom, historyRoot, loadHistoryRoot, listed, listThreads, loadThreads, ownsThread, sourceThread } from "./lineage.mjs";
 import { createEmbeddings } from "./embeddings.mjs";
 import { createMemory } from "./memory.mjs";
 import { createFollowUps } from "./schedules.mjs";
@@ -55,7 +56,7 @@ import { workHosts } from "./work-hosts.mjs";
 // What the owner's own devices may do through Connect as the owner. The home refuses the rest of its owner-only methods there.
 export const connectOwnerMethods = new Set(["catalog", "reserve", "finishHandoff", "sendTet", "respondTet", "searchSettings", "memoryPages", "contactMemory",
   "backgroundSettings", "autonomySettings", "tetModel", "integrations", "resolveIntegrationAction", "panel", "helper", "search", "similarThreads", "delivery", "frictionReports", "conversationLookup",
-  "routingSettings", "updateModelRouting", "resetModelRouting", "resolveGuidanceProposal", "spaceStorageStatus", "setSpaceStorage", "recreateSpaceFolder"]);
+  "routingSettings", "updateModelRouting", "resetModelRouting", "resolveGuidanceProposal", "spaceStorageStatus", "libraryBackfillStatus", "setSpaceStorage", "recreateSpaceFolder"]);
 
 const imported = ref => ["chatgpt", "backup"].includes(ref?.source);
 // What the home does on a pull request by itself once the person agrees (pull-delivery.mjs). The settings offer only these.
@@ -144,6 +145,7 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
       }
       watches?.sync();
     }
+    if (host.ready) void historyBackfill?.wake();
     changed();
   };
   const hosts = new Map(config.hosts.map(spec => {
@@ -181,7 +183,7 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
     if (moved) changed();
   }
   for (const host of hosts.values()) host.observeHandoffs = observeHandoffs;
-  let lib, embeddings, backup;
+  let lib, embeddings, backup, historyBackfill;
   const syncStorageQueue = new Map();
   const syncStorageDirty = new Set();
   const syncStorageReconcile = new Set();
@@ -267,6 +269,7 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
       if (event.type === "connected") {
         void ensurePendingRemoteFolders(event.hostId).finally(() => scheduleStorageSync(event.hostId, { reconcile: true }));
         if (event.hostId === config.backup?.storageHostId) void backup?.start();
+        void historyBackfill?.wake();
       } else if (event.type === "offline" || event.type === "revoked") {
         if (event.hostId === config.backup?.storageHostId) backup?.interrupt();
       } else if (event.type === "hint") {
@@ -325,11 +328,20 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
   const deliveries = config.library?.rootId && lib.spaceFiles ? createDeliveries(db, { rootId: config.library.rootId, lib, storage: work.storage, changed,
     resolve(caller, space) {
       const { environmentId, threadId, parentThreadId, messageId } = caller;
-      // Tet has a single thread across Spaces. Its post was reserved before dispatch.
-      if (messageId && conversation.isContact({ source: "seszat", environmentId, threadId })) {
-        const post = db.prepare("SELECT spaceId FROM tet_posts WHERE kind='tet' AND threadId=? AND messageId=?").get(threadId, messageId);
-        if (!post || (space && space !== post.spaceId)) return null;
-        return lib.spaces().find(row => row.id === post.spaceId);
+      // Tet's single contact thread spans Spaces. Require its reserved post or event so hidden-Space posts never widen to Personal.
+      if (threadId && (caller.historyId || messageId) && conversation.isContact(liveRef(environmentId, threadId))) {
+        if (caller.historyId && messageId && !lib.spaceOf({ ...liveRef(environmentId, threadId), messageId, fileId: caller.historyId })) return null;
+        const own = contactPostSpace(threadId, messageId);
+        if (!own || (space && space !== own.id)) return null;
+        return own;
+      }
+      // A historical upload has no interactive choice of destination. Resolve the
+      // current source again inside commit, including any removed ancestor.
+      if (caller.historyId) {
+        const ref = liveRef(environmentId, threadId);
+        if (!historyRoot(readers, ref)) return null;
+        const id = lib.spaceOf(messageId ? { ...ref, messageId, fileId: caller.historyId } : ref);
+        return id && (!space || space === id) ? lib.spaces().find(row => row.id === id) : null;
       }
       const from = deliverySpace(caller);
       if (!from) return null;
@@ -394,6 +406,13 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
     ...(config.now && { now: config.now }),
   });
   backup = config.backup && createBackup(dirname(path), config.backup, { hosts, work, lib, conversation, changed });
+  historyBackfill = deliveries ? createHistoryBackfill(db, {
+    homeEnvironmentId,
+    lib,
+    deliveries,
+    storage: work.storage,
+    ...(config.now && { now: config.now }),
+  }) : null;
   let projectTimer, projectDiscovery, projectRefreshQueued = false, projectEdits = 0, decisions, links;
   const projectSync = new AbortController();
   // A new project joins the Space of its neighbours: the projects with repositories from the same owner.
@@ -769,10 +788,19 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
     const ref = liveRef(environmentId, threadId);
     if (!lib.spaceOf(ref, { requireAssignment: true })) await loadThreads(readers, [ref]).catch(() => {});
   }
+  function contactPostSpace(threadId, messageId) {
+    if (typeof messageId !== "string" || !messageId) return null;
+    const post = db.prepare("SELECT spaceId FROM tet_posts WHERE kind IN ('tet','notice') AND threadId=? AND messageId=?").get(threadId, messageId)
+      ?? db.prepare("SELECT spaceId FROM tet_events WHERE threadId=? AND eventId=?").get(threadId, messageId);
+    return post ? lib.spaces().find(row => row.id === post.spaceId) ?? null : null;
+  }
   // The Space a file handed over in a conversation belongs to. A deleted conversation keeps the Space the person last
   // gave it, or the one it had when the file was handed over. One that nobody ever moved is in Personal, but for a
   // subagent whose main conversation is unknown nothing says who may see the file.
-  function deliverySpace({ environmentId, threadId, parentThreadId, spaceId }) {
+  function deliverySpace({ environmentId, threadId, parentThreadId, spaceId, messageId }) {
+    if (threadId && messageId && conversation.isContact(liveRef(environmentId, threadId))) {
+      return contactPostSpace(threadId, messageId);
+    }
     const own = id => id && sourceThread(readers, liveRef(environmentId, id)) ? agentSpace(environmentId, id) : null;
     const live = own(threadId) ?? own(parentThreadId);
     if (live || !threadId) return live ?? agentSpace(environmentId, threadId, parentThreadId);
@@ -1275,9 +1303,14 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
       if (method === "spaceFilesDelivery") {
         if (s !== "personal") fail(403, "Space files bridge requires the Personal sync scope.");
         if (p.op === "removed") return { attachmentIds: lib.hiddenFiles().filter(file => file.environmentId === p.environmentId).map(file => file.fileId) };
+        if (p.op === "support" && p.history === true) return { enabled: !!deliveries, history: true };
         if (deliveries && ["support", "begin", "reuse", "read"].includes(p.op)) await meetThread(p);
         if (p.op === "support") return { enabled: !!deliveries, ...(deliveries && p.threadId && { spaceId: deliverySpace(p)?.id }) };
         if (!deliveries) fail(503, "Files from conversations are not kept here yet.");
+        if (p.historyId && ["begin", "commit", "reuse"].includes(p.op)) {
+          const ref = liveRef(p.environmentId, p.threadId);
+          if (!conversation.isContact(ref)) await loadHistoryRoot(readers, ref);
+        }
         return deliveries.call(p);
       }
       if (method === "placeThread") {
@@ -1516,6 +1549,7 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
         const snapshot = lib.storageStatus(s, { all: ownerRequest });
         snapshot.hostName = home.name;
         if (ownerRequest && backup) snapshot.backup = backup.status();
+        if (ownerRequest && historyBackfill) snapshot.backfill = historyBackfill.status("*");
         const remotes = work.storage.list();
         if (!remotes.length) return snapshot;
         snapshot.remoteHosts = await Promise.all(remotes.map(async ({ hostId, name, roots, transport }) => {
@@ -1528,6 +1562,10 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
           }
         }));
         return snapshot;
+      }
+      case "libraryBackfillStatus": {
+        if (!ownerRequest) fail(403, "Use your own Tet home.");
+        return historyBackfill ? historyBackfill.status("*") : { enabled: false };
       }
       case "setSpaceStorage": {
         if (!ownerRequest) fail(403, "Manage storage on your own Tet home.");
@@ -2266,6 +2304,7 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
       lib.spaceFiles?.startWatching(lib.allSpaces());
       void backup?.start();
       void deliveries?.sweep();
+      void historyBackfill?.start();
       void embeddings.sync();
       assistant.sync();
       void updates.flush();
@@ -2284,6 +2323,7 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
       notifier?.close();
       presence.close();
       addons.stop();
+      await historyBackfill?.close();
       await backup?.close();
       lib.spaceFiles?.close();
       await embeddings.close();

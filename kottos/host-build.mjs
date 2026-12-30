@@ -20,7 +20,7 @@ const LIMIT = 15 * 60_000;
 
 // A machine without the tools can still run copies, so this has a code of its own.
 const PREPARE = `set -eu
-for tool in kottos node npm pnpm cargo rustc python3 patch flock git; do
+for tool in kottos node npm pnpm cargo rustc cc python3 patch flock git tar curl; do
   command -v $tool >/dev/null || { echo "$tool is missing" >&2; exit 69; }
 done
 dir=$HOME/.cache/nostreka-build
@@ -30,26 +30,35 @@ if [ ! -e "$dir/source" ]; then
   git init -q "$new" && git -C "$new" config receive.shallowUpdate true
   mv -T "$new" "$dir/source" 2>/dev/null || rm -rf "$new" # Somebody else was first.
 fi
+# What a killed build or a connection lost before the build left behind. A build takes 15 minutes at most.
+find "$dir" -mindepth 1 -maxdepth 1 -mmin +60 \\( -name 'tools.*' -o -name 'work.*' -o -name 'new.*' \\) -exec rm -rf {} +
+[ ! -d "$dir/source/.git/refs/kottos" ] || find "$dir/source/.git/refs/kottos" -type f -mmin +60 -delete
 echo "$dir"
 mktemp -d "$dir/tools.XXXXXX"`;
+
+// The snapshot can hold uncommitted files. Its base stays, so that the next push is small.
+const FORGET = 'git -C "$0" update-ref "refs/bases/$2" "$2" 2>/dev/null; git -C "$0" update-ref -d "refs/kottos/$1" 2>/dev/null; rm -rf "$3"';
 
 /** Builds `source` on the host, stores it there as an image and returns the image with the identity of the package. */
 export async function buildOnHost({ host, source, signal }) {
   const [dir, tools] = (await onHost(host, PREPARE, [], { signal })).trim().split("\n");
   const temp = mkdtempSync(join(tmpdir(), "kottos-snapshot-"));
+  let identity;
   try {
-    const { revision } = await snapshot(source, join(temp, "index"), signal);
+    identity = await snapshot(source, join(temp, "index"), signal);
+    const { revision } = identity;
     const url = host.startsWith("ssh://") ? `${host}${dir}/source` : `${host}:${dir}/source`;
     await exec("git", ["-C", source, "push", "--quiet", "--no-verify", "--force", url, `${revision}:refs/kottos/${revision}`],
       { env: { ...process.env, GIT_SSH_COMMAND: "ssh -o BatchMode=yes -o ConnectTimeout=15" }, signal, timeout: LIMIT });
     const { stdout: archive } = await exec("tar", ["-c", "-C", root, ...TOOLS], { encoding: "buffer", signal, maxBuffer: 64 * 1024 * 1024 });
     await onHost(host, "tar -x -C", [tools], { input: archive, signal });
     // The other side stops when its input ends, so a lost connection leaves no build behind.
-    return JSON.parse(await onHost(host, "exec node", [join(tools, "kottos/host-build.mjs"), revision],
+    return JSON.parse(await onHost(host, "exec node", [join(tools, "kottos/host-build.mjs"), revision, identity.base_commit],
       { keepOpen: true, log: process.stderr, timeout: LIMIT, signal }));
   } finally {
     rmSync(temp, { recursive: true, force: true });
-    await onHost(host, "rm -rf", [tools]).catch(() => {});
+    // The build there does the same, for when the connection is gone. This covers an error before it starts.
+    await onHost(host, "sh -c", [FORGET, join(dir, "source"), identity?.revision ?? "", identity?.base_commit ?? "", tools]).catch(() => {});
   }
 }
 
@@ -58,7 +67,6 @@ async function build(revision, signal) {
   const dir = join(homedir(), ".cache/nostreka-build");
   const source = join(dir, "source");
   const kottos = async (...args) => JSON.parse((await exec("kottos", [...args, "--json"], { signal })).stdout);
-  const git = (...args) => exec("git", ["-C", source, ...args], { signal });
   const files = IMAGE_FILES.map(file => fileURLToPath(new URL(file, import.meta.url)));
 
   // The same sources and helpers give the same image, for example for a test of one's own and then check.mjs.
@@ -78,9 +86,6 @@ async function build(revision, signal) {
     const result = { image: (await kottos("image", "add", image)).image.id, ...manifest };
     mkdirSync(join(dir, "images"), { recursive: true });
     writeFileSync(record, JSON.stringify(result) + "\n");
-    // Its base stays, so that the next push is small.
-    await git("update-ref", `refs/bases/${manifest.base_commit}`, manifest.base_commit).catch(() => {});
-    await git("update-ref", "-d", `refs/kottos/${revision}`).catch(() => {});
     return { ...result, reused: false };
   } finally {
     rmSync(work, { recursive: true, force: true });
@@ -93,7 +98,15 @@ if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.me
   for (const name of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(name, () => stop(`Interrupted by ${name}.`));
   process.stdin.on("end", () => stop("The caller is gone.")).on("error", () => stop("The caller is gone.")).resume();
   setTimeout(stop, LIMIT, "The build took too long.").unref();
-  build(process.argv[2], stopping.signal).then(
+  const [revision, base] = process.argv.slice(2);
+  const dir = join(homedir(), ".cache/nostreka-build");
+  // It removes the directory it runs from, so never let it run from a checkout.
+  if (!base || !realpathSync(root).startsWith(join(realpathSync(dir), "tools."))) {
+    console.error("buildOnHost() starts this on the host.");
+    process.exit(2);
+  }
+  const forget = () => exec("sh", ["-c", FORGET, join(dir, "source"), revision, base, root]);
+  build(revision, stopping.signal).finally(forget).then(
     result => { console.log(JSON.stringify(result)); process.exit(0); },
     error => { console.error(error.message); process.exit(1); },
   );

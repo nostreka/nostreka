@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -155,7 +155,9 @@ test("another machine builds the exact worktree once and leaves nothing behind",
   process.env.PATH = `${bin}:${PATH}`;
   t.after(() => { process.env.PATH = PATH; });
   const cache = join(home, ".cache/nostreka-build");
-  const leftovers = () => readdirSync(cache).filter(name => !["images", "source"].includes(name));
+  // A snapshot can hold uncommitted files, so no reference may keep it either.
+  const leftovers = () => [...readdirSync(cache).filter(name => !["images", "source"].includes(name)),
+    ...execFileSync("git", ["-C", join(cache, "source"), "for-each-ref", "--format=%(refname)", "refs/kottos"], { encoding: "utf8" }).split("\n").filter(Boolean)];
   const run = signal => buildOnHost({ host: "user@host", source, signal });
 
   write(source, { "tet/main.mjs": "changed\n", "tet/new.mjs": "new\n", "tet/ignored.mjs": "mine\n" });
@@ -184,11 +186,48 @@ test("another machine builds the exact worktree once and leaves nothing behind",
   await interrupted;
   for (let i = 0; i < 100 && leftovers().length; i++) await delay(50);
   assert.deepEqual(leftovers(), []);
+
   assert.equal(existsSync(`/proc/${readFileSync(pid, "utf8").trim()}`), false);
 
-  rmSync(join(bin, "pnpm"));
-  process.env.PATH = `${bin}:/usr/bin:/bin`;
-  if (!spawnSync("sh", ["-c", "command -v pnpm"]).stdout.length) await assert.rejects(run(), { code: "build_unavailable" });
+  // Started by hand from a checkout it must not remove that checkout.
+  const copy = join(dir, "checkout");
+  cpSync(dirname(script), join(copy, "kottos"), { recursive: true, filter: path => !/node_modules|\.release|\.test/.test(path) });
+  cpSync(join(dirname(script), "../ai-release.mjs"), join(copy, "ai-release.mjs"));
+  assert.equal(spawnSync(process.execPath, [join(copy, "kottos/host-build.mjs"), "a", "b"], { env: { ...process.env, HOME: home } }).status, 2);
+  assert.ok(existsSync(join(copy, "kottos/host-build.mjs")));
+
+  // An error between the upload and the build cleans up from this side.
+  rmSync(join(source, "slow"));
+  rmSync(join(source, "broken"));
+  write(source, { "tet/main.mjs": "again\n" });
+  const ssh = readFileSync(join(bin, "ssh"), "utf8");
+  writeFileSync(join(bin, "ssh"), ssh.replace("exec sh", 'case "$line" in "tar -x"*) exit 1;; esac\nexec sh'));
+  await assert.rejects(run());
+  assert.deepEqual(leftovers(), []);
+  // A connection that breaks, or whose ssh is killed, is no result of the build.
+  for (const end of ["echo 'Timeout, server not responding.' >&2; exit 255", "kill -KILL $$"]) {
+    writeFileSync(join(bin, "ssh"), ssh.replace("exec sh", () => `case "$line" in *host-build.mjs*) ${end};; esac\nexec sh`));
+    await assert.rejects(run(), error => error.code === "connection_failed" && /^The connection to user@host was lost: /.test(error.message));
+    assert.deepEqual(leftovers(), []);
+  }
+
+  // Without any one of the tools it says so before anything is sent.
+  const tools = join(dir, "tools");
+  mkdirSync(tools);
+  for (const name of readdirSync("/usr/bin")) symlinkSync(join("/usr/bin", name), join(tools, name));
+  for (const name of readdirSync(bin).filter(name => name !== "ssh")) {
+    rmSync(join(tools, name), { force: true });
+    symlinkSync(join(bin, name), join(tools, name));
+  }
+  rmSync(join(tools, "node"), { force: true });
+  symlinkSync(process.execPath, join(tools, "node"));
+  writeFileSync(join(bin, "ssh"), ssh.replace("exec sh", `export PATH="${tools}"\nexec /bin/sh`));
+  assert.equal((await run()).reused, false);
+  for (const tool of ["curl", "tar", "pnpm", "cc"]) {
+    renameSync(join(tools, tool), join(dir, tool));
+    await assert.rejects(run(), error => error.code === "build_unavailable" && error.message.includes(`${tool} is missing`));
+    renameSync(join(dir, tool), join(tools, tool));
+  }
 });
 
 test("a copy starts from the kottos directory alone, as in the Kottos sandbox", t => {

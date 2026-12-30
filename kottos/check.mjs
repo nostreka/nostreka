@@ -244,7 +244,7 @@ export async function checkChange({ source, base = "origin/main", artifactsDir, 
     let started = Date.now();
     if (host) {
       try {
-        const opened = await openOnHost({ host, ...(image ? { image } : { packageDir: runPackageDir, overlay: chosen.overlay }), signal });
+        const opened = await openOnHost({ host, source: change.source, ...(image ? { image } : { packageDir: runPackageDir, overlay: chosen.overlay }), signal });
         instance = { stop: () => opened.close({ result: report.result === "passed" ? "pass" : "fail" }) };
         Object.assign(instance, await opened.readInstance(), { origin: opened.origin, target: { host, session: opened.sessionId } });
         report.ran_on = host;

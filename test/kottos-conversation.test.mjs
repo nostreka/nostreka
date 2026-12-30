@@ -239,6 +239,15 @@ console.log(JSON.stringify(files ? { image: { id: "sha256:abc" } }
   assert.deepEqual(calls()[2].files, [".release", "kottos.profile.json", "nostreka-ai", "nostreka.mjs", "overlay.mjs", "package.mjs", "provider.mjs"]);
   assert.equal(calls()[3].args[1], "nostreka@sha256:abc");
 
+  // Each copy names the branch that is tested, not the one whose helpers run.
+  for (const branch of ["fix/one", "fix/two"]) {
+    const source = join(dir, branch);
+    execFileSync("git", ["init", "-q", "-b", branch, source]);
+    await openHostSession({ ...target, image: "sha256:abc", source });
+    const { args } = calls().at(-1);
+    assert.equal(args[args.indexOf("--owner") + 1].split(" on ")[0], branch);
+  }
+
   await writeProviderConfig(release, { rules: [{ match: "Zażółć" }] });
   assert.deepEqual(JSON.parse(readFileSync(join(data, "provider-config.json"), "utf8")), { rules: [{ match: "Zażółć" }] });
   await approveRequest(release, "ABC", { timeout: 5_000 });

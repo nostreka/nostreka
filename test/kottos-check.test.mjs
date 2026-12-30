@@ -235,7 +235,7 @@ test("a full package is built on the other machine, and here only when that one 
       source: dir, base: "main", artifactsDir: tempDir(t, "art"), testPackage: join(tempDir(t, "pkg"), "nostreka-ai"),
       verifyBrowser: async () => {}, host: "user@host",
       buildThere: async options => { steps.push("build there"); return buildThere(options); },
-      openOnHost: async options => { steps.push(`open ${options.image ?? "package"} there`); return openOnHost(options); },
+      openOnHost: async options => { steps.push(`open ${options.image ?? "package"} there`); assert.equal(options.source, dir); return openOnHost(options); },
       buildPackage: async () => { steps.push("build here"); return test_package; },
       startInstance: async () => { steps.push("start here"); throw new Error("enough"); },
     });

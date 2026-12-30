@@ -458,8 +458,9 @@ async function kottosOnHost(kottosBin, host, args, signal) {
  * The default package runs from the host's own nostreka@latest. Any other package is sent there first,
  * and so is the default one when an overlay was made for it and the host has another release.
  * `build` is a worktree to build there instead, and `image` one that was built there before.
+ * `source` is the worktree that the copy tests, for its name in `kottos status`.
  */
-export async function openHostSession({ kottosBin = "kottos", host, session: existing, packageDir = defaultPackageDir, overlay, build, image: built, signal }) {
+export async function openHostSession({ kottosBin = "kottos", host, session: existing, packageDir = defaultPackageDir, overlay, build, image: built, source = build ?? overlay ?? kottosDir, signal }) {
   signal?.throwIfAborted();
   if (overlay && (build || built)) throw new Error("A package that was built on the host already has the web UI of its worktree.");
   const run = (...args) => kottosOnHost(kottosBin, host, args, signal);
@@ -481,7 +482,7 @@ export async function openHostSession({ kottosBin = "kottos", host, session: exi
         for (const file of IMAGE_FILES) copyFileSync(join(kottosDir, file), join(image, file));
         ref = `nostreka@${(await run("image", "add", image)).image.id}`;
       }
-      const args = ["open", ref, "--owner", await sessionOwner(build ?? overlay ?? kottosDir)];
+      const args = ["open", ref, "--owner", await sessionOwner(source)];
       if (overlay) {
         // Only the built web UI travels, not the worktree with its dependencies and private files.
         let bundle = resolve(overlay);

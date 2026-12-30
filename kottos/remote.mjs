@@ -30,9 +30,13 @@ export async function onHost(host, command, args = [], { input = "", keepOpen = 
   else child.stdin.end(input);
   const [code] = await once(child, "close");
   if (code !== 0) {
-    // ssh itself fails with 255, and PREPARE in host-build.mjs reports missing tools with 69.
-    throw Object.assign(new Error(`A command on ${host} failed: ${stderr.trim().split("\n").slice(-15).join("\n") || `exit code ${code}`}`),
-      { code: { 255: "connection_failed", 69: "build_unavailable" }[code] });
+    // ssh itself fails with 255 and ends with its reason. Without a code it was killed or took too long.
+    // PREPARE in host-build.mjs reports missing tools with 69.
+    const lost = code === 255 || code === null;
+    const lines = stderr.trim().split("\n").slice(lost ? -1 : -15).join("\n");
+    throw Object.assign(new Error(lost ? `The connection to ${host} was lost: ${code === null ? "ssh was stopped" : lines}`
+      : `A command on ${host} failed: ${lines || `exit code ${code}`}`),
+      { code: lost ? "connection_failed" : code === 69 ? "build_unavailable" : undefined });
   }
   return stdout;
 }

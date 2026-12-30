@@ -5,7 +5,7 @@ import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { runInNewContext } from "node:vm";
 import * as exchanges from "../build/seszat/web/page/exchange.js";
-import { joinParts, readHosts } from "../build/seszat/shared/transport.mjs";
+import { joinParts, readHosts, refusals } from "../build/seszat/shared/transport.mjs";
 import { serveDevice } from "../build/seszat/web/channel.mjs";
 
 // A portal page over fake channels. `reply(host, action, data)` is what each computer answers.
@@ -48,7 +48,7 @@ function portalPage(t, { routes, names = new Map(), status = {}, reply, browserT
   }
   const source = readFileSync(new URL("../build/seszat/web/page/portal.js", import.meta.url), "utf8");
   const connectPortal = runInNewContext(source.replace(/^import .*$/gm, "").replace("export function", "function")
-    .replace('import("./browser.js")', "Promise.resolve({ browserTabs })") + "\nconnectPortal", { ...exchanges, browserTabs, connectRoute, joinParts, readHosts, attachControl, document, window, crypto, AbortController, AbortSignal,
+    .replace('import("./browser.js")', "Promise.resolve({ browserTabs })") + "\nconnectPortal", { ...exchanges, browserTabs, connectRoute, joinParts, readHosts, refusals, attachControl, document, window, crypto, AbortController, AbortSignal,
     BroadcastChannel: class { close() {} }, isSecureContext: true, location: {}, setTimeout, clearTimeout, setInterval, clearInterval,
     localStorage: { getItem() {} }, forgetDevice() {}, async saveDevice() {}, t: en => en, button() {},
     device: async () => ({ client, names }) });
@@ -1010,7 +1010,7 @@ test("reconnecting during an in-flight move waits for the move before answering 
   }
   const source = readFileSync(new URL("../build/seszat/web/page/portal.js", import.meta.url), "utf8");
   const connectPortal = runInNewContext(source.replace(/^import .*$/gm, "").replace("export function", "function")
-    .replace('import("./browser.js")', "Promise.resolve({})") + "\nconnectPortal", { ...exchanges, connectRoute, joinParts, readHosts, attachControl, document, window, crypto, AbortController, AbortSignal,
+    .replace('import("./browser.js")', "Promise.resolve({})") + "\nconnectPortal", { ...exchanges, connectRoute, joinParts, readHosts, refusals, attachControl, document, window, crypto, AbortController, AbortSignal,
     BroadcastChannel: class { close() {} }, isSecureContext: true, location: {}, setTimeout, clearTimeout, setInterval, clearInterval,
     localStorage: { getItem() {} }, forgetDevice() {}, t: en => en, button() {},
     device: async () => ({ client, names: new Map() }) });
@@ -1172,7 +1172,7 @@ async function guidancePortal(t, { trusted = true, directHome = true, expires } 
   const source = readFileSync(new URL("../build/seszat/web/page/portal.js", import.meta.url), "utf8");
   const connectPortal = runInNewContext(source.replace(/^import .*$/gm, "").replace("export function", "function")
     .replace('import("./browser.js")', "Promise.resolve({})") + "\nconnectPortal", {
-    ...exchanges, connectRoute, joinParts, readHosts, attachControl, document, window, crypto, AbortController, AbortSignal,
+    ...exchanges, connectRoute, joinParts, readHosts, refusals, attachControl, document, window, crypto, AbortController, AbortSignal,
     BroadcastChannel: class { close() {} }, isSecureContext: true, location: { replace() {} },
     setTimeout, clearTimeout, setInterval, clearInterval,
     localStorage: { getItem: () => trusted ? "web-browser" : null },
@@ -1356,10 +1356,20 @@ test("the portal opens a confirmed file from the home, also without its computer
   assert.equal(await preview({}), "copy.pdf");
   // A file that belongs to another Space than its thread is not asked for there.
   assert.equal(await preview({ saved: { ...saved, spaceId: "personal" } }), "copy.pdf");
-  answer = () => { throw Object.assign(new Error("Gone"), { status: 404 }); };
-  await assert.rejects(preview(), { status: 404 });
-  assert.deepEqual(calls, [["home", "openSaved", "item"]]);
-  answer = () => { throw Object.assign(new Error("Busy"), { status: 503 }); };
+  const refuse = status => () => { throw Object.assign(new Error("Refused"), { status }); };
+  answer = refuse(503);
+  assert.equal(await preview(), "copy.pdf");
+  for (const status of [403, 404, 410]) {
+    answer = refuse(status);
+    await assert.rejects(preview(), { status });
+    // An outage after that must not bring the message's copy back. Only the library can.
+    answer = refuse(503);
+    await assert.rejects(preview(), { status });
+    assert.deepEqual(calls, [["home", "openSaved", "item"]]);
+    answer = () => ({ name: "offer.pdf", size: 0 });
+    assert.equal(await preview(), "offer.pdf");
+  }
+  answer = refuse(503);
   assert.equal(await preview(), "copy.pdf");
   answer = () => ({ name: "offer.pdf", size: 0 });
   // The app names no mode in the route of a thread.

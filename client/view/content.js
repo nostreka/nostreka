@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-import { canSave, olderVersion } from "./file-links.js";
+import { canSave, inLibrary, olderVersion, readFile } from "./file-links.js";
 import { button, confirm, date, dialog, el, field, icon, notice, request, t, tool } from "./ui.js";
 
 export function saved(item) {
@@ -37,6 +37,10 @@ export function fileNote(file) {
   return olderVersion(file) ? t("Newer version available", "Jest nowsza wersja") : "";
 }
 
+// The web page reads these from Tet itself, because a work computer has no library.
+export const savedVersion = ({ spaceId, itemId, revisionId }) => ({ spaceId, id: itemId, versionId: revisionId });
+export const previewFile = file => request("previewFile", { ref: file.ref, ...(inLibrary(file) && { saved: savedVersion(file.fileRef) }) });
+
 export function saveVersion(file, ref, messages) {
   const statements = messages.filter(m => m.role === "user" && m.text).reverse();
   const select = el("select");
@@ -55,6 +59,8 @@ export function saveVersion(file, ref, messages) {
   const fields = [el("p", "", fileLabel(file))];
   if (statements.length) fields.push(el("label", "stack", select.ariaLabel, select), quote);
   confirm(t("Save this version to Files", "Zapisz tę wersję w Plikach"), fields, t("Save", "Zapisz"), async () => {
+    // A version that the library deleted or refused must not return to it from the message.
+    if (inLibrary(file)) await readFile(file, previewFile);
     saved(await request("saveFile", { ref, statement: selected()?.ref }));
   });
 }

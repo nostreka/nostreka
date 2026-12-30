@@ -5,7 +5,7 @@ import { open as openFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { AuthOrchestrationOperateScope, managedCapabilityDenial, PROVIDER_SEND_TURN_MAX_FILE_BYTES, RuntimeMode, sessionGrantsScope, WS_METHODS } from "@seszat/contracts";
 import { isEnvironmentAuthorizationError, isRpcClientError, isSeszatConnectionError, isSeszatHttpError } from "@seszat/sdk";
-import { joinParts, readHosts, storageRoute, reconcileHandoffs } from "../shared/transport.mjs";
+import { joinParts, readHosts, refusals, storageRoute, reconcileHandoffs } from "../shared/transport.mjs";
 import { busy, checkReplyModel, contextMessage, continuationDeleted, fail, granted, liveRef, online, refreshLimits, refreshModelRoutingPreview, refuseTaken, routingPreviewKey, send } from "../shared/seszat.mjs";
 import { findFile, forkableRuns, rewindTargets, readAsset, readAttachment, outgoing, pendingRequests, replySelection, validPoint } from "./transcript.mjs";
 import { answerError } from "../shared/answer.mjs";
@@ -1873,13 +1873,21 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
 
   // A confirmed version opens from the library, also while the computer it came from is off.
   // Only a library out of reach leads back to the message's copy. A deleted version stays deleted.
+  const withheld = refusals();
   async function keptFile(spaceId, fileRef, transfer) {
-    if (fileRef?.delivery !== "confirmed" || fileRef.spaceId !== spaceId || !catalog || homeOffline) return;
-    try {
-      return await file({ item: { id: fileRef.itemId, versionId: fileRef.revisionId }, spaceId }, transfer);
+    if (fileRef?.delivery !== "confirmed") return;
+    const item = { id: fileRef.itemId, versionId: fileRef.revisionId };
+    const version = { spaceId: fileRef.spaceId, ...item };
+    if (fileRef.spaceId === spaceId && catalog && !homeOffline) try {
+      const result = await file({ item, spaceId }, transfer);
+      withheld.forget(version);
+      return result;
     } catch (error) {
-      if (transfer?.signal?.aborted || [403, 404, 410].includes(error.status)) throw error;
+      withheld.note(version, error);
+      if (transfer?.signal?.aborted) throw error;
     }
+    const status = withheld.status(version);
+    if (status) fail(status, "This file is no longer available.");
   }
 
   function visibleFile(v, ref) {

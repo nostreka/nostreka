@@ -2,7 +2,7 @@
 import { Connect } from "./connect.mjs";
 import { browserName, device, leaveDevice } from "./device.js";
 import { browserSlot, choices, claimTemporaryTab, defaultHost, forgetDevice, loadDevice, markTemporaryTabHidden, replaceDevice, saveChoice, saveDefaultHost, saveDevice, saveThreadView, signInSlot, threadViews } from "./profile.js";
-import { connectRoute, joinParts, readHosts, reconcileHandoffs, storageRoute } from "./transport.mjs";
+import { connectRoute, joinParts, readHosts, reconcileHandoffs, refusals, storageRoute } from "./transport.mjs";
 import { attachControl } from "./control.mjs";
 import { binaryExchange, continuationDeleted, excludesPersonalGuidance, guidanceSpace, dictationHosts, portalNavigation, remoteTabPlace, searchResults, storageExchange } from "./exchange.js";
 import { guidanceSession } from "./channel.mjs";
@@ -700,6 +700,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     return { ...snapshot, remoteHosts: [...remotes.values()] };
   }
 
+  const withheld = refusals();
   function libraryOnline() {
     const [home, other] = grants("tet");
     return !other && !!home?.request && !!home.nav?.homeId;
@@ -900,23 +901,28 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       return { value };
     }
     // A work host has no library. The home opens a confirmed version, also while that computer is off.
-    // Losing that computer ends its view, but the conversation stays on screen.
-    const kept = active();
-    const thread = action !== "call" ? undefined : view ? view.host.route.service === "host" && view :
-      kept?.id === data.id && (kept.route.mode ?? "thread") === "thread" && kept.route;
-    const saved = thread?.threadId &&
+    const wanted = action === "call" &&
       (body.method === "openSaved" ? body.params : body.method === "previewFile" && body.params.saved);
+    // Losing that computer ends its view, but the conversation stays on screen.
+    const kept = wanted && !view && active();
+    const thread = view ? view.host.route.service === "host" && view :
+      kept && kept.id === data.id && (kept.route.mode ?? "thread") === "thread" && kept.route;
+    const saved = thread?.threadId && wanted;
     if (saved) {
       const [home] = grants("tet"), preview = body.method === "previewFile";
       const shown = () => active()?.id === data.id || (view && views.get(data.id) === view);
       try {
         if (!libraryOnline() || lastSpace(thread)?.id !== saved.spaceId) throw offline();
         const value = await callHome(home, {}, saved.spaceId, "openSaved", { id: saved.id, versionId: saved.versionId }, signal);
+        withheld.forget(saved);
         if (!shown()) throw ended();
         return { value };
       } catch (error) {
         // Only a library out of reach leads back to the message's copy. A deleted version stays deleted.
-        if (!preview || signal?.aborted || !shown() || [403, 404, 410].includes(error.status)) throw error;
+        withheld.note(saved, error);
+        if (!preview || signal?.aborted || !shown()) throw error;
+        const status = withheld.status(saved);
+        if (status) throw failure(status, "This file is no longer available.");
       }
     }
     if (action === "call" && body.method?.startsWith("spaceFiles")) {

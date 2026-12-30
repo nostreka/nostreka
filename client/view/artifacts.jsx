@@ -8,7 +8,7 @@ import { documentLink } from "./space-path.js";
 import { attachmentPosition, Markdown, sourceLink, taskLink } from "./markdown.jsx";
 import { ReplySelection } from "./replies.jsx";
 import { canSave, currentVersion, fileBytes, fileType, inLibrary, isLost, olderVersion, readFile, readImage, sameBytes, versionsOf, watchLost } from "./file-links.js";
-import { fileLabel, fileNote, hostFile, saveVersion } from "./content.js";
+import { fileLabel, fileNote, hostFile, previewFile, savedVersion, saveVersion } from "./content.js";
 import { sizeLabel } from "./space-files.js";
 
 export const imageType = mime => /^image\/(?:png|jpeg|gif|webp|avif|bmp)(?:;|$)/i.test(mime);
@@ -79,12 +79,9 @@ export function decode(file) {
 
 // A mounted attachment always represents a single revision. Defer the host
 // round trip until an inline thumbnail actually approaches the viewport.
-// The web page reads these from Tet itself, because a work computer has no library.
-const saved = ({ spaceId, itemId, revisionId }) => ({ spaceId, id: itemId, versionId: revisionId });
 const openSeparately = file => readFile(file, ({ ref, fileRef }) => inLibrary(file) ?
-  request("openSaved", saved(fileRef)) : request("openFile", { ref }));
+  request("openSaved", savedVersion(fileRef)) : request("openFile", { ref }));
 const useLost = file => useSyncExternalStore(watchLost, () => isLost(file));
-const previewFile = file => request("previewFile", { ref: file.ref, ...(inLibrary(file) && { saved: saved(file.fileRef) }) });
 
 function useFile(file, { inline, draft, load = previewFile, skip } = {}) {
   const node = useRef(null);
@@ -462,7 +459,11 @@ function Facts({ file, files, change, source, lost }) {
     {(version || delivery) && <span role="status">
       {version && <span className={older ? "warning" : ""}>{version}</span>}{version && delivery && " "}
       {delivery && <span className={lost || file.fileRef.delivery === "failed" ? "warning" : ""}>{delivery}</span>}</span>}
-    {current && <button className="accent" onClick={() => change(fileKey(current.ref))}>{t("Open newer version", "Otwórz nowszą wersję")}</button>}
+    {current && <button className="accent" onClick={event => {
+      // This button goes away with the older version. The name of the file keeps the focus in the reader.
+      event.currentTarget.closest(".artifact").querySelector(".file-switch select").focus();
+      change(fileKey(current.ref));
+    }}>{t("Open newer version", "Otwórz nowszą wersję")}</button>}
     {source && <button className="file-source" title={t("Show in conversation", "Pokaż w rozmowie")} onClick={source.open}>
       <MessageSquare aria-hidden />{source.label}</button>}
   </div>;

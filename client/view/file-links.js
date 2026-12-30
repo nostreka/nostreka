@@ -41,7 +41,9 @@ export const inLibrary = ({ fileRef }) => fileRef?.delivery === "confirmed";
 
 // Versions that answered "gone", so that nothing around them still promises or offers the file.
 const lost = new Set(), watchers = new Set();
-const lostKey = ({ ref }) => JSON.stringify([ref?.environmentId, ref?.threadId, ref?.messageId, ref?.fileId]);
+// Every message with the same library version shares its fate.
+const lostKey = ({ ref, fileRef }) => fileRef?.delivery === "confirmed" ?
+  JSON.stringify([fileRef.spaceId, fileRef.itemId, fileRef.revisionId]) : JSON.stringify([ref?.environmentId, ref?.threadId, ref?.messageId, ref?.fileId]);
 const changed = () => { for (const watcher of watchers) watcher(); };
 export const isLost = file => lost.has(lostKey(file));
 export function watchLost(watcher) { watchers.add(watcher); return () => watchers.delete(watcher); }

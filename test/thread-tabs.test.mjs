@@ -2050,11 +2050,19 @@ test("a confirmed version opens from the library and stays deleted", { timeout: 
   host.ready = false;
   assert.equal((await preview(kept)).base64, "YQ==");
   assert.deepEqual(opened, [["personal", { id: "item-kept", versionId: "r1" }]]);
-  answer = { status: 404, data: { error: "Gone" } };
-  await assert.rejects(preview(kept), { status: 404 });
   // An unreachable library says nothing about the file, so its message is asked. That computer is off here.
-  answer = { status: 503, data: { error: "Offline" } };
+  const found = answer, away = { status: 503, data: { error: "Offline" } };
+  answer = away;
   await assert.rejects(preview(kept), /is offline/);
+  for (const status of [403, 404, 410]) {
+    answer = { status, data: { error: "Refused" } };
+    await assert.rejects(preview(kept), { status });
+    // After a refusal only the library itself can bring the file back.
+    answer = away;
+    await assert.rejects(preview(kept), { status });
+    answer = found;
+    assert.equal((await preview(kept)).base64, "YQ==");
+  }
   opened.length = 0;
   await assert.rejects(preview(waiting), /is offline/);
   assert.deepEqual(opened, []);

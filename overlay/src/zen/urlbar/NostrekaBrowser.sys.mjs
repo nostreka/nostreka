@@ -5,7 +5,7 @@ import { BrowserWindowTracker } from "resource:///modules/BrowserWindowTracker.s
 import { PrivateBrowsingUtils } from "resource://gre/modules/PrivateBrowsingUtils.sys.mjs";
 import { ContextualIdentityService } from "moz-src:///toolkit/components/contextualidentity/ContextualIdentityService.sys.mjs";
 import { setTimeout, clearTimeout } from "resource://gre/modules/Timer.sys.mjs";
-import { activeBrowserRun, browserClaimedAt, sharedReference, startBrowserAccess } from "./Nostreka.sys.mjs";
+import { activeBrowserRun, browserClaimedAt, openSettings, sharedReference, startBrowserAccess } from "./Nostreka.sys.mjs";
 import { sync } from "./NostrekaSync.sys.mjs";
 import { polish as pl } from "./NostrekaLanguage.sys.mjs";
 import { host, allHosts, hostFor, broker } from "./NostrekaHost.sys.mjs";
@@ -330,8 +330,11 @@ function showControls(item) {
       : (pl ? "Agent ma podgląd" : "Agent can view");
     if (group.connecting || item.checkpoint) label = pl ? "Łączę…" : "Connecting…";
     else if (!owner.ready || group.failed) {
-      label = pl ? "Brak połączenia" : "Disconnected";
-      if (owner.ready) buttons.push([pl ? "Połącz ponownie" : "Reconnect", () => syncGroup(group)]);
+      const locked = owner.ready && sync.phraseNeeds.includes("tabs") && !sync.desktopHost(owner.browserRouteId ?? owner.routeId);
+      label = locked ? (pl ? "Potrzebna fraza Floty" : "Fleet passphrase needed") : (pl ? "Brak połączenia" : "Disconnected");
+      if (locked) buttons.push([pl ? "Wpisz frazę" : "Enter passphrase",
+        () => openSettings(tab.ownerDocument.defaultView, "fleet")]);
+      else if (owner.ready) buttons.push([pl ? "Połącz ponownie" : "Reconnect", () => syncGroup(group)]);
     } else if (item.personal && !onSharedSite(item)) label = pl ? "Strona niedostępna" : "Page unavailable";
     else if (!group.runId) label = item.control ? (pl ? "Sterowanie od następnej tury" : "Control next turn")
       : (pl ? "Podgląd od następnej tury" : "Viewing next turn");

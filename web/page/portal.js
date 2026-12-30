@@ -7,6 +7,7 @@ import { attachControl } from "./control.mjs";
 import { binaryExchange, continuationDeleted, excludesPersonalGuidance, guidanceSpace, dictationHosts, portalNavigation, remoteTabPlace, searchResults, storageExchange } from "./exchange.js";
 import { guidanceSession } from "./channel.mjs";
 import { button, date, notice, t, withdraw } from "./ui.js";
+import { phraseReason } from "./integration.js";
 
 const failure = (status, message) => Object.assign(new Error(message), { status });
 const offline = () => failure(503, t("This computer is offline. Try again when it reconnects.",
@@ -1541,6 +1542,23 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     }
   }
 
+  // Only the passphrase can finish some updates, and a saved session never asks for it by itself.
+  let phraseNeeds = [], phraseShown = "";
+  const phraseLater = "nostreka.phrase.later";
+  function updatePhraseNotice(needs) {
+    if (typeof document !== "object" || typeof notice !== "function") return;
+    phraseNeeds = needs;
+    const text = phraseReason(needs, t);
+    if (text === phraseShown) return;
+    if (phraseShown) withdraw(phraseShown);
+    phraseShown = text;
+    if (!text) return localStorage.removeItem(phraseLater);
+    if (localStorage.getItem(phraseLater) === String(needs)) return;
+    notice(text, button(t("Enter passphrase", "Wpisz frazę"), () => openFleet?.("phrase"), "accent"));
+    document.querySelector("#notice")?.lastElementChild?.addEventListener("click",
+      () => localStorage.setItem(phraseLater, String(needs)), { once: true });
+  }
+
   async function watch() {
     clearTimeout(timer);
     if (watching) { dirty = true; return; }
@@ -1558,6 +1576,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       supportsNewFleet = status.newFleet === 1;
       lastOldFleets = status.oldFleets ?? [];
       updateReplacementNotice(status.replacement);
+      updatePhraseNotice(status.sessionManage === 1 ? client.phraseNeeds(status, routes) : []);
       const initial = !control;
       if (!control) {
         const info = await client.attach(signal);
@@ -1767,6 +1786,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     canManage: () => !!client?.canManageFleet,
     authorized: () => !!client?.authorized,
     supported: () => sessionManage === 1,
+    phraseNeeds: () => phraseNeeds,
     lockLabel,
     leave,
     knownNames: () => new Map(names),

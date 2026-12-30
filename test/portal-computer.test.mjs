@@ -42,6 +42,41 @@ test("the portal reopens the chosen computer, even when it connects last", async
   assert.deepEqual([first.opened, second.opened], [["slow"], ["slow"]]);
 });
 
+// A saved web session never asks for the passphrase by itself, so only this notice says that an update needs it.
+test("the web asks for the passphrase once per reason and takes the request back", async () => {
+  const { phraseReason } = await import("../client/view/integration.js");
+  const portal = readFileSync(new URL("../web/page/portal.js", import.meta.url), "utf8");
+  const code = portal.match(/^  let phraseNeeds = [\s\S]*?^  }\n/m)[0];
+  const store = new Map(), opened = [];
+  let shown = null;
+  const load = () => runInNewContext(code + "\nupdatePhraseNotice", {
+    phraseReason, t: text => text, openFleet: step => opened.push(step),
+    button: (label, action) => ({ label, action }),
+    notice(text, action) { shown = { text, action, dismiss: null }; },
+    withdraw(text) { if (shown?.text === text) shown = null; },
+    document: { querySelector: () => ({ lastElementChild: { addEventListener(_, handler) { shown.dismiss = handler; } } }) },
+    localStorage: { getItem: key => store.get(key) ?? null, setItem: (key, value) => store.set(key, value),
+      removeItem: key => store.delete(key) },
+  });
+  let update = load();
+  update(["access"]);
+  assert.match(shown.text, /passphrase once/);
+  shown.action.action();
+  assert.deepEqual(opened, ["phrase"]);
+  update([]);
+  assert.equal(shown, null);
+
+  update(["access"]);
+  shown.dismiss();
+  shown = null;
+  update = load();
+  update(["access"]);
+  assert.equal(shown, null);
+  update([]);
+  update(["access"]);
+  assert.ok(shown);
+});
+
 // Catches a filter that keeps hiding threads after its Space became a project, when the menu no longer lists it.
 test("the web list lets go of a filter on a project that moved into a Space", () => {
   const web = readFileSync(new URL("../web/page/web.js", import.meta.url), "utf8");

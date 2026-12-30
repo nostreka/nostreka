@@ -122,6 +122,18 @@ export function pageSite(origin) {
   const host = URL.parse(origin)?.hostname.replace(/^www\./, "") ?? "";
   return host.length > 40 ? "…" + host.slice(-39) : host;
 }
+// Why this device asks for the Fleet passphrase. The reasons come from Connect.phraseNeeds. Only an installed
+// browser has tabs to share.
+export function phraseReason(needs, t) {
+  if (needs.includes("changed")) return t("The Fleet passphrase was changed on another device. Enter the new one.",
+    "Fraza Floty została zmieniona na innym urządzeniu. Wpisz nową.");
+  if (needs.includes("tabs")) return t("Nostreka was updated. Enter your Fleet passphrase once so agents can use the tabs you share.",
+    "Nostreka się zaktualizowała. Wpisz raz frazę Floty, żeby agenci mogli korzystać z udostępnionych kart.");
+  if (needs.length) return t("Your computers offer something new. Enter your Fleet passphrase once to use it here.",
+    "Twoje komputery mają nowe funkcje. Wpisz raz frazę Floty, żeby korzystać z nich tutaj.");
+  return "";
+}
+
 export function pageNeed({ step, site }, t) {
   if (step === "page" || !pageSteps[step]) return t("An agent needs you on " + site, "Agent potrzebuje Cię na " + site);
   const [en, pl] = pageSteps[step];

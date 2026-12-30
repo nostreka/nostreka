@@ -93,12 +93,26 @@ class SidebarSync {
   #directGrants;
   #directPaths = {};
   #desktopHosts = new Map();
+  #needs = [];
   desktopHost(id) {
     const route = this.#desktopHosts.get(id);
     const fleet = this.fleet;
     return fleet && route?.owner === fleet.owner && route.device === fleet.recipient &&
       this.#routes.some(r => r.id === id && !r.pending && r.host === route.host && r.device === route.device)
       ? route.host : undefined;
+  }
+  // Why this browser asks for the passphrase. The notice stays away once dismissed, Fleet keeps asking.
+  get phraseNeeds() { return this.passphraseChanged ? ["changed"] : this.fleet ? this.#needs : []; }
+  get phraseNotice() {
+    const needs = this.phraseNeeds;
+    return String(needs) === this.#local?.dismissedNeeds ? [] : needs;
+  }
+  dismissPhraseNeeds() {
+    return this.#run(async () => {
+      this.#local.dismissedNeeds = String(this.phraseNeeds);
+      await this.#save();
+      this.#status(this.status);
+    });
   }
   get canUnlockLocal() { return !managed && this.connected && !this.#local.denied && !!(this.#local.localGrant || this.#local.directGrants); }
   get localUnlocked() { return !!(this.#localGrant || this.#directGrants) && !this.fleet; }
@@ -1041,6 +1055,11 @@ class SidebarSync {
               r.desktop === true && r.fleetUnlocked && !r.web && r.expires === undefined)
             this.#desktopHosts.set(r.id, { owner: fleet.owner, device: r.device, host: r.host });
         }
+        this.#needs = fleet ? this.#client.phraseNeeds(result, routes) : [];
+        if (!this.#needs.length && local.dismissedNeeds && !this.passphraseChanged) {
+          delete local.dismissedNeeds;
+          await this.#save();
+        }
         // Keep just this computer's permanent grant, without relay credentials or sessions.
         const operator = fleet && await localOperator().catch(() => null);
         const route = operator && routes.find(r => r.host === operator && r.side === "device" && r.service === "host" &&
@@ -1946,6 +1965,10 @@ class SidebarSync {
       Object.assign(fleet, pins);
       await this.#resealLocalGrant();
       await this.#recordPhrase({ checked: Date.now(), typed: true });
+      if (this.#needs.length) {
+        await this.#client.status().then(status => this.#members(status)).catch(error => { console.error(error); });
+        this.#status(this.status);
+      }
       if (saved && (remember || previousSalt !== this.#client.fleetSalt)) {
         this.#local.autoUnlock = true;
         this.#remembered = protectLocal(saved);

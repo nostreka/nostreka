@@ -1017,6 +1017,16 @@ The owner's devices delete files with these methods of the home. A device lists 
 - A version saved with **Save this version to Files** has its own copy and stays.
 - The next export drops a deleted attachment from its conversation. Earlier snapshots of the backup folder still have it.
 
+#### Automatic history backfill
+
+Once `library.rootId` is enabled, the home automatically imports eligible historical attachments from active archived/imported conversations (`lib_files`, excluding backup sources) and Tet's cached job and notice copies (`tet_job_files`) in resumable batches. Seszat hosts deliver their own historical attachments through the delivery bridge above.
+
+- Interrupted runs and restarts resume from saved state without duplicating documents. Previously deleted files and conversations are never restored.
+- Permissions and deletions are checked again at commit. Tet's contact thread resolves each post's Space from its reserved post or event and refuses messages whose Space cannot be proved, so hidden-Space files never widen into Personal.
+- Explicit HTML revision chains and separately saved proofs or statements stay intact. Legacy files without an explicit relation stay separate rather than being grouped by name.
+- Backfill never scans `~/keep`, fetches plain URLs, reads backup folders or rewrites historical messages. Missing bytes stay marked `unavailable`; offline storage hosts stay `pending` and resume automatically when they reconnect.
+- `spaceStorageStatus` (under `backfill`) and `libraryBackfillStatus` report aggregate counts (`imported`, `pending`, `unavailable`, `denied`, `deleted`) and waiting storage hosts without logging file names, messages or bodies.
+
 To stop, remove `library` and keep `libraryRoots`. New files are refused and waiting ones stay on their computers. Confirmed versions stay in the catalog, but opening them needs the setting again.
 
 ### Ideas from Tet

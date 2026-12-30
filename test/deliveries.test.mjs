@@ -135,6 +135,7 @@ test("history keeps the source on restart and checks again after storage accepts
   w.storageAway = false;
   const checks = [];
   w.before = p => { if (p.op === "commit") checks.push([p.historyId, p.messageId]); };
+  await w.outbox.wake();
   await w.settled(id);
   await w.outbox.status(id, me);
   assert.ok(checks.length >= 2);

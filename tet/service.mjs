@@ -728,8 +728,8 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
     const body = await documentLinks.taskWrite(write, signal);
     // Resolve the parent first so a new part inherits the conversation of its case.
     const grouped = await origin.apply({ ...write, body: body ?? write.body }, signal);
-    const changed = await caseWrite(tasks, { ...write, body: grouped ?? body ?? write.body }, signal, questionReasons, async id => {
-      if (grouped) return;
+    const changed = await caseWrite(tasks, { ...write, body: grouped ?? body ?? write.body }, signal, questionReasons, async (id, metadata) => {
+      if (grouped && metadata?.["nostreka.involve"] === "trust") return;
       const host = readers.get(environmentId);
       if (!host?.ready) return;
       const row = (await listThreads(host).catch(() => [])).find(row => row.id === id);

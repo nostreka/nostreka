@@ -24,7 +24,8 @@ function engine() {
         return { async connect() {}, async reconnect() {}, async close() {}, async getState() { return state; },
           async *subscribeState(signal) { yield state; await new Promise(resolve => signal.addEventListener("abort", resolve)); },
           async rpc() { throw new Error("Not in this test."); },
-          threads: { async list() {
+          threads: { async getSnapshot(id) { return { projection: { thread: { id }, runs: [], messages: [] } }; },
+            async list() {
               // As in the real SDK, a time is an object.
               const time = at => at && { toJSON: () => at };
               return JSON.parse(readFileSync(process.env.TEST_THREADS, "utf8"))[environmentId]
@@ -262,6 +263,18 @@ test("local and paired conversations start cases without launching work", { time
     list();
     const { issue } = await post(connect(threadId), `/${project.id}/issues`, { title: "Plan on " + environmentId });
     assert.deepEqual(issue.metadata?.["nostreka.caseOwner"], { threadId, environmentId });
+    const path = `/${project.id}/issues`;
+    const from = connect(threadId);
+    const { issue: old } = await post(hosts.home("setup"), path, { title: "Existing task " + environmentId });
+    assert.equal(old.metadata?.["nostreka.caseOwner"], undefined);
+    await post(from, `${path}/${old.short_id}/actions/claim`, {});
+    const { issue: part } = await post(from, path, { title: "New part " + environmentId });
+    const details = JSON.parse((await from("GET", `/tasks/api/v1/projects${path}/${part.short_id}`)).text);
+    assert.equal(details.links.find(link => link.type === "parent")?.to.uid, old.uid);
+    assert.deepEqual(part.metadata?.["nostreka.caseOwner"], { threadId, environmentId });
+    const { issue: automatic } = await post(from, path, { title: "Automatic " + environmentId, metadata: { "maintenance.key": "check" } });
+    assert.equal(automatic.metadata["nostreka.involve"], "trust");
+    assert.equal(automatic.metadata["nostreka.caseOwner"], undefined);
     assert.deepEqual((await call("caretaker", {}, space.id)).work, []);
   }
 });

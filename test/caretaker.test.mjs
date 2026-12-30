@@ -2344,3 +2344,18 @@ test("an order names the conversation that leads the matter and how to ask it", 
   assert.match(order("first", { lead }), /t3-thread:\/\/v1\/owner leads the matter of studio#ab12[^]*"consulting":true[^]*"environmentId":"host","threadId":"owner"[^]*not the person's consent/);
   for (const text of [order("first"), order("review", { lead }), order("case", { lead })]) assert.doesNotMatch(text, /leads the matter of/);
 });
+
+test("an open part does not strand a worker on the parent or start a new one on a plan", () => {
+  const now = Date.now();
+  const task = { uid: "parent", caseOwner: "conversation", children: { open: 1, total: 1 }, at: new Date(now - 30 * hour).toISOString() };
+  const plan = more => planWork([{ ...task, ...more }], { now, mode: "care", active: () => false, left: () => true }).map(job => job.reason);
+  for (const stage of ["working", "assigned", "review"]) {
+    assert.deepEqual(plan({ stage, threadIds: ["worker"] }), ["resume"]);
+    assert.deepEqual(plan({ stage, threadIds: ["conversation"] }), []);
+    assert.deepEqual(plan({ stage }), []);
+    const recent = { stage, threadIds: ["worker"], at: new Date(now - 2 * hour).toISOString() };
+    assert.deepEqual(plan(recent), []);
+    assert.deepEqual(plan({ ...recent, priority: 0 }), ["resume"]);
+  }
+  assert.deepEqual(plan({ stage: "ready", threadIds: ["worker"], go: true }), []);
+});

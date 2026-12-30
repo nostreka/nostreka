@@ -223,7 +223,7 @@ export async function caseWrite(tasks, { method, pathname, body, headers }, sign
   } else {
     const link = Array.isArray(input?.links) && input.links.find(link => link?.type === "parent");
     const parent = typeof link?.to_ref === "string" && await linkedTask(tasks, issues, link.to_ref, signal);
-    owner = caseOwner(parent?.metadata) ?? (threadId && await conversation(threadId));
+    owner = caseOwner(parent?.metadata) ?? (threadId && await conversation(threadId, metadata));
     if (!owner) return;
     input.metadata = { ...metadata, "nostreka.caseOwner": owner };
   }

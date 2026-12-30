@@ -72,6 +72,7 @@ const busyWith = (task, state) => !!state?.active && !state.leftover && !elsewhe
 
 // What to start, the most important first. `left(task, ms)` tells that nobody has worked on it for so long,
 // `reviewed(task)` that somebody lately made sure it still makes sense, `freed(task)` that the task it waited for is done,
+// `stalled(task)` how often its work has stopped for good, with the home's last note on that and the last check,
 // `told(task)` when somebody heard that all parts of this matter are closed.
 export function planWork(tasks, { mode, taken = new Set(), left, active, reviewed = () => false, handed = () => false, freed = () => false, told = () => undefined, stalled = () => undefined, now }) {
   const jobs = [], gathered = new Map(), checks = [];
@@ -99,7 +100,8 @@ export function planWork(tasks, { mode, taken = new Set(), left, active, reviewe
       }
       if (!rests) {
         if (!open && now - Math.max(at, Date.parse(moved(task))) > 6 * hour && left(task, 6 * hour)) add("case", task);
-        continue;
+        // An existing worker can have added a part before it stopped. Keep its usual resume deadline.
+        if (!open || task.stage === "ready" || !task.threadIds?.some(id => id !== task.caseOwner)) continue;
       }
       // It waits for its parts, and their end is noticed by itself.
       if (open && task.stage === "waiting" && !task.wakeAt && !freed(task)) continue;

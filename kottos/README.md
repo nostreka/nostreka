@@ -10,7 +10,7 @@ One command chooses the scenarios for your change, runs them on a package that c
 ```sh
 npm --prefix kottos ci                                       # once, with Playwright's Chromium (see below)
 npm ci --prefix client --ignore-scripts --include=optional   # once, for changes to the web UI
-node kottos/check.mjs [--base origin/main] [--artifacts DIR] [--uncovered mobile]
+node kottos/check.mjs [--base origin/main] [--test FILE] [--artifacts DIR] [--uncovered mobile]
 ```
 
 The change is everything that differs from the point where your branch left `--base`, with uncommitted and new files. Fetch the base first. `--source` checks another worktree.
@@ -23,7 +23,30 @@ The change is everything that differs from the point where your branch left `--b
 - **Coverage**: `covered_partial`, `uncovered` or `not_needed`, with the areas that no scenario reaches. Fixed scenarios only check basic flows and do not verify the change itself, so the report never claims full coverage. The files can't show whether a change of the web UI also belongs on the phone. Add `--uncovered mobile` when it does.
 - **Another machine**: `--host user@host` builds a full package and starts the copy on a machine with Kottos, and leaves only the browser here. The build needs the tools from [BUILDING.md](../BUILDING.md#nostreka-ai-service) and `flock` there. Without them the package is built here and sent. When that machine cannot be reached, has another Kottos version or no free place, the check runs here and the report says so. When the connection is lost in the middle, the check ends as `error` and the unfinished scenarios as `not_run`.
 - **Report**: `report.md`, ready to paste into the pull request, and `report.json`, next to the traces and screenshots of every scenario. One failed scenario doesn't stop the others. After an error or Ctrl+C the report says which ones did not finish, and the copy and its data are gone. When the changed files can't be read, for example without the base commit, `coverage` is `null`.
-- **Exit code**: `0` when every chosen scenario passed or the product did not change, `2` when no scenario covers the change, otherwise `1`.
+- **Exit code**: `0` when every chosen scenario and the test of the change, if you gave one, passed or the product did not change, `2` when nothing covers the change, otherwise `1`.
+
+### Testing the change itself (`--test`)
+
+The fixed scenarios can all pass while the change does nothing. Write a test for what the change is about and pass it with `--test`. Keep the file outside the worktree or in `test/`, so that it doesn't count as a changed product file.
+
+```js
+import assert from "node:assert/strict";
+export const criterion = "With one task selected, the note says “1 task”.";
+export const browser = { locale: "en-US", viewport: { width: 1280, height: 800 } }; // optional
+export async function test({ page, openSpace, openSpaceArea }) {
+  await openSpace(page, "Projekt Alfa");
+  await openSpaceArea(page, "Tasks");
+  // Act like a person, then assert what the criterion says.
+  assert.equal(await page.getByRole("status").textContent(), "1 task");
+}
+```
+
+- **A fix** exports `test`. It runs on a copy with the change and on a copy of the commit where the branch left `--base`. The fix is `verified` only when the test fails there and passes with the change. A bug that your own branch brought in needs the commit before the fix as `--base`.
+- **A new feature** exports `positive` and `negative` instead: what must happen, and what must not. Write the criterion down, for example in the task, before you implement it. Both run on the copy with the change, one after the other, and share its data.
+- **What a test gets**: a signed-in `page`, `origin`, `signal` and the helpers of `kottos/playwright.mjs`. Both Spaces have the content described [below](#running-a-clean-nostreka-kottosnostrekamjs). It runs before the scenarios on the same copy, so leave their documents and tasks as they are and work on your own.
+- **Failed or broken off**: only an error of `node:assert` counts as `failed`. A missing element, a timeout or a crash is an `error` and proves nothing, also on the copy without the change. When the bug is that something is missing, wait for the page to be ready and then assert.
+- **Result**: `change_test` in `report.json` is `verified`, `failed`, `not_reproduced` (it also passes without the fix), `error`, `interrupted`, `not_run` or `not_provided`. Only `verified` counts. Anything else makes the check end with `1`, also when S1–S5 passed, except `not_provided`, where the report says that the change itself was not verified.
+- **Evidence**: the test file, a trace and a screenshot of every run (`change-before-trace.zip`, `change-after.png` and so on). `change_test.before` describes the copy without the change. It works with every variant above and with `--host`.
 
 It does not replace CI. Without `--host` it starts copies without Kottos. To run chosen scenarios through a local Kottos, use [`conversation.mjs`](#automated-scenarios-kottosconversationmjs).
 
@@ -169,7 +192,7 @@ node kottos/conversation.mjs --host user@host --package kottos/.test/nostreka-ai
 
 Every run has its own copy and data, so you can start them at the same time. Only the built web UI travels for `--overlay`, and it must fit the release that is `latest` on the host. `--package` sends the whole package as an image that no channel points to. `kottos image gc --host user@host` removes it when nothing uses it.
 
-To run your own test before and after a fix, open both copies with `openHostSession` from `kottos/conversation.mjs` and pass each result to `approveBrowserSession` from `kottos/playwright.mjs`. `--host user@host --session ID` runs the scenarios on a copy that is already open and leaves it running.
+To run your own test before and after a fix, use [`check.mjs --test`](#testing-the-change-itself---test). To work with both copies by hand, open them with `openHostSession` from `kottos/conversation.mjs` and pass each result to `approveBrowserSession` from `kottos/playwright.mjs`. `--host user@host --session ID` runs the scenarios on a copy that is already open and leaves it running.
 
 Or attach to an already-open local Kottos session:
 

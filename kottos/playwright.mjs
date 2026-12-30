@@ -55,8 +55,11 @@ export function resolveChromiumExecutable(chromium, explicitPath = process.env.P
   return null;
 }
 
-/** Launches headless Chromium via Playwright, returning the browser instance. */
-export async function launchBrowser({ executablePath, headless = true } = {}) {
+/**
+ * Launches headless Chromium via Playwright, returning the browser instance. On Ctrl+C Playwright ends the whole
+ * process. Pass `handleSignals: false` when the caller closes the browser itself and still has to clean up.
+ */
+export async function launchBrowser({ executablePath, headless = true, handleSignals = true } = {}) {
   const pw = await loadPlaywright();
   const bin = resolveChromiumExecutable(pw.chromium, executablePath);
   if (!bin) {
@@ -64,7 +67,8 @@ export async function launchBrowser({ executablePath, headless = true } = {}) {
       'No Chromium browser found. Run "npx --prefix kottos playwright install chromium" or set PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH.',
     );
   }
-  return pw.chromium.launch({ executablePath: bin, headless });
+  return pw.chromium.launch({ executablePath: bin, headless,
+    handleSIGINT: handleSignals, handleSIGTERM: handleSignals, handleSIGHUP: handleSignals });
 }
 
 /** Runs fn(page, context) inside an isolated traced BrowserContext, always saving trace and screenshot. */

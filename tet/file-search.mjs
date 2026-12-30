@@ -288,7 +288,9 @@ export function createFileSearch(db, { lib, readers, storage, contact, deliverie
             break;
           }
           const refOut = catalogRef(item, head.revisionId);
-          add({ collection: item.stored ? "delivery" : "saved", kind: item.kind === "note" ? "note" : "file",
+          const ownerSpace = itemSpaceId === spaceId ? null : lib.space(itemSpaceId);
+          add({ ...(ownerSpace && { spaceId: ownerSpace.id, spaceName: ownerSpace.name }),
+            collection: item.stored ? "delivery" : "saved", kind: item.kind === "note" ? "note" : "file",
             name, itemId, revisionId, mime, size, version, versionCount: versions.length, updatedAt: head.createdAt,
             ...(associatedProjectId && { projectId: associatedProjectId }),
             ...refOut,

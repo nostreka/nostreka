@@ -217,7 +217,7 @@ function edit(state, space, afterCreate) {
     // A project in a Space follows its switches and refuses its own.
     if (holder?.value) {
       let preview;
-      if (holder.value !== space.parentId) {
+      if (state.projectsVersion === 1 && holder.value !== space.parentId) {
         const plan = await request("previewProjectMove", { id: space.id, parentId: holder.value });
         preview = plan.preview;
         if (plan.readers?.length || plan.detachedThreads > 0) {

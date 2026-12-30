@@ -180,7 +180,10 @@ export function spacePage(main) {
     starting = true;
     drawField();
     // The shell clears the draft once the computer has the text. A lost reply is told by the note.
-    try { await request("startThread", { spaceId: all ? target.value : space.id, ...(isProject && { spaceProjectId: space.id }), text }); }
+    try {
+      const targetSpaceId = all ? target.value : (space.parentId ?? space.id);
+      await request("startThread", { spaceId: targetSpaceId, ...(space.parentId && { spaceProjectId: space.id }), text });
+    }
     catch (error) { if (!state.unconfirmed) throw error; }
     finally {
       starting = false;
@@ -546,10 +549,14 @@ export function spacePage(main) {
   }
 
   // An unconfirmed text in the field keeps the thread it is meant for, so nothing else may start from here.
-  const canStart = () => !space.parentId && !starting && !sending && !state.unconfirmed;
-  const handOver = ({ project, ref, title }) => request("startThread", { spaceId: holderOf(project ?? space.id),
-    ...((project ?? (isProject ? space.id : null)) && { spaceProjectId: project ?? space.id }),
-    text: t("Take on the task ", "Zajmij się zadaniem ") + `${state.spaces.find(s => s.id === project)?.kataProject}#${ref}: ${title}` });
+  const canStart = () => (!space.parentId || state?.projectsVersion === 1) && !starting && !sending && !state.unconfirmed;
+  const handOver = ({ project, ref, title }) => {
+    const projectSpace = state.spaces.find(s => s.id === (project ?? space.id));
+    const spaceProjectId = projectSpace?.parentId ? projectSpace.id : undefined;
+    return request("startThread", { spaceId: holderOf(project ?? space.id),
+      ...(spaceProjectId && { spaceProjectId }),
+      text: t("Take on the task ", "Zajmij się zadaniem ") + `${state.spaces.find(s => s.id === project)?.kataProject}#${ref}: ${title}` });
+  };
 
   const segments = tabs.map(([key, label]) => {
     const choice = el("button", "", label);
@@ -788,6 +795,7 @@ export function spacePage(main) {
     const created = isFiles && !files;
     if (created) files = spaceFiles(fileArea, space, { folder: state.folder, fileList: state.fileList, pane, refreshStorage: storage.refresh, moved: drawPath,
       projects: () => state.spaces.filter(s => s.parentId === space.id && (space.archived || !s.archived)),
+      projectsVersion: () => state?.projectsVersion,
       all: all && (() => state.spaces.filter(s => !s.archived)), about: () => storage.about() });
     if (!isFiles) files?.close();
     const newTopics = isTopics && !topicsView;
@@ -953,7 +961,7 @@ export function spacePage(main) {
         }
         return all ? undefined : storage.update(state);
       }
-      isProject = !!space.kataProject;
+      isProject = !!(space.kataProject || space.parentId);
       if (revision !== access) {
         first = revision === undefined;
         revision = access;
@@ -971,7 +979,7 @@ export function spacePage(main) {
         topicsArea.replaceChildren();
         boardArea.replaceChildren();
         reset();
-        compose.hidden = !!space.parentId;
+        compose.hidden = !!space.parentId && state.projectsVersion !== 1;
         browseTopics.textContent = isProject ? t("Project topics", "Tematy projektu") : t("Browse topics", "Przeglądaj tematy");
         browseTopics.hidden = isProject && !space.parentId;
         manage.hidden = false;

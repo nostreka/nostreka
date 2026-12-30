@@ -142,7 +142,7 @@ const pageSize = 100;
 // `projects` gives the projects of this Space and `all` the Spaces, on the page of every Space. `pane` holds the reader.
 // `about` tells where the files are kept.
 export function spaceFiles(container, space, { folder: initial, fileList, pane, refreshStorage = () => {}, projects = () => [], all, about,
-  moved = () => {} } = {}) {
+  projectsVersion = () => undefined, moved = () => {} } = {}) {
   const filter = field("");
   filter.type = "search";
   filter.value = fileList?.filter ?? "";
@@ -760,13 +760,30 @@ export function spaceFiles(container, space, { folder: initial, fileList, pane, 
   }
 
   // One menu for a file, wherever it is listed. A folder has only the actions of its entry.
+  function startFromFile(file) {
+    const targetSpace = space.parentId ?? space.id;
+    const targetProject = space.parentId ? space.id : undefined;
+    const label = file.path || file.name;
+    const rev = file.revisionId ? ` (revision ${file.revisionId})` : "";
+    return request("startThread", {
+      spaceId: targetSpace,
+      ...(targetProject && { spaceProjectId: targetProject }),
+      text: t(`Let's work on ${label}${rev}.`, `Popracujmy nad plikiem ${label}${rev}.`),
+    });
+  }
+
   function actionsFor(file) {
     const { entry } = file;
+    const canDiscuss = projectsVersion() === 1 && !all && !space.archived;
     if (file.kind === "project") return [[t("Open in the project", "Otwórz w projekcie"), () => openPage(file), "open"]];
-    if (file.kind === "saved") return [[downloadLabel, () => save(file), "down"]];
+    if (file.kind === "saved") return [
+      canDiscuss && [t("Start thread", "Rozpocznij wątek"), () => startFromFile(file), "add"],
+      [downloadLabel, () => save(file), "down"],
+    ].filter(Boolean);
     const directory = entry.kind === "directory";
     return [
       !directory && [t("Open full page", "Otwórz na całej stronie"), () => openPage(file), "open"],
+      !directory && canDiscuss && [t("Start thread", "Rozpocznij wątek"), () => startFromFile(file), "add"],
       !directory && [downloadLabel, () => download(entry), "down"],
       !directory && home() && parentPath(entry.path) && [t("Show in its folder", "Pokaż w folderze"), () => load(parentPath(entry.path)), "folder"],
       [directory ? t("Receive files by public link", "Zbieraj pliki przez link publiczny") : t("Share by public link", "Udostępnij przez link publiczny"), () => link(entry), "globe"],

@@ -1567,6 +1567,7 @@ async function handle(entry, method, params, current = () => valid(entry)) {
       if (!listedSpace(listed?.spaceId) || (!view.all && holder(listed.spaceId) !== spaceId) || !target) throw new Error("Thread unavailable");
       return listedThread(win, target, threadId, listed.spaceId, method, params);
     }
+    if (["createProject", "previewProjectMove"].includes(method) && view.mode === "space") return call(method, params);
     if (!["openLink", "openTask", "openSource"].includes(method)) throw new Error("Unavailable in project view");
   }
   if (view.attachmentId) throw new Error("Inactive file view");
@@ -1962,6 +1963,7 @@ async function handle(entry, method, params, current = () => valid(entry)) {
     case "stop": case "cancelQueued": case "retryTet": case "focusMessage": case "react": case "older": case "watch": case "pause":
     case "resume": case "cancel": case "readNotification": case "helper": case "startWork":
     case "steerWork": case "stopWork": case "editSpace": case "spaceDeletePreview": case "deleteSpace": case "createSpace":
+    case "createProject": case "setThreadProject": case "previewProjectMove":
     case "conversationLookup":
     case "previewMove": case "move": case "fileSearch": case "fileHistory": case "separateFile": case "mergeFiles": case "chooseFileVersion": case "restoreFileVersion": case "undoFileCorrection":
       case "search": case "library": case "saveFile":
@@ -2177,7 +2179,8 @@ async function listedThread(win, owner, threadId, spaceId, method, params) {
 // and no other draft changes.
 async function startThread(win, tab, view, text, spaceId, spaceProjectId = null) {
   if (!listedSpace(spaceId)) throw new Error("Space unavailable");
-  const resolvedProjectId = spaceProjectId ?? (listedSpace(spaceId)?.parentId ? spaceId : null);
+  const candidateProject = spaceProjectId ? listedSpace(spaceProjectId) : listedSpace(spaceId);
+  const resolvedProjectId = candidateProject?.parentId ? candidateProject.id : null;
   const field = spaceField(view), id = key(field);
   if (sendingFields.has(id)) throw Object.assign(new Error("This view cannot send now."), { userSafe: true, status: 409 });
   const earlier = fieldPending(field);

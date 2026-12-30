@@ -300,16 +300,28 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     return id === "personal" || grants("tet").some(home => home.known?.spaces.some(space => space.id === id));
   }
 
+  function lastProject(ref) {
+    const nav = navigation();
+    const row = nav.assignments?.find(a => a.ref.environmentId === ref.environmentId && a.ref.threadId === ref.threadId);
+    if (!row?.projectId) return null;
+    const proj = nav.spaces.find(s => s.id === row.projectId && s.parentId === (row.spaceId || "personal"));
+    return proj?.id ?? null;
+  }
+
   // Only Tet chooses the new ID. The work channel receives no Space or Tet credentials.
   async function reserveThread(route, fork, signal) {
     const [home, other] = grants("tet");
     const { environmentId } = route;
     const spaceId = fork ? lastSpace(route)?.id : route.spaceId || "personal";
-    if (!home && (fork || spaceId === "personal")) return;
+    const nav = navigation();
+    const rawProjectId = fork ? lastProject(route) : route.spaceProjectId ?? null;
+    const project = rawProjectId && nav.spaces.find(s => s.id === rawProjectId && s.parentId === spaceId);
+    const projectId = project?.id ?? null;
+    if (!home && (fork || (spaceId === "personal" && !projectId))) return;
     const request = !other && home?.request;
-    if (!request && spaceId === "personal") return;
+    if (!request && spaceId === "personal" && !projectId) return;
     if (!request || !spaceId) throw keepSpace();
-    const ref = await request("reserve", { environmentId, spaceId }, signal);
+    const ref = await request("reserve", { environmentId, spaceId, ...(projectId && { projectId }) }, signal);
     if (home.request !== request || ref?.environmentId !== environmentId || !ref.threadId) throw ended();
     return ref.threadId;
   }
@@ -861,11 +873,27 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       if (views.get(data.id) !== view) throw ended();
       return { value };
     }
-    if (action === "call" && body.method === "createSpace" && view?.host.route.service === "host") {
+    if (action === "call" && ["createSpace", "createProject", "previewProjectMove"].includes(body.method) && view?.host.route.service === "host") {
       const [home, other] = grants("tet");
       if (other || !home?.request || !home.nav?.homeId) throw offline();
-      if (view.threadId || view.readOnly || view.archive) throw ended();
-      const value = await callHome(home, view, "personal", body.method, body.params, signal);
+      if (body.method === "createSpace" && (view.threadId || view.readOnly || view.archive)) throw ended();
+      if (view.readOnly) throw ended();
+      const targetSpace = body.params?.parentId ?? lastSpace(view)?.id ?? "personal";
+      const value = await callHome(home, view, targetSpace, body.method, body.params, signal);
+      if (body.method !== "previewProjectMove") readNavigation(home);
+      if (views.get(data.id) !== view) throw ended();
+      return { value };
+    }
+    if (action === "call" && body.method === "setThreadProject" && view?.host.route.service === "host") {
+      const [home, other] = grants("tet");
+      if (other || !home?.request || !home.nav?.homeId) throw offline();
+      if (!view.threadId || view.parentThreadId || view.readOnly) throw ended();
+      const { environmentId, threadId } = view;
+      const spaceId = lastSpace(view)?.id ?? "personal";
+      const value = await callHome(home, view, spaceId, "setThreadProject", {
+        ref: { source: "seszat", environmentId, threadId },
+        projectId: body.params?.projectId ?? null,
+      }, signal);
       readNavigation(home);
       if (views.get(data.id) !== view) throw ended();
       return { value };

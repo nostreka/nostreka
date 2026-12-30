@@ -10,6 +10,7 @@ import { createCatalog } from "../build/seszat/tet/catalog.mjs";
 import { createDeliveries } from "../build/seszat/tet/deliveries.mjs";
 import { createFileSearch } from "../build/seszat/tet/file-search.mjs";
 import { createLibrary } from "../build/seszat/tet/library.mjs";
+import { homeGrant } from "../build/seszat/shared/remote.mjs";
 
 const thread = (threadId, environmentId = "work") => ({ source: "seszat", environmentId, threadId });
 
@@ -210,8 +211,15 @@ test("delivered files appear in the assigned project via association without cop
     const after = await search(() => ({ reader: wiata.id, spaces: [wiata], visible: () => true }), { query: "" }, new AbortController().signal);
     assert.equal(after.items.length, 1);
     assert.equal(after.items[0].name, "kosztorys.pdf");
+    assert.equal(after.items[0].spaceId, "personal");
+    assert.equal(after.items[0].spaceName, "Personal");
     assert.equal(after.items[0].projectId, wiata.id);
     assert.equal(after.items[0].fileRef.projectId, wiata.id);
+
+    // Opening the search result using its returned spaceId/itemId/revisionId succeeds through catalog.document.
+    const catalog = createCatalog(lib, new Map(), new Map(), () => null, deliveries.bytes);
+    const opened = await catalog.document(after.items[0].spaceId, after.items[0].itemId, after.items[0].revisionId);
+    assert.equal(Buffer.from(opened.base64, "base64").toString("utf8"), "Kosztorys drewna na wiatę");
 
     // Detaching removes it from the project view while keeping it in Personal.
     lib.setThreadProject(t, null);
@@ -222,4 +230,55 @@ test("delivered files appear in the assigned project via association without cop
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("linkProjects preserves custom display name across restarts while syncing normal Kata renames", () => {
+  const db = new DatabaseSync(":memory:");
+  const lib1 = createLibrary(db, ref => ref, { projects: true });
+  const other = lib1.createSpace({ name: "Ogród" });
+  const p1 = lib1.createProject({ id: "kata-01a", name: "Wiata", kataProject: "Wiata", parentId: "personal" });
+  const p2 = lib1.createProject({ id: "kata-01b", name: "Wiata", kataProject: "Wiata 2", parentId: other.id });
+  assert.equal(p1.name, "Wiata");
+  assert.equal(p2.name, "Wiata");
+
+  // Simulate restart: fresh createLibrary has an empty in-memory projects map.
+  const lib2 = createLibrary(db, ref => ref, { projects: true });
+  lib2.linkProjects([
+    { id: "kata-01a", name: "WiataRenamed" },
+    { id: "kata-01b", name: "Wiata 2" },
+  ]);
+  // Normal project without custom display name syncs its Kata rename.
+  assert.equal(lib2.space("kata-01a").name, "WiataRenamed");
+  // Project whose display name differed from its technical Kata name keeps its display name!
+  assert.equal(lib2.space("kata-01b").name, "Wiata");
+});
+
+test("homeGrant allows createProject, setThreadProject, previewProjectMove, and reserve with projectId while sanitizing ref", async () => {
+  const calls = [];
+  const grant = homeGrant({
+    owner: "owner",
+    homeEnvironmentId: "home",
+    request: async (req) => {
+      calls.push(req);
+      return { status: 200, data: { ok: true } };
+    },
+  });
+
+  const c1 = await grant.request({ method: "createProject", spaceId: "personal", params: { name: "Żółć", parentId: "personal" } });
+  assert.equal(c1.status, 200);
+
+  const c2 = await grant.request({
+    method: "setThreadProject",
+    spaceId: "personal",
+    params: { ref: { source: "seszat", environmentId: "work", threadId: "t1", extra: "drop-me" }, projectId: "proj-1" },
+  });
+  assert.equal(c2.status, 200);
+  assert.deepEqual(calls.at(-1).params, { ref: { source: "seszat", environmentId: "work", threadId: "t1" }, projectId: "proj-1" });
+
+  const c3 = await grant.request({ method: "previewProjectMove", spaceId: "personal", params: { id: "proj-1", parentId: "other" } });
+  assert.equal(c3.status, 200);
+
+  const c4 = await grant.request({ method: "reserve", spaceId: "personal", params: { environmentId: "work", projectId: "proj-1" } });
+  assert.equal(c4.status, 200);
+  assert.equal(calls.at(-1).params.projectId, "proj-1");
 });

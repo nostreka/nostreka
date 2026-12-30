@@ -356,7 +356,7 @@ export function connect({ hosts, tet, storageHosts, standaloneLibrary, remote = 
     }
     return reply;
   }
-  async function open(client, { mode = "thread", environmentId, threadId, parentThreadId, spaceId = "personal", originRef,
+  async function open(client, { mode = "thread", environmentId, threadId, parentThreadId, spaceId = "personal", spaceProjectId, originRef,
     focusId, section, all, show, projectId, choice, runtimeMode, chatModes, autoTiers, seen, have, pagesOnly }, signal) {
     if (!authorized(client)) fail(401, "Access ended.");
     if (homeOnly && (threadId || parentThreadId || projectId || (environmentId && environmentId !== primary) ||
@@ -392,7 +392,7 @@ export function connect({ hosts, tet, storageHosts, standaloneLibrary, remote = 
     views.set(id, v);
     try {
       const initial = await app.open({ id, environmentId, mode, threadId: mode === "thread" ? threadId : null,
-        parentThreadId, spaceId, originRef, focusId, section, all, show, projectId, choice, runtimeMode, chatModes, autoTiers });
+        parentThreadId, spaceId, spaceProjectId, originRef, focusId, section, all, show, projectId, choice, runtimeMode, chatModes, autoTiers });
       // A panel update may precede the contact subscription during open.
       if (!v.state || (initial.contactOnly && !v.state.contactOnly)) setState(v, initial);
       // On a remote channel, a quick projection fits in the opening reply and saves a round trip.
@@ -487,7 +487,7 @@ export function connect({ hosts, tet, storageHosts, standaloneLibrary, remote = 
     if (!v.pagesOnly && method === "scheduledTasks") return tasks(v.client, params, signal);
     if (!v.pagesOnly && method === "peekThreads") return app.peekThreads(params, signal);
     if (mode === "space") {
-      if (!spaceFileMethods.includes(method) && !["library", "previewSaved", "spaceTasks", "spaceDocuments", "spaceTopics", "editSpaceTopics", "spaceDecisions", "documentDecisions", "projectTasks", "projectDocuments", "resolveTaskProposal", "resolveTask", "documentLinks", "citedSource", "taskBoard", "createTask", "changeTasks", "answerTask", "caretaker", "delivery", "frictionReports", "spaceStorageBindings", "spaceStorageStatus", "recreateSpaceFolder"].includes(method))
+      if (!spaceFileMethods.includes(method) && !["library", "previewSaved", "spaceTasks", "spaceDocuments", "spaceTopics", "editSpaceTopics", "spaceDecisions", "documentDecisions", "projectTasks", "projectDocuments", "resolveTaskProposal", "resolveTask", "documentLinks", "citedSource", "taskBoard", "createTask", "changeTasks", "answerTask", "caretaker", "delivery", "frictionReports", "spaceStorageBindings", "spaceStorageStatus", "recreateSpaceFolder", "createProject", "previewProjectMove"].includes(method))
         fail(403, "Unavailable in Space view.");
       const result = await call(method, params);
       check(v);

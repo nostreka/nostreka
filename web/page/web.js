@@ -3174,9 +3174,12 @@ bind(async (method, params) => {
       // An unconfirmed text goes out again to the same computer and Space, which accepts it once.
       const { checkpoint, edited, spaceId } = active.pending ?? {};
       const resolvedSpace = current.all ? params.spaceId : active.route.spaceId;
-      const spaceProjectId = params.spaceProjectId ?? (nav.spaces.find(s => s.id === resolvedSpace)?.parentId ? resolvedSpace : null);
+      const candidateProject = params.spaceProjectId
+        ? nav.spaces.find(s => s.id === params.spaceProjectId)
+        : nav.spaces.find(s => s.id === resolvedSpace);
+      const spaceProjectId = candidateProject?.parentId ? candidateProject.id : null;
       if (checkpoint && !edited) return startThread(checkpoint.ref.environmentId, params.text, spaceId ?? active.route.spaceId, spaceProjectId);
-      const chosen = current.all ? params.spaceId : active.route.spaceId;
+      const chosen = holder(resolvedSpace);
       await newConversation(chosen, environmentId => startThread(environmentId, params.text, chosen, spaceProjectId));
       return;
     }

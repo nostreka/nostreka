@@ -208,10 +208,15 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
       UPDATE lib_threads SET placedBy='person' WHERE spaceId<>'personal';`);
   }
   let hasProjectColumn = threadCols.has('projectId');
+  let hasKataNameColumn = db.prepare('PRAGMA table_info(lib_spaces)').all().some(col => col.name === 'kataName');
   if (projectsEnabled && !hasProjectColumn) {
     db.exec(`ALTER TABLE lib_threads ADD COLUMN projectId TEXT REFERENCES lib_spaces(id);
       CREATE INDEX IF NOT EXISTS lib_thread_project ON lib_threads(projectId) WHERE projectId IS NOT NULL;`);
     hasProjectColumn = true;
+  }
+  if (projectsEnabled && !hasKataNameColumn) {
+    db.exec('ALTER TABLE lib_spaces ADD COLUMN kataName TEXT');
+    hasKataNameColumn = true;
   }
   const isProject = id => typeof id === 'string' && (id.startsWith('kata-') ||
     Boolean(sql.get`SELECT 1 FROM lib_spaces WHERE id=${id} AND parentId IS NOT NULL`));
@@ -256,16 +261,29 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
       const personal = seesOthers && visibleToOthers ? 'personal' : null;
       const switches = id => id ? space(id) : { seesOthers: true, visibleToOthers: true };
       for (const { id, name, parentId = personal } of rows) {
-        const existing = sql.get`SELECT id, name FROM lib_spaces WHERE id=${id}`;
+        const existing = hasKataNameColumn
+          ? sql.get`SELECT id, name, kataName FROM lib_spaces WHERE id=${id}`
+          : sql.get`SELECT id, name FROM lib_spaces WHERE id=${id}`;
         if (existing) {
-          const prevKata = projects.get(id);
-          if (existing.name !== name && (!prevKata || existing.name === prevKata)) {
+          if (hasKataNameColumn) {
+            const customDisplay = existing.kataName != null && existing.name !== existing.kataName;
+            if (!customDisplay && existing.name !== name) {
+              sql.run`UPDATE lib_spaces SET name=${name}, kataName=${name} WHERE id=${id}`;
+            } else if (existing.kataName !== name) {
+              sql.run`UPDATE lib_spaces SET kataName=${name} WHERE id=${id}`;
+            }
+          } else if (existing.name !== name) {
             sql.run`UPDATE lib_spaces SET name=${name} WHERE id=${id}`;
           }
         } else {
           const folderName = allocateFolderName(name, null);
-          sql.run`INSERT INTO lib_spaces(id,name,folderName,folderCreated,parentId,seesOthers,visibleToOthers) VALUES (${id},${name},${folderName},0,
-            ${parentId},${Number(switches(parentId).seesOthers)},${Number(switches(parentId).visibleToOthers)})`;
+          if (hasKataNameColumn) {
+            sql.run`INSERT INTO lib_spaces(id,name,kataName,folderName,folderCreated,parentId,seesOthers,visibleToOthers) VALUES (${id},${name},${name},${folderName},0,
+              ${parentId},${Number(switches(parentId).seesOthers)},${Number(switches(parentId).visibleToOthers)})`;
+          } else {
+            sql.run`INSERT INTO lib_spaces(id,name,folderName,folderCreated,parentId,seesOthers,visibleToOthers) VALUES (${id},${name},${folderName},0,
+              ${parentId},${Number(switches(parentId).seesOthers)},${Number(switches(parentId).visibleToOthers)})`;
+          }
           insertedIds.push(id);
         }
       }
@@ -288,14 +306,15 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
   // Tasks owns a project's name. Show a completed rename before the next discovery.
   function renameProject(id, name) {
     check(projects.has(id) && valid(name));
-    sql.run`UPDATE lib_spaces SET name=${name} WHERE id=${id}`;
+    if (hasKataNameColumn) sql.run`UPDATE lib_spaces SET name=${name}, kataName=${name} WHERE id=${id}`;
+    else sql.run`UPDATE lib_spaces SET name=${name} WHERE id=${id}`;
     projects.set(id, name);
   }
 
   const validDescription = value => typeof value === 'string' && value.trim().length <= MAX_DESCRIPTION;
 
   function spaceInfo(row) {
-    const { folderCreated: _folderCreated, parentId, ...rest } = row;
+    const { folderCreated: _folderCreated, kataName: _kataName, parentId, ...rest } = row;
     const archived = row.archived || (parentId && sql.get`SELECT archived FROM lib_spaces WHERE id=${parentId}`.archived);
     return { ...rest, ...(parentId && { parentId }), archived: Boolean(archived), seesOthers: Boolean(row.seesOthers),
       ...(projects.has(row.id) && { kataProject: projects.get(row.id) }), visibleToOthers: Boolean(row.visibleToOthers) };
@@ -419,9 +438,15 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
         return space(projectId);
       }
       const folderName = allocateFolderName(trimmed, parent.storageRootId ?? null);
-      sql.run`INSERT INTO lib_spaces(id,name,description,folderName,folderCreated,parentId,storageHostId,storageRootId,seesOthers,visibleToOthers)
-        VALUES (${projectId},${trimmed},${description.trim()},${folderName},0,${parent.id},${parent.storageHostId ?? null},${parent.storageRootId ?? null},
-          ${Number(parent.seesOthers)},${Number(parent.visibleToOthers)})`;
+      if (hasKataNameColumn) {
+        sql.run`INSERT INTO lib_spaces(id,name,kataName,description,folderName,folderCreated,parentId,storageHostId,storageRootId,seesOthers,visibleToOthers)
+          VALUES (${projectId},${trimmed},${kataProject ?? null},${description.trim()},${folderName},0,${parent.id},${parent.storageHostId ?? null},${parent.storageRootId ?? null},
+            ${Number(parent.seesOthers)},${Number(parent.visibleToOthers)})`;
+      } else {
+        sql.run`INSERT INTO lib_spaces(id,name,description,folderName,folderCreated,parentId,storageHostId,storageRootId,seesOthers,visibleToOthers)
+          VALUES (${projectId},${trimmed},${description.trim()},${folderName},0,${parent.id},${parent.storageHostId ?? null},${parent.storageRootId ?? null},
+            ${Number(parent.seesOthers)},${Number(parent.visibleToOthers)})`;
+      }
       if (kataProject) projects.set(projectId, kataProject);
       if (spaceFiles?.enabled) {
         const sp = space(projectId);

@@ -4,7 +4,7 @@ import { applyThreadHistoryPage } from "@seszat/sdk";
 import { viewer } from "../client/hosts.mjs";
 import { excerpt, searchQuery, searchTerms, searchThreads } from "../client/search.mjs";
 import { eventPrefix, expandTranscript, outgoing, ownQueuedMessage, readAttachment, transcript } from "../client/transcript.mjs";
-import { jobRef } from "../shared/file-ref.mjs";
+import { jobRef, retryable, supportsRetry } from "../shared/file-ref.mjs";
 import { answerError } from "../shared/answer.mjs";
 import { fail, granted } from "../shared/seszat.mjs";
 import { ownsThread } from "./lineage.mjs";
@@ -103,7 +103,7 @@ export function createContactReader({ home, lib, conversation, assistant, rest =
     return result;
   }
 
-  async function checkMessage({ threadId, messageId, fileId }, check, s) {
+  async function checkMessage({ threadId, messageId, fileId }, check, s, retry = false) {
     let { projection, historyCursor } = await client.threads.getSnapshot(threadId, { bounded: true });
     check();
     available(projection.thread.id === threadId && !projection.thread.deletedAt && ownsThread(home, projection.thread));
@@ -115,8 +115,12 @@ export function createContactReader({ home, lib, conversation, assistant, rest =
         // Only expand omitted detail for this entry, then apply full transcript visibility rules.
         const entry = await expandTranscript(client, projection, isTargetItem);
         check();
-        const { messages } = transcript(entry, environmentId, viewer(home));
+        const { messages, readOnly } = transcript(entry, environmentId, viewer(home));
         const message = available(messages.find(row => row.id === messageId && row.ref.threadId === threadId));
+        if (retry) {
+          available(!readOnly && !message.eventId);
+          return available(message.files.find(file => file.id === fileId));
+        }
         if (fileId && message.eventId) return conversation.jobFile(threadId, message.eventId, fileId, s);
         if (fileId) available(message.files.some(file => file.id === fileId));
         return;
@@ -132,7 +136,7 @@ export function createContactReader({ home, lib, conversation, assistant, rest =
     }
   }
 
-  async function view(ref, state, { through, older }, check) {
+  async function view(ref, state, { through, older }, check, spaceId) {
     const { threadId } = ref;
     const visited = new Set();
     let loadMore = older;
@@ -158,7 +162,14 @@ export function createContactReader({ home, lib, conversation, assistant, rest =
     // An event run itself has no visible activity. Its say and choice question remain in the projection.
     const { messages, workLog, running, activity, steerRunId, readOnly, archived, title } = transcript(
       { ...projection, runs: projection.runs.filter(run => !run.applicationEvent) }, environmentId, viewer(home));
-    for (const message of messages) message.canReact = false;
+    for (const message of messages) {
+      message.canReact = false;
+      if (!readOnly && supportsRetry(home)) for (const file of message.files ?? []) {
+        if (!retryable(file) || file.ref.threadId !== threadId) continue;
+        file.canRetryDelivery = true;
+        file.ref.spaceId = spaceId;
+      }
+    }
     for (const group of workLog) for (const step of group.entries) step.expandable = false;
     return { ref, title, messages, workLog, requests: questions(projection), lastMessageAt: messages.at(-1)?.createdAt,
       running, activity, steerRunId, readOnly, archived, hasOlder: !!state.historyCursor, presence: contactPresence(projection) };
@@ -197,6 +208,17 @@ export function createContactReader({ home, lib, conversation, assistant, rest =
         (ref ? live?.environmentId === environmentId && live.threadId === ref.threadId : !live));
       if (fileId) available(entry.messages[0]?.files.some(f => f.id === fileId && !f.missing));
       return { ref: archived, spaceId: s, contact: true };
+    }
+    if (method === "retryFileDelivery") {
+      check();
+      const { messageId, fileId } = params.ref;
+      const file = await checkMessage({ ...ref, messageId, fileId }, check, s, true);
+      check();
+      available(supportsRetry(home) && retryable(file) && file.delivery.operationId === params.operationId);
+      const result = await client.rpc("attachments.retryDelivery", { threadId: ref.threadId, operationId: params.operationId }, signal);
+      check();
+      if (result?.ok !== true) fail(502, "Tet did not confirm the retry.");
+      return { ok: true };
     }
     if (params.ref !== undefined || params.threadId !== undefined || params.environmentId !== undefined) {
       fail(400, "Invalid Tet request.");
@@ -331,7 +353,7 @@ export function createContactReader({ home, lib, conversation, assistant, rest =
         check();
         const { thread } = state.projection;
         available(thread.id === threadId && !thread.deletedAt);
-        const data = await view(ref, state, params, check);
+        const data = await view(ref, state, params, check, s);
         const version = createHash("sha256").update(JSON.stringify(data)).digest("base64url");
         if (version !== after || older) return { ...data, version };
       }

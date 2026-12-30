@@ -256,6 +256,16 @@ export function Composer({ ref, state, pro, history, sent, preview, onPoint, jum
   function removeFile(file) {
     change({ files: files.filter(f => f.id !== file.id) });
   }
+  function attachRevision({ spaceId, itemId, revisionId, name }) {
+    if (!canAttachRevision || spaceId !== destination.spaceId || !itemId || !revisionId || !name ||
+        blocked || submitting.current || adding) return false;
+    const current = latest.current.files ?? [];
+    if (!current.some(f => f.revision?.revisionId === revisionId && f.revision.itemId === itemId && f.revision.spaceId === spaceId))
+      change({ files: [...current, { id: crypto.randomUUID(), name, mime: "application/octet-stream",
+        revision: { spaceId, itemId, revisionId } }] });
+    focus();
+    return true;
+  }
   async function chooseRevision() {
     const items = await request("library");
     const choices = el("div", "stack");
@@ -266,10 +276,8 @@ export function Composer({ ref, state, pro, history, sent, preview, onPoint, jum
         const revision = { itemId: item.id, revisionId: version.id, spaceId: item.spaceId };
         choices.append(button(name, () => {
           box.close();
-          const current = latest.current.files ?? [];
-          if (!current.some(f => f.revision?.revisionId === version.id && f.revision.itemId === item.id))
-            change({ files: [...current, { id: crypto.randomUUID(), name, mime: "application/octet-stream", revision }] });
-          focus();
+          if (!attachRevision({ ...revision, name }))
+            flash(t("Couldn’t attach this version.", "Nie udało się dołączyć tej wersji."));
         }, "choice"));
       }
     }
@@ -427,6 +435,7 @@ export function Composer({ ref, state, pro, history, sent, preview, onPoint, jum
       flushDraft();
       return request("switchComputer", { environmentId });
     },
+    attachRevision,
     askFile(path, fromDisk) {
       const file = JSON.stringify(path);
       const message = fromDisk ? t("Please attach the current version of " + file + ".",

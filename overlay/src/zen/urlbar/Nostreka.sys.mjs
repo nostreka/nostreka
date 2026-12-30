@@ -1526,7 +1526,7 @@ async function handle(entry, method, params, current = () => valid(entry)) {
       view.taskSource = task?.source;
       return task;
     }
-    if (method.startsWith("spaceFiles") || ["library", "previewSaved", "spaceTasks", "spaceDocuments", "spaceTopics", "editSpaceTopics", "spaceDecisions", "documentDecisions", "projectTasks", "projectDocuments", "resolveTaskProposal", "documentLinks", "citedSource", "taskBoard", "createTask", "changeTasks", "answerTask", "caretaker", "delivery", "frictionReports"].includes(method))
+    if (method.startsWith("spaceFiles") || ["library", "previewSaved", "savedChunk", "spaceTasks", "spaceDocuments", "spaceTopics", "editSpaceTopics", "spaceDecisions", "documentDecisions", "projectTasks", "projectDocuments", "resolveTaskProposal", "documentLinks", "citedSource", "taskBoard", "createTask", "changeTasks", "answerTask", "caretaker", "delivery", "frictionReports"].includes(method))
       return call(method, params);
     if (method === "openTet" && view.mode === "space") {
       const target = params.spaceId && listedSpace(params.spaceId) ? params.spaceId : spaceId;
@@ -1954,7 +1954,7 @@ async function handle(entry, method, params, current = () => valid(entry)) {
       push(entry, { type: "state", state: await ready(entry) });
       return;
     }
-    case "checkProviders": case "previewFile": case "readThreadResource": case "inspectThread": case "changePermissions": case "devLink": case "editQueued": case "promoteQueued": case "resumeQueue": case "refreshPullRequests": case "workDetail": case "waitingRequests":
+    case "checkProviders": case "previewFile": case "readThreadResource": case "inspectThread": case "changePermissions": case "devLink": case "editQueued": case "promoteQueued": case "resumeQueue": case "refreshPullRequests": case "retryFileDelivery": case "savedChunk": case "workDetail": case "waitingRequests":
     case "spaceStorageStatus": case "setSpaceStorage": case "recreateSpaceFolder":
     case "resolveIntegrationAction":
     case "searchSettings": case "memoryPages": case "contactMemory": case "reminders": case "watches": case "changeReminder": case "quietHours": case "backgroundSettings": case "autonomySettings": case "tetModel":

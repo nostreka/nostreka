@@ -151,6 +151,12 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
         ...file, ...JSON.parse(publication), ...noticeRef(threadId, file.eventId, file, s), ...(publishedHeight && { publishedHeight, version }),
       }));
   }
+  // The cached report can predate the retry. A newer refusal or confirmation still wins in receipt().
+  function retried({ threadId, messageId, fileId }, operationId) {
+    sql.run`UPDATE tet_job_publications SET publication=json_set(publication,'$.delivery',json_object('operationId',${operationId},'state','pending'))
+      WHERE threadId=${threadId} AND eventId=${messageId} AND id=${fileId} AND publication->>'$.delivery.operationId'=${operationId}
+        AND publication->>'$.delivery.state'='failed'`;
+  }
   // A matter's result copies go with the matter.
   function forgetFiles(prefix) {
     sql.run`DELETE FROM tet_job_files WHERE substr(eventId,1,${prefix.length})=${prefix}`;
@@ -562,5 +568,5 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
     await stopWork(host, ref.threadId, current, commandId);
     changed();
   }
-  return { contact, hasPost, personPost, storeFile, storeNotice, jobFiles, jobFile, forgetFiles, isContact, history, prior, prepare, outcome, submit, answer, withdraw, deliver, adopt, job, jobs, control };
+  return { contact, hasPost, personPost, storeFile, storeNotice, jobFiles, jobFile, retried, forgetFiles, isContact, history, prior, prepare, outcome, submit, answer, withdraw, deliver, adopt, job, jobs, control };
 }

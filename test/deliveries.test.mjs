@@ -307,7 +307,17 @@ test("a result over the attachment limit is read from storage on a second device
   const { stream } = await w.link(false).libraryRead(ticket, {});
   const read = createHash("sha256");
   for await (const part of stream) read.update(part);
-  assert.equal(read.digest("hex"), hash.digest("hex"));
+  const expected = hash.digest("hex");
+  assert.equal(read.digest("hex"), expected);
+  w.outbox.close();
+  // Node 24 in CI lacks the browser's base64 decoder.
+  Uint8Array.fromBase64 ??= data => new Uint8Array(Buffer.from(data, "base64"));
+  const { savedDownload } = await import("../client/view/saved-download.js");
+  const download = offset => w.deliveries.savedChunk("personal", { id: itemId, versionId: revisionId, offset });
+  const blob = await savedDownload(download);
+  assert.equal(blob.size, result.size);
+  assert.equal(sha(Buffer.from(await blob.arrayBuffer())), expected);
+  await assert.rejects(savedDownload(async () => ({ ...await download(0), size: 512 * 1024 })), /verification/);
 });
 
 test("a cached group learns about a late conflict and keeps the other confirmed result", async t => {
@@ -413,6 +423,35 @@ test("a repeated older request answers with its own version and never undoes a n
   assert.equal((await w.deliveries.call({ op: "commit", ...other })).reason, "deleted");
   await w.capture("operation-5", Buffer.from("four"), { itemId: base.itemId, baseRevisionId: current });
   assert.equal((await w.settled("operation-5")).version, 4);
+});
+
+test("after restart retry only one failed file and read its exact version without the producer", async t => {
+  const w = world(t);
+  const first = Buffer.from("already saved");
+  await w.capture("operation-a", first);
+  const kept = await w.settled("operation-a");
+  w.before = p => { if (p.op === "commit") w.hidden = true; };
+  const content = Buffer.alloc(512 * 1024 + 17, 81);
+  await w.capture("operation-b", content);
+  assert.equal((await w.settled("operation-b", "failed")).reason, "access");
+  w.before = null;
+  await w.capture("operation-c", Buffer.from("leave me"));
+  await w.settled("operation-c", "failed");
+  w.lib.spaceFiles.close();
+  w.startHome();
+  w.startOutbox();
+  await w.outbox.retry("operation-b", me);
+  const { fileRef: { itemId: id, revisionId: versionId } } = await w.settled("operation-b");
+  assert.equal((await w.outbox.status("operation-c", me)).state, "failed");
+  w.outbox.close();
+  assert.equal(w.rows().length, 2);
+  assert.deepEqual(await bytesOf(w, kept), first);
+  const read = offset => w.deliveries.savedChunk("personal", { id, versionId, offset });
+  const a = await read(0), b = await read(512 * 1024);
+  assert.equal(a.sha256, sha(content));
+  assert.deepEqual(Buffer.concat([a, b].map(part => Buffer.from(part.base64, "base64"))), content);
+  await assert.rejects(read(-1), { status: 400 });
+  await assert.rejects(w.deliveries.savedChunk("other", { id, versionId, offset: 0 }), { status: 404 });
 });
 
 test("access lost during the transfer or the last check leaves only the sender's copy", async t => {

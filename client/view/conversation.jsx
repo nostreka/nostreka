@@ -628,6 +628,7 @@ function Conversation({ ref, state }) {
       else if (!container.current.querySelector("footer .answering")) composer.current?.focus();
     },
     draft(next) { composer.current?.replace(next); },
+    attachRevision(selection) { return composer.current?.attachRevision(selection) ?? false; },
     comment,
     flushDraft() { composer.current?.flushDraft(); },
     draftStatus() { return recipient ? null : composer.current?.draftStatus(); },

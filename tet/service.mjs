@@ -32,8 +32,9 @@ import { createDynamicHelpers } from "./dynamic-helpers.mjs";
 import { createContactReader } from "./contact.mjs";
 import { createConversations, memoryContext } from "./conversations.mjs";
 import { watchRepositories } from "../connect/thread-repositories.mjs";
+import { canRetryJob, retryJobDelivery } from "./retry-delivery.mjs";
 import { presentJobResult } from "./jobs.mjs";
-import { catalogRef, fileRefVersion, legacyRef } from "../shared/file-ref.mjs";
+import { catalogRef, fileRefVersion, legacyRef, retryable } from "../shared/file-ref.mjs";
 import { parallel } from "../shared/parallel.mjs";
 import { changedParts } from "../shared/parts.mjs";
 import { heldProjects } from "../shared/spaces.mjs";
@@ -1960,21 +1961,39 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
         if (kind !== "tet") requireWorker(contactOnly);
         return prepare ? conversation.prepare(s, p) : conversation.outcome(s, p, signal);
       }
+      case "retryFileDelivery": {
+        const { ref } = p;
+        available(home.ready && ref?.source === "seszat" && conversation.isContact(ref) &&
+          typeof ref.messageId === "string" && !!ref.messageId && typeof ref.fileId === "string" && !!ref.fileId);
+        try {
+          if (!ref.fileId.startsWith("job-")) return await readContact(method, space, p, signal);
+          const { matters } = assistant.background.contactWork(visibleMatter);
+          const result = available(await retryJobDelivery({ home, work, conversation, deliveries }, matters, p, signal));
+          if (result.ok !== true) fail(502, "The work host did not confirm the retry.");
+          return { ok: true };
+        } finally { changed(); }
+      }
       case "contactWork": {
         const { targetThreadId, eventIds } = p;
         const ref = available(conversation.contact());
         available(home.ready && ref.threadId === targetThreadId && Array.isArray(eventIds));
-        const work = assistant.background.contactWork(visibleMatter);
+        const cards = assistant.background.contactWork(visibleMatter);
         // Resolve files only for results the home made visible, never for a client-supplied matter ID.
         const legacy = eventIds.filter(id => typeof id === "string" && !id.startsWith("matter/"));
-        const results = work.matters.flatMap(m => [m, ...(m.replies ?? [])]).filter(item => item.result);
+        const results = cards.matters.flatMap(m => [m, ...(m.replies ?? [])]).filter(item => item.result);
         const files = Map.groupBy(conversation.jobFiles(targetThreadId, results.map(item => item.result)), f => f.eventId);
-        for (const matter of work.matters) {
+        for (const matter of cards.matters) {
           for (const item of [matter, ...(matter.replies ?? [])]) {
-            if (item.result) presentJobResult(item, matter, files.get(item.result) ?? [], deliveries);
+            if (!item.result) continue;
+            presentJobResult(item, matter, files.get(item.result) ?? [], deliveries);
+            for (const file of item.files) {
+              if (!retryable(file) || !canRetryJob(home, work, matter.thread)) continue;
+              file.canRetryDelivery = true;
+              file.ref = { ...ref, messageId: item.result, fileId: file.id, spaceId: matter.spaceId };
+            }
           }
         }
-        return { ...work, files: conversation.jobFiles(targetThreadId, legacy, s) };
+        return { ...cards, files: conversation.jobFiles(targetThreadId, legacy, s) };
       }
       case "contact": case "contactFile": case "contactSearch": case "stopTet": return readContact(method, space, p, signal);
       case "finishHandoff": {
@@ -2043,7 +2062,7 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
             ...(closed && { closed }), ...(accept && { accept }) }];
         };
         return changedParts({ owner, homeEnvironmentId: contactId, tetOnly: contactOnly, postCheckpoints: true, tetQuestions: true, continuationsFollow: true, fileRefVersion,
-          ...(deliveries && { fileDeliveryVersion: 1 }), spaces, handoffs, assignments, history, files,
+          ...(deliveries && { fileDeliveryVersion: 1, savedChunkVersion: 1 }), spaces, handoffs, assignments, history, files,
           defaultStorageHostId: lib.spaceFiles?.getDefaultBinding().storageHostId,
           canManageStorage: ownerRequest, guidanceSync: ownerRequest && work.syncOptions()
             ? { ...work.syncOptions(), synced: assistant.hostSyncs() } : undefined,
@@ -2130,6 +2149,7 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
       }
       case "library": return catalog.library(s);
       case "openFile": return catalog.file(s, p.ref);
+      case "savedChunk": return available(deliveries).savedChunk(s, p);
       case "openSaved": return catalog.document(s, p.id, p.versionId);
       case "createSpace": return modified(await createSpace(p));
       case "editSpace": return modified(lib.updateSpace(p.id, p));

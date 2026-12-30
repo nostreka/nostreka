@@ -1019,6 +1019,17 @@ The owner's devices delete files with these methods of the home. A device lists 
 - A version saved with **Save this version to Files** has its own copy and stays.
 - The next export drops a deleted attachment from its conversation. Earlier snapshots of the backup folder still have it. Content deleted for good stays in the library folder until no recovery point needs it.
 
+#### Automatic history backfill
+
+With `library.rootId` configured, the home imports attachments from archived and imported conversations in its live catalog and from Tet’s job results and notices. Backup sources are excluded. It checks access and deletion again before committing each version. The single Tet thread can span Spaces, so each post needs its own Space assignment.
+
+Each updated Seszat host waits for `GET /files/deliveries?history=1` to return both `enabled: true` and `history: true`. It processes up to 32 conversations per batch, including archived and settled ones. It sends `history=1`, the original `attachmentId` and the message ID when available. Retries reuse the same operation as a live delivery. A returning host resumes automatically. Earlier hosts can keep serving messages until updated.
+
+- Tet can start a document from a worker’s cached copy only when the copy identifies version 1. Later and unnumbered copies count as pending until the worker supplies the version history. If Tet loses access to its copy, it releases the pending transfer so the worker can still deliver an authorized original.
+- Read the home’s counts in `spaceStorageStatus.backfill` or `libraryBackfillStatus` as the owner. `counts` covers the home’s sources, `waitingHosts` names storage hosts with pending work and `deliveries` counts all delivery operations, including live ones.
+- Check **File history coverage** in each Seszat host log for imported, pending, unavailable and excluded files and the number of unchecked conversations. Counts overlap when Tet has a copy of a worker’s result. An absent host has unknown coverage.
+- The import follows explicit version links and keeps unrelated files separate even when names match. Original messages, saved statements and existing links stay in place. It never follows ordinary links, scans `~/keep` or reads backup folders.
+
 To stop, remove `library` and keep `libraryRoots`. New files are refused and waiting ones stay on their computers. Confirmed versions stay in the catalog, but opening them needs the setting again.
 
 ### Ideas from Tet

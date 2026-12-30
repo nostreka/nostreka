@@ -15,9 +15,10 @@ import { createDeliveryOutbox } from "../build/seszat/shared/delivery-outbox.mjs
 import { guidanceGrant } from "../build/seszat/shared/guidance.mjs";
 import { serveStorage, storageClient } from "../build/seszat/shared/storage-protocol.mjs";
 import { createStorageStore } from "../build/seszat/storage/store.mjs";
-import { createConversations } from "../build/seszat/tet/conversations.mjs";
 import { createDeliveries } from "../build/seszat/tet/deliveries.mjs";
 import { createLibrary } from "../build/seszat/tet/library.mjs";
+import { createConversations } from "../build/seszat/tet/conversations.mjs";
+import { createHistoryBackfill } from "../build/seszat/tet/history-backfill.mjs";
 import { createHome } from "../build/seszat/tet/service.mjs";
 
 const tempRoot = fs.mkdtempSync(join(tmpdir(), "nostreka-deliveries-"));
@@ -124,6 +125,99 @@ function world(t, { fs: fsImpl, local = false } = {}) {
 }
 
 const bytesOf = async (w, { fileRef }) => w.deliveries.bytes(w.lib.item("personal", fileRef.itemId, fileRef.revisionId));
+
+function workerHistory(w) {
+  const conversation = createConversations(w.db, { lib: w.lib, home: { environmentId: "home" } });
+  const worker = { source: "seszat", environmentId: "laptop", threadId: thread };
+  w.lib.assign(worker, "personal");
+  w.db.exec("CREATE TABLE tet_matters(id TEXT PRIMARY KEY, spaceId TEXT, data TEXT)");
+  w.db.prepare("INSERT INTO tet_matters VALUES ('task','personal',?)").run(JSON.stringify({ work: { ref: worker } }));
+  const history = createHistoryBackfill(w.db, { homeEnvironmentId: "home", lib: w.lib, deliveries: w.deliveries });
+  return { conversation, worker, history };
+}
+
+for (const format of ["HTML", "legacy HTML", "PDF", "legacy PDF"]) for (const first of ["Tet", "worker"])
+test(`${format} history stays one document when ${first} gets there first`, async t => {
+  const w = world(t, { local: true });
+  const { conversation, worker, history } = workerHistory(w);
+  const ext = format.endsWith("PDF") ? "pdf" : "html";
+  const mime = ext === "pdf" ? "application/pdf" : "text/html";
+  const numbered = !format.startsWith("legacy");
+  const documentId = thread + "-11111111-2222-3333-4444-555555555551-" + ext;
+  const pages = [1, 2].map(version => {
+    const id = thread + "-11111111-2222-3333-4444-55555555555" + version + "-" + ext;
+    const bytes = Buffer.from("body-" + version);
+    const name = "page-" + version + "." + ext;
+    conversation.storeFile("contact", "matter/task/" + version, {
+      id, name, mime, base64: bytes.toString("base64"),
+      ...(format === "HTML" && { publishedHeight: 300, version }),
+      ...(format === "PDF" && { documentId, version, ...(version === 2 && { revisionOf: documentId }) }),
+    }, worker);
+    return { bytes, input: { history: "1", attachmentId: id, name, mime } };
+  });
+  if (first === "Tet") {
+    const { counts } = await history.runOnce();
+    assert.equal(counts.pending, numbered ? 1 : 2);
+    assert.equal(w.rows().length, numbered ? 1 : 0);
+  }
+  await w.capture("worker-1", pages[0].bytes, pages[0].input);
+  await w.settled("worker-1");
+  w.startOutbox();
+  const base = (await w.outbox.status("worker-1", me)).fileRef;
+  await w.capture("worker-2", pages[1].bytes, { ...pages[1].input, itemId: base.itemId, baseRevisionId: base.revisionId });
+  const updated = await w.settled("worker-2");
+  assert.equal((await history.runOnce()).counts.imported, 2);
+  assert.deepEqual(w.rows().map(row => [row.id, row.version]), [[base.itemId, 1], [base.itemId, 2]]);
+  w.hidden = true;
+  assert.equal((await w.outbox.status("worker-1", me)).reason, "access");
+  w.hidden = false;
+  w.deliveries.trash.remove("personal", { id: base.itemId, revisionId: updated.fileRef.revisionId });
+  assert.equal((await w.outbox.status("worker-1", me)).reason, "deleted");
+});
+
+test("forgetting a pending Tet copy lets keep finish when storage returns", async t => {
+  const w = world(t);
+  const { conversation, worker, history } = workerHistory(w);
+  const id = thread + "-11111111-2222-3333-4444-555555555551-html";
+  const bytes = Buffer.from("body");
+  const file = { name: "page.html", mime: "text/html" };
+  conversation.storeFile("contact", "matter/task/1", {
+    ...file, id, publishedHeight: 300, version: 1, base64: bytes.toString("base64"),
+  }, worker);
+  w.storageAway = true;
+  assert.equal((await history.runOnce()).deliveries.pending, 1);
+  await w.outbox.keep(id, file, me, [bytes]);
+  conversation.forgetFiles("matter/task/");
+  w.gone.add(thread);
+  w.storageAway = false;
+  assert.equal((await history.runOnce()).counts.deleted, 1);
+  await w.outbox.wake();
+  await until(() => w.kept() === 0);
+  assert.equal(w.rows().length, 1);
+  assert.equal(history.status().deliveries.pending, 0);
+  assert.equal(w.lib.fileHidden("laptop", id), false);
+});
+
+test("history keeps the source on restart and checks again after storage accepts the bytes", async t => {
+  const w = world(t);
+  const input = { history: "1", attachmentId: "old-pdf", messageId: "async-answer:question" };
+  const id = "history-1";
+  w.storageAway = true;
+  await w.capture(id, Buffer.from("data"), input);
+  await w.outbox.close();
+  w.startOutbox();
+  w.storageAway = false;
+  const checks = [];
+  w.before = p => { if (p.op === "commit") checks.push([p.historyId, p.messageId]); };
+  await w.outbox.wake();
+  await w.settled(id);
+  await w.outbox.status(id, me);
+  assert.ok(checks.length >= 2);
+  for (const pair of checks) assert.deepEqual(pair, [input.attachmentId, input.messageId]);
+  assert.equal(w.rows().length, 1);
+  w.hidden = true;
+  assert.equal((await w.outbox.status(id, me)).reason, "access");
+});
 
 test("a confirmed version is readable after its computer is gone, and old versions stay as they were", async t => {
   const w = world(t);
@@ -587,6 +681,7 @@ test("a paired computer hands a file over and another conversation reads that ve
   t.after(() => server.close());
   const ask = (path, init, as = thread) => fetch(`http://127.0.0.1:${server.address().port}/files/${path}`, { ...init, headers: { "x-seszat-thread-id": as } });
   const bytes = randomBytes(5 * 1024 * 1024 + 3);
+  assert.deepEqual(await (await ask("deliveries?history=1")).json(), { enabled: true, history: true });
   assert.deepEqual(await (await ask("deliveries")).json(), { enabled: true, deliveries: [] });
   const query = new URLSearchParams({ name: "Zażółć.xlsx", mime: "application/vnd.ms-excel" });
   assert.equal((await (await ask(`deliveries/operation-1?${query}`, { method: "PUT", body: bytes })).json()).state, "pending");

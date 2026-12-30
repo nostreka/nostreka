@@ -6,6 +6,7 @@ import { readHosts } from "../shared/transport.mjs";
 import { belongsToThread, outgoing, replySelection } from "../client/transcript.mjs";
 import { listThreads } from "./lineage.mjs";
 import { available } from "./catalog.mjs";
+import { jobSourceKey } from "./history-ids.mjs";
 import { adoptWork, jobRows, jobSummary, reportSchema, settledJob, settleWork, stopWork, workBrief, workPublication, workResult, writeWork, writtenMessage } from "./jobs.mjs";
 
 export function memoryContext({ answer, citations, gaps }) {
@@ -139,12 +140,14 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
     return jobRef(post?.spaceId, eventId, file);
   }
   // The person deleted this file from the library. Tet's copy keeps its attachment ID behind a prefix.
-  const deleted = id => id.startsWith("job-") && lib?.fileHidden?.(null, id.slice(4));
+  // Integration image IDs repeat, so the library knows each of those copies by its notice as well.
+  const deleted = (threadId, eventId, id) => id.startsWith("job-") && (lib?.fileHidden?.(null, id.slice(4)) ||
+    (eventId.startsWith("integration/") && lib?.fileHidden?.(home.environmentId, jobSourceKey(threadId, eventId, id))));
   function jobFiles(threadId, eventIds, s) {
     const shown = eventIds.filter(id => !hidden(s, threadId, id));
     return sql.all`SELECT eventId,id,name,mime,publishedHeight,version,publication FROM tet_job_files LEFT JOIN tet_job_publications USING(threadId,eventId,id) WHERE threadId=${threadId}
       AND eventId IN (SELECT value FROM json_each(${JSON.stringify(shown)})) ORDER BY tet_job_files.rowid`
-      .filter(file => !deleted(file.id)).map(({ publishedHeight, version, publication, ...file }) => ({
+      .filter(file => !deleted(threadId, file.eventId, file.id)).map(({ publishedHeight, version, publication, ...file }) => ({
         ...file, ...JSON.parse(publication), ...noticeRef(threadId, file.eventId, file, s), ...(publishedHeight && { publishedHeight, version }),
       }));
   }
@@ -153,7 +156,7 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
     sql.run`DELETE FROM tet_job_files WHERE substr(eventId,1,${prefix.length})=${prefix}`;
   }
   function jobFile(threadId, eventId, fileId, s) {
-    if (hidden(s, threadId, eventId) || deleted(fileId)) available(null);
+    if (hidden(s, threadId, eventId) || deleted(threadId, eventId, fileId)) available(null);
     const { id, name, mime, bytes, publishedHeight, version, publication } = available(sql.get`SELECT * FROM tet_job_files LEFT JOIN tet_job_publications USING(threadId,eventId,id)
       WHERE threadId=${threadId} AND eventId=${eventId} AND id=${fileId}`);
     const published = JSON.parse(publication);

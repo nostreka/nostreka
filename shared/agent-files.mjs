@@ -812,6 +812,12 @@ export async function handleAgentFilesHttp(request, response, backend, { signal 
       const { deliveries } = backend;
       if (!deliveries) fail(404, "Files from conversations are not kept here yet.");
       const [, id, again] = delivery;
+      // A cached enablement is enough for new sends, but never start a historical
+      // scan until both the bridge and home understand attachment tombstones.
+      if (!id && request.method === "GET" && url.searchParams.get("history") === "1") {
+        const support = await backend.callHome("spaceFilesDelivery", { op: "support", history: true }, signal);
+        return sendJson(response, 200, { enabled: !!support.enabled, history: support.history === true });
+      }
       if (!id && request.method === "GET")
         return sendJson(response, 200, { enabled: await deliveries.support(signal), deliveries: await deliveries.list(ctx) });
       if (again && request.method === "POST") return sendJson(response, 200, await deliveries.retry(id, ctx, signal));

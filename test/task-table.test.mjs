@@ -443,3 +443,39 @@ test("leaving sends the card answer synchronously and the queue never loses its 
   await click;
   assert.equal(page.sent.length, 2);
 });
+
+test("a case consultation links to the owner separately from the worker", async t => {
+  const { details } = await import("../client/view/project.js");
+  const item = task("case", 1, { stage: "waiting", consulting: true, caseOwner: "owner", threadIds: ["worker"] });
+  const calls = [];
+  const receive = ({ detail }) => {
+    const { method, requestId, params } = JSON.parse(detail).message;
+    calls.push([method, params]);
+    const value = method === "projectTasks" ? item : method === "taskThreads" ?
+      params.ids.map(threadId => ({ threadId, title: threadId, environmentId: "pc" })) : {};
+    window.dispatchEvent(new CustomEvent("WebChannelMessageToContent", { detail: { id: "nostreka", message: { requestId, value } } }));
+  };
+  window.addEventListener("WebChannelMessageToChrome", receive);
+  t.after(() => window.removeEventListener("WebChannelMessageToChrome", receive));
+  const before = document;
+  globalThis.document = { ...before, querySelector() {}, body: node("body"), createElement: tag => Object.assign(node(tag), { showModal() {} }) };
+  t.after(() => { globalThis.document = before; });
+  const box = await details(item, () => true, () => {}, {});
+  assert.equal(box.querySelector(".task-stage").children.at(-1).data, "Waiting for case owner");
+  const links = box.querySelectorAll(".task-thread");
+  assert.deepEqual(links.map(link => link.querySelector("span").children[0].data), ["worker", "Case owner: owner"]);
+  await links[1].click();
+  assert.equal(calls.at(-1)[0], "openTaskThread");
+  assert.equal(calls.at(-1)[1].threadId, "owner");
+});
+
+test("an inherited pause cannot be lifted on the child or in a bulk edit", async () => {
+  const { changesFor } = await import("../client/view/task-list.js");
+  const child = task("child", 1, { stage: "paused", paused: true, inheritedPause: true });
+  const parent = task("parent", 1, { stage: "paused", paused: true });
+  const flags = item => taskWork(item, { changed() {} }).querySelectorAll("input").filter(input => input.type === "checkbox");
+  assert.equal(flags(child).length, flags(parent).length - 1);
+  const { changes, undo } = changesFor([child, parent], { paused: false, deep: true });
+  assert.deepEqual(changes.map(row => row.set), [{ deep: true }, { paused: false, deep: true }]);
+  assert.deepEqual(undo.map(row => row.set), [{ deep: false }, { paused: true, deep: false }]);
+});

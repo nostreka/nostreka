@@ -25,7 +25,7 @@ async function open(t) {
   const daemon = await startTasksDaemon({ dir });
   const db = new DatabaseSync(join(dir, "home.sqlite"));
   t.after(async () => { db.close(); await daemon.close(); fs.rmSync(dir, { recursive: true, force: true }); });
-  const tasks = createTasksClient(daemon.endpoint), kata = createKata(tasks);
+  const tasks = createTasksClient(daemon.endpoint), kata = createKata(tasks, () => true);
   const { project } = (await tasks.request("POST", "/api/v1/projects", { body: { name: "app", actor: "agent" } })).data;
   const issues = `/api/v1/projects/${project.id}/issues`;
   const { short_id: ref } = (await tasks.request("POST", issues, { body: { title: "Faster", actor: "agent" } })).data.issue;
@@ -44,7 +44,7 @@ async function open(t) {
       await world.during?.();
       return row;
     } });
-  return { app, clock, host, world, grants, work, home,
+  return { app, clock, host, world, grants, work, home, tasks, issues, ref,
     allow: (more = {}, space = work) => grants.add(space, { repository, base: "main", environmentId: "host", accountId: "1", actions: ["merge"], ...more }, t.signal),
     hand(more) { clock.now += 1000; return handovers.handOverPull(work, { pull: url, head, task: "app#" + ref, environmentId: "host", threadId: "author", ...more }, t.signal); },
     may: async more => {
@@ -73,6 +73,23 @@ test("a consent covers its own action, branch and only what is handed over after
   grants.change(work, { id, action: "retry", on: true });
   assert.equal(await may({ action: "retry" }), "manual");
   assert.equal(await may(), true);
+});
+
+test("pausing a case holds its handed-over part until the case resumes", async t => {
+  const { hand, may, allow, tasks, issues, ref, grants } = await open(t);
+  const { issue } = (await tasks.request("POST", issues, { body: { title: "Plan", actor: "agent" } })).data;
+  await tasks.request("POST", `${issues}/${ref}/links`, { body: { actor: "agent", type: "parent", to_ref: issue.short_id } });
+  const pause = paused => tasks.request("POST", `${issues}/${issue.short_id}/metadata`,
+    { body: { actor: "owner", patch: { "nostreka.paused": paused } } });
+  await allow();
+  await hand();
+  assert.equal(await may(), true);
+  await pause(true);
+  assert.equal(await may(), "on-hold");
+  assert.equal(await grants.holds({ tasks: [{ ref }] }, t.signal, true), "paused");
+  await pause(false);
+  assert.equal(await may(), true);
+  assert.equal(await grants.holds({ tasks: [{ ref }] }, t.signal, true), undefined);
 });
 
 // Catches a delayed action that goes on after the person took the consent back, or put the task on hold.

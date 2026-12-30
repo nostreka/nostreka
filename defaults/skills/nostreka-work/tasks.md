@@ -64,6 +64,40 @@ able to check that as cheaply later. Close those with evidence and correct
 the ones whose facts changed. Leave out tickets that are paused. On one that
 somebody else has claimed, leave a comment instead.
 
+## The conversation that leads a case
+
+In a Space with a caretaker, a task created in conversation with the person
+keeps that conversation in `nostreka.caseOwner`. Creating a task sends no
+message. For several tasks about one goal, create their parent in that
+conversation and link the parts with `--parent`. Keep the goal in the
+person's words on the parent. Read it and its decisions before working.
+A pause on any ancestor pauses this part too.
+
+Decide ordinary details yourself. If a choice affects another part,
+contradicts an agreement or depends on what the person meant, consult the
+case owner once. Save the question and your recommendation first:
+
+```json
+{"state":"waiting","consulting":true,"text":"Question and alternatives","next":"Recommendation and reason","at":"<UTC time>"}
+```
+
+Call `seszat_thread_send` with the owner's `environmentId` and `threadId`,
+the task reference, question, alternatives, recommendation and your own
+return address. The home sends nothing for you. The reply resumes your
+thread. Set `working` and continue. After an hour of silence the caretaker
+resumes you to follow your recommendation. Silence never settles `product`
+or `reserved`. Change course for a late reply only if it shows harm or a
+conflict with the person's words.
+
+When you lead the case, reread the parent's goal and decisions on every
+consultation. Record the choice, reason and who decided in
+`nostreka.decisions` on the parent. Reply directly with `seszat_thread_send`.
+Your answer is advice, never the person's consent or an `answered` state.
+Bring related product choices to the person together. Keep independent
+ones separate. If the conversation has closed, the worker asks the person
+directly under the usual rules. When all parts close, check the original
+goal before closing the parent.
+
 ## Show how the work stands
 
 The person follows the work on the task board, without reading comments.
@@ -97,7 +131,7 @@ ntsk --project <project> meta set <ref> nostreka.now --json-value \
   Preserve existing entries when setting the list, for example
   `ntsk meta set <ref> nostreka.waitForLive --json-value '["<uid>"]'`.
   Those links wait for closure or a delivered result in `live` or `accept`.
-  Every other wait needs `wakeAt` or a pull request on its way.
+  A consultation has its own one-hour wake. Every other wait needs `wakeAt` or a pull request on its way.
 - Decide yourself and say in `text` what you chose. Do yourself what your
   tools can do. Choose the simplest full solution. Take half of one only when
   you write on the task why the full one is out and when the subject comes

@@ -1736,11 +1736,13 @@ export function createSpaceFiles(db, options = {}) {
     const mime = mimeForPath(relPath);
     if (dataless) {
       if (pre?.moved || !existing || existing.deleted || !existing.dataless || existing.diskMtimeNs !== stamp || existing.diskSize !== size) {
-        const itemId = existing && !existing.deleted ? existing.itemId : randomUUID();
+        // Keep the last known revision for recovery. Only matching hydrated bytes can confirm it.
+        const known = existing && !existing.deleted ? existing : null;
+        const itemId = known?.itemId ?? randomUUID();
         sql.run`INSERT INTO lib_space_files(spaceId, relPath, itemId, revisionId, diskMtimeNs, diskSize, sha256, mime, kind, searchable, dataless, words, updatedAt, deleted, changeSeq)
-          VALUES (${space.id}, ${relPath}, ${itemId}, ${extRevision(st)}, ${stamp}, ${size}, NULL, ${mime}, 'document', 'name', 1, '', ${timestamp}, 0, ${bumpSeq()})
+          VALUES (${space.id}, ${relPath}, ${itemId}, ${known?.revisionId ?? extRevision(st)}, ${stamp}, ${size}, ${known?.sha256 ?? null}, ${mime}, 'document', 'name', 1, '', ${timestamp}, 0, ${bumpSeq()})
           ON CONFLICT(spaceId, relPath) DO UPDATE SET itemId=excluded.itemId, revisionId=excluded.revisionId, diskMtimeNs=excluded.diskMtimeNs,
-            diskSize=excluded.diskSize, sha256=NULL, mime=excluded.mime, dataless=1, words='', updatedAt=excluded.updatedAt,
+            diskSize=excluded.diskSize, sha256=excluded.sha256, mime=excluded.mime, dataless=1, words='', updatedAt=excluded.updatedAt,
             deleted=0, changeSeq=excluded.changeSeq`;
         invalidateVectors(itemId);
         return true;
@@ -1761,8 +1763,8 @@ export function createSpaceFiles(db, options = {}) {
       if (statUnchanged && !pre?.moved && !pre?.preReadSha) return false;
       const bytes = pre?.preReadBytes ?? readFileNoFollow(fs, fullPath, { maxBytes: MAX_TEXT_BYTES }).bytes;
       const sha256 = pre?.preReadSha ?? sha256Buffer(bytes);
-      const sameContent = existing && !existing.deleted && !existing.dataless && existing.mime === mime && existing.sha256 === sha256;
-      if (sameContent && !pre?.moved) {
+      const sameContent = existing && !existing.deleted && existing.mime === mime && existing.sha256 === sha256;
+      if (sameContent && !existing.dataless && !pre?.moved) {
         // Content unchanged: refresh stat stamp only; never bump updatedAt, revisionId, or changeSeq.
         if (existing.diskMtimeNs !== stamp || existing.diskSize !== size) {
           sql.run`UPDATE lib_space_files SET diskMtimeNs=${stamp}, diskSize=${size}
@@ -3676,12 +3678,12 @@ export function createSpaceFiles(db, options = {}) {
       try { ({ spaceDir } = resolveSpaceDir(space)); }
       catch (error) { if (error.status === 404) continue; throw error; }
       reconcileSpace(space);
-      for (const row of sql.all`SELECT relPath,itemId,revisionId,sha256,diskMtimeNs,diskSize FROM lib_space_files
-          WHERE spaceId=${space.id} AND deleted=0 AND dataless=0`) {
+      for (const row of sql.all`SELECT relPath,itemId,revisionId,sha256,diskMtimeNs,diskSize,dataless FROM lib_space_files
+          WHERE spaceId=${space.id} AND deleted=0`) {
         const { relPath, itemId, revisionId } = row;
         // Ordinary scans leave large and binary files unopened.
         let { sha256 } = row;
-        if (!sha256) {
+        if (!row.dataless && !sha256) {
           const { fullPath } = resolveTargetPath(spaceDir, relPath, { mustExist: true });
           sha256 = await sha256File(fs, fullPath);
           check(diskStamp(fs.lstatSync(fullPath, { bigint: true })) === row.diskMtimeNs, 409, "Space file changed during backup.");
@@ -3689,7 +3691,7 @@ export function createSpaceFiles(db, options = {}) {
             AND diskMtimeNs=${row.diskMtimeNs} AND revisionId=${revisionId}`;
         }
         const path = join(spaceDir, relPath).slice(parent.length + 1).normalize("NFC");
-        if (forCloud && !cloudHashes.has(sha256)) {
+        if (!row.dataless && forCloud && !cloudHashes.has(sha256)) {
           const { fullPath } = resolveTargetPath(spaceDir, relPath, { mustExist: true });
           const xor = quickXor();
           for await (const bytes of fs.createReadStream(fullPath, { fd: openNoFollow(fs, fullPath), autoClose: true })) xor.update(bytes);
@@ -3698,7 +3700,7 @@ export function createSpaceFiles(db, options = {}) {
         }
         files.push({ spaceId: space.id, pathHash: pathHash(space, relPath), syncHash: sha256Buffer(path),
           treeHash: sha256Buffer(path.split("/", 1)[0]), itemId, revisionId, sha256,
-          ...(forCloud && { cloud: [path, row.diskSize, cloudHashes.get(sha256)] }) });
+          ...(row.dataless ? { dataless: true } : forCloud && { cloud: [path, row.diskSize, cloudHashes.get(sha256)] }) });
       }
     }
     return files;

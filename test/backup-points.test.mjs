@@ -51,7 +51,7 @@ function openStore(t, dir, hostId, synced) {
 
 // A home that keeps nothing itself, a storage host whose folder a sync client carries to OneDrive, and a laptop with
 // the conversations. `cloud` is what has arrived there.
-function world(t, { library = true, local = false } = {}) {
+function world(t, { library = true, local = false, isDataless } = {}) {
   t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-30T12:00:00Z") });
   t.mock.method(console, "warn", () => {});
   const dir = fs.mkdtempSync(join(tempRoot, "world-")), synced = join(dir, "Nostreka"), tet = join(dir, "tet");
@@ -64,7 +64,7 @@ function world(t, { library = true, local = false } = {}) {
   const db = w.db = new DatabaseSync(join(tet, "tet.sqlite"));
   db.exec("PRAGMA journal_mode=WAL");
   const lib = w.lib = createLibrary(db, undefined, { storage: { tetDir: tet, localHostId: local ? "nas" : "home", nostrekaHome: null, seszatHome: null,
-    ...(local && { roots: [root("bulk", "Spaces")], backupRoots: [root("backup", "Backup")], libraryRoots: [root("library", "Library")] }) } });
+    ...(local && { isDataless, roots: [root("bulk", "Spaces")], backupRoots: [root("backup", "Backup")], libraryRoots: [root("library", "Library")] }) } });
   const nas = w.nas = local ? lib.spaceFiles : openStore(t, dir, "nas", synced);
   t.after(() => { lib.spaceFiles.close(); db.close(); });
   db.prepare("UPDATE lib_spaces SET storageHostId='nas', storageRootId='bulk'").run();
@@ -297,6 +297,96 @@ test("a retry stays on the original databases and refuses an unrelated destinati
   assert.equal(refused.status, 1);
   assert.match(refused.stderr, /Existing databases/);
   assert.deepEqual(fs.readFileSync(join(copy.tet, "tet.sqlite")), before);
+});
+
+test("retrying a partial restore removes conversations retired since, keeping saved files", async t => {
+  const w = world(t), sp = w.lib.space("personal"), bytes = randomBytes(100);
+  await w.nas.ensureSpace(sp, { exclusive: false });
+  await w.nas.write(sp, "late.md", { text: "late" });
+  w.say("removed", "Magnolia", bytes);
+  w.say("kept", "Garden");
+  await w.run();
+  w.sync(name => !name.startsWith("Spaces/"));
+  const copy = rebuild(t, w);
+  assert.equal(copy.status, 1);
+  const { lib } = copy.open();
+  const ref = { source: "backup", environmentId: "laptop", threadId: "removed" };
+  const [message] = lib.open("personal", ref).messages;
+  const saved = lib.save("personal", { fileRef: { ...ref, messageId: message.id, fileId: message.files[0].id } });
+  w.threads.delete("removed");
+  w.pass();
+  await w.run();
+  fs.cpSync(w.synced, copy.synced, { recursive: true });
+  const again = copy.run();
+  assert.equal(again.status, 0, again.stderr);
+  assert.deepEqual(lib.threads("personal").map(row => row.ref.threadId), ["kept"]);
+  assert.equal(lib.item("personal", saved.id).base64, bytes.toString("base64"));
+});
+
+test("one point retires more conversations than sync can remove in a single pass", async t => {
+  const w = world(t, { local: true });
+  for (let i = 0; i < 205; i++) w.say("thread" + i, "old");
+  assert.equal((await w.run()).error, null);
+  assert.equal(w.points()[0].conversations.length, 205);
+  w.threads.clear();
+  w.pass();
+  assert.equal((await w.run()).error, null);
+  const latest = w.points().at(-1);
+  assert.equal(latest.deletedThreads.length, 205);
+  assert.equal(latest.conversations.length, 0);
+  w.sync();
+  const copy = rebuild(t, w);
+  assert.equal(copy.status, 0, copy.stderr);
+  assert.equal(copy.open().lib.threads("personal").length, 0);
+  w.pass(3_600_001);
+  await w.run();
+  assert.ok(walk(join(w.synced, "Backup/conversations")).length >= 5);
+  await w.run();
+  assert.equal(walk(join(w.synced, "Backup/conversations")).length, 0);
+});
+
+test("a cloud-only Space document keeps its link without certifying an unverified point", async t => {
+  let offline = false;
+  const w = world(t, { local: true, isDataless: path => offline && path.endsWith("plan.md") });
+  const sp = w.lib.space("personal");
+  w.nas.ensureSpaceFolder(sp);
+  const plan = await w.nas.write(sp, "plan.md", { text: "unchanged" });
+  await w.run();
+  w.sync();
+  w.pass(3_600_001);
+  const whole = (await w.run()).points.cloud.at;
+  assert.ok(whole);
+  offline = true;
+  for (let day = 0; day < 4; day++) {
+    w.pass();
+    const status = (await w.run()).points;
+    assert.equal(status.missing, 1);
+    w.sync();
+    w.pass(3_600_001);
+    const checked = (await w.run()).points;
+    assert.equal(checked.cloud.missing, 1);
+    assert.notEqual(checked.cloud.at, checked.at);
+    assert.ok(w.points().some(point => Date.parse(point.createdAt) === whole));
+  }
+  const [file] = w.points().at(-1).spaceFiles;
+  assert.deepEqual(w.points().at(-1).missing, ["spaces/" + file.syncHash]);
+  assert.deepEqual([file.itemId, file.revisionId, file.sha256], [plan.itemId, plan.revisionId, sha("unchanged")]);
+  const copy = rebuild(t, w);
+  assert.equal(copy.status, 0, copy.stderr);
+  const { lib, client } = copy.open();
+  await client.ensureSpace(sp, { exclusive: false, restore: lib.spaceFiles.pendingRestore(sp.id) });
+  assert.equal((await client.read(sp, undefined, { itemId: plan.itemId, revisionId: plan.revisionId })).text, "unchanged");
+  // No cloud connection: the normal three-day rotation must still spare the last verified point.
+  for (let i = 0; i < 4; i++) {
+    w.pass();
+    assert.equal((await w.run(false)).points.missing, 1);
+  }
+  assert.ok(w.points().some(point => Date.parse(point.createdAt) === whole));
+  offline = false;
+  w.sync();
+  w.pass(3_600_001);
+  const verified = (await w.run()).points;
+  assert.deepEqual([verified.missing, verified.cloud.at], [0, verified.at]);
 });
 
 test("QuickXorHash matches OneDrive's", () => {

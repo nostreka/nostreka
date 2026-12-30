@@ -205,6 +205,14 @@ function restorePoint(root, dir, points, storageHost, chosen) {
   const host = storageHost ?? point.storageHostId;
   db.exec("BEGIN");
   if (point !== newest) applyLater(db, newest);
+  // A prior attempt may already have imported a conversation retired by a later point.
+  const deleted = new Set(newest.deletedThreads);
+  if (deleted.size) {
+    for (const { key } of db.prepare("SELECT key FROM lib_threads WHERE key->>'source'='backup'").all()) {
+      const ref = JSON.parse(key);
+      if (deleted.has(hash("sha256", JSON.stringify([ref.environmentId, ref.threadId])))) lib.remove(ref);
+    }
+  }
   db.prepare("UPDATE lib_revisions SET data=json_set(data,'$.stored.hostId',?,'$.stored.rootId',?) WHERE data->'stored' IS NOT NULL")
     .run(host, point.libraryRootId);
   if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='lib_deliveries'").get())
@@ -246,7 +254,6 @@ function restorePoint(root, dir, points, storageHost, chosen) {
   const since = Map.groupBy((existsSync(folder) ? readdirSync(folder) : [])
     .filter(name => /^[a-f0-9]{64}-[a-f0-9]{64}\.json$/.test(name) && !names.has(name)), keyOf);
   // A conversation that the newest point no longer has was deleted. One that no point has yet is new.
-  const deleted = new Set(newest.deletedThreads);
   const keys = [...newest.conversations.map(({ name }) => keyOf(name)), ...[...since.keys()].filter(key => !listed.has(key) && !deleted.has(key))];
   let count = 0, later = 0;
   for (const key of keys) {

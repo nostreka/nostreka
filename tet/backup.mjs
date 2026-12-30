@@ -37,7 +37,7 @@ export function createBackup(dir, { storageHostId, rootId, libraryRootId }, { cl
   const stop = new AbortController();
   // Each export has its own signal. It ends when the home closes, the storage host goes away or nothing moves.
   // Recheck local losses even between daily snapshots.
-  let points = [], folders, refreshedAt, forgotten = 0;
+  let points = [], folders, refreshedAt;
   let timer, running, error, retryAt, attempt, signal, ended, watchdog;
   function interrupt(reason = new Error("Backup interrupted.")) { attempt?.abort(reason); }
   function touch() {
@@ -120,11 +120,9 @@ export function createBackup(dir, { storageHostId, rootId, libraryRootId }, { cl
     await refreshPoints(store);
   }
 
-  // A sync client can take many deletions at once for an accident and stop. The rest follows with the next run.
-  async function forget(store, id) {
-    const last = state.threads[id];
-    if (!last || ++forgotten > 200) return;
-    await live(store.points.drop(ids, "conversations/" + last.name, signal));
+  // Retire every confirmed deletion now. prune batches the physical removals after the point is safe.
+  function forget(id) {
+    if (!state.threads[id]) return;
     (state.deletedThreads ??= []).push(id);
     delete state.threads[id];
   }
@@ -190,6 +188,7 @@ export function createBackup(dir, { storageHostId, rootId, libraryRootId }, { cl
       ...conversations.filter(row => !here.has(row.name)).map(row => "conversations/" + row.name)];
     const createdAt = new Date().toISOString().slice(0, 19) + "Z";
     const spaceFiles = await live(store.points.read(ids, "spaceIndex", undefined, signal));
+    for (const file of spaceFiles) if (file.dataless) missing.push("spaces/" + file.syncHash);
     const bytes = Buffer.from(JSON.stringify({ version: 1, createdAt, storageHostId, libraryRootId, library: folders.library, databases,
       backupRootId: rootId, spaceFiles, deletedThreads: state.deletedThreads,
       conversations, documents: documents.map(({ stored, ...row }) => row), files: needed, ...access, missing }) + "\n");
@@ -248,6 +247,13 @@ export function createBackup(dir, { storageHostId, rootId, libraryRootId }, { cl
     const keep = new Set(cloud ? [...names.slice(from, from + 2), names.at(-1)] : names.slice(-3));
     const local = points.findLast(point => !point.missing);
     if (confirmed < 0 && local) keep.add(local.name);
+    // A placeholder can temporarily prevent checking every retained point, including the last good one.
+    const whole = cloud ? points[confirmed] : local;
+    if (!whole && names.includes(state.lastWhole)) keep.add(state.lastWhole);
+    if (whole && whole.name !== state.lastWhole) {
+      state.lastWhole = whole.name;
+      await save();
+    }
     if (keep.size === names.length && !state.needsPrune) return;
     state.pruning = true;
     await save();
@@ -412,7 +418,7 @@ export function createBackup(dir, { storageHostId, rootId, libraryRootId }, { cl
         listings.set(environmentId, { rows, read, status });
         // A successful empty listing confirms deletion of the last conversation. Failed reads throw above.
         if (ids) for (const [id, thread] of Object.entries(state.threads)) {
-          if (thread.environmentId === environmentId && !parents.has(id)) await forget(store, id);
+          if (thread.environmentId === environmentId && !parents.has(id)) forget(id);
         }
       } catch (error) {
         status.failed = true;
@@ -436,7 +442,7 @@ export function createBackup(dir, { storageHostId, rootId, libraryRootId }, { cl
             if (parent === false) break;
             // Only a successful listing can establish that a parent is gone.
             if (parent === null || (!parents.has(id) && listings.has(ref.environmentId))) {
-              if (ids) await forget(store, key(environmentId, row.id));
+              if (ids) forget(key(environmentId, row.id));
               continue threads;
             }
             if (seen.has(id) || !parent) throw new Error("Parent unavailable.");
@@ -471,7 +477,6 @@ export function createBackup(dir, { storageHostId, rootId, libraryRootId }, { cl
     signal = AbortSignal.any([stop.signal, attempt.signal]);
     ended = new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
     ended.catch(() => {});
-    forgotten = 0;
     try {
       const local = lib.spaceFiles.isLocalHost(storageHostId);
       const exportTo = async store => {

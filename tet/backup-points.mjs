@@ -194,7 +194,7 @@ export function createBackupPoints(db, { backupRoots, libraryRoots, verify, lock
       });
       for (const row of value.spaceFiles ?? []) {
         const local = spaces.get(row.syncHash);
-        rows.push(local?.sha256 === row.sha256 ? local.cloud ?? true : undefined);
+        rows.push(!local?.dataless && row.sha256 && local?.sha256 === row.sha256 ? local.cloud ?? true : undefined);
       }
       return rows;
     }

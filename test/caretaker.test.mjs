@@ -1137,7 +1137,12 @@ test("the opening message follows the level of autonomy in the Space", () => {
   assert.match(open("work"), /Accounts and access[^\n]*change what the work needs/);
   assert.match(open("home"), /Configuration[^\n]*ask first/);
   assert.doesNotMatch(open("home"), /or `accept` where `nostreka\.involve`/);
-  for (const id of ["work", "home"]) assert.match(open(id), /spend money, delete the only copy of data/);
+  for (const id of ["work", "home"]) {
+    assert.match(open(id), /spend money, delete the only copy of data/);
+    assert.match(open(id), /Use existing access[^.]*without asking/);
+    assert.match(open(id), /someone else's private content/);
+    assert.match(open(id), /quote their words/);
+  }
   db.close();
 });
 

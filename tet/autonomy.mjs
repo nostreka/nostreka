@@ -26,7 +26,7 @@ const lines = {
     act: "Configuration, updates, restarts and short outages of their own services and computers: do what the work needs. Wait for anything that would be lost, and make sure that everything comes back.",
   },
   access: {
-    ask: "Accounts and access of their own people, computers and services: ask first.",
+    ask: "Accounts and access of their own people, computers and services: to change them, ask first.",
     act: "Accounts and access of their own people, computers and services: change what the work needs and say what you changed.",
   },
   repair: {
@@ -46,7 +46,12 @@ const lines = {
   report: { off: "", daily: "" },
 };
 const effort = "Try to solve a problem yourself first, in more than one way. Come with what you cannot solve and with important decisions.";
-const linesOf = (level, values) => [...Object.keys(choices).map(key => lines[key][values[key]]), level === "high" ? effort : ""].filter(Boolean);
+const linesOf = (level, values) => [
+  ...Object.keys(choices).map(key => lines[key][values[key]]),
+  "Use existing access for the task without asking. Access alone does not authorize reading someone else's private content.",
+  "Only add an approval step to a task or plan if the person requested it, then quote their words. Standing rules apply even when omitted.",
+  level === "high" ? effort : "",
+].filter(Boolean);
 
 export const always = "before you spend money, delete the only copy of data, write to somebody in their name, give an outsider access, " +
   "risk that they lose access, or make a larger change of look or behavior that nobody settled";

@@ -16,6 +16,11 @@ count. Each ticket names its outcome, governing plan, verification, and
 blocking edges. Sequence blockers first and keep each intermediate state
 workable.
 
+Make approval a blocker only when the person asked for it. Quote their
+words, even when carrying the requirement over from a plan. Standing rules
+apply without a ticket entry. Use existing access for the task without
+asking. It alone does not authorize reading someone else's private content.
+
 Keep a mechanical rename together if all callers can switch at once. For
 changes to stored formats or contracts across versions, use `migrating`.
 Distinguish work that can start after a merge from work that needs a live

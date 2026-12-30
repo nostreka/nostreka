@@ -22,6 +22,11 @@ identify which project owns the work.
 - Read [Documents](documents.md) to find or update plans, research, specs
   and durable decisions.
 
+Require approval in a task or plan only if the person asked for it. Quote
+their words. Standing rules apply without repeating them. Use existing
+access for the work without asking. It does not by itself permit reading
+someone else's private content.
+
 Keep execution state and evidence on the ticket and code-adjacent material
 such as READMEs and glossaries in the repository. Link to the owning
 record instead of copying it.

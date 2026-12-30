@@ -16,6 +16,50 @@ export async function readImage(read, inline) {
   return data.base64 || data.bytes ? { ...data, kind: "download" } : data;
 }
 
+const sameItem = (a, b) => a.itemId === b.itemId && a.spaceId === b.spaceId;
+
+// A reference keeps what was current when its message was sent. The last delivery of an item knows best.
+export function withCurrentVersions(messages) {
+  const latest = new Map();
+  const key = ref => JSON.stringify([ref.spaceId, ref.itemId]);
+  for (const { files } of messages) for (const { fileRef } of files ?? [])
+    if (fileRef) latest.set(key(fileRef), fileRef.currentRevisionId);
+  const stale = ({ fileRef }) => fileRef && latest.get(key(fileRef)) !== fileRef.currentRevisionId;
+  return messages.map(message => !message.files?.some(stale) ? message : { ...message, files: message.files.map(file =>
+    stale(file) ? { ...file, fileRef: { ...file.fileRef, currentRevisionId: latest.get(key(file.fileRef)) } } : file) });
+}
+
+export const olderVersion = ({ fileRef }) => !!fileRef && fileRef.revisionId !== fileRef.currentRevisionId;
+export const versionsOf = (file, files) => files.filter(other => other.fileRef && file.fileRef && sameItem(other.fileRef, file.fileRef));
+export const currentVersion = (file, files) => olderVersion(file) ? versionsOf(file, files).find(other =>
+  !other.missing && other.fileRef.revisionId === file.fileRef.currentRevisionId) : undefined;
+// An unconfirmed file has its own way into Files. A second copy would only hide that.
+export const canSave = ({ missing, fileRef }) => !missing && !["pending", "failed"].includes(fileRef?.delivery);
+
+// The library keeps a confirmed version, whatever happens to the computer it came from.
+export const inLibrary = ({ fileRef }) => fileRef?.delivery === "confirmed";
+
+// Versions that answered "gone", so that nothing around them still promises or offers the file.
+const lost = new Set(), watchers = new Set();
+// Every message with the same library version shares its fate.
+const lostKey = ({ ref, fileRef }) => fileRef?.delivery === "confirmed" ?
+  JSON.stringify([fileRef.spaceId, fileRef.itemId, fileRef.revisionId]) : JSON.stringify([ref?.environmentId, ref?.threadId, ref?.messageId, ref?.fileId]);
+const changed = () => { for (const watcher of watchers) watcher(); };
+export const isLost = file => lost.has(lostKey(file));
+export function watchLost(watcher) { watchers.add(watcher); return () => watchers.delete(watcher); }
+export function forgetLost() { if (lost.size) { lost.clear(); changed(); } }
+export async function readFile(file, read) {
+  const key = lostKey(file);
+  try {
+    const result = await read(file);
+    if (lost.delete(key)) changed();
+    return result;
+  } catch (error) {
+    if ([403, 404, 410].includes(error.status) && !lost.has(key)) { lost.add(key); changed(); }
+    throw error;
+  }
+}
+
 // Only an explicit attachment ID can refer to a different message in the same thread.
 export function linkedFile(messages, ref, path) {
   if (!ref) return;

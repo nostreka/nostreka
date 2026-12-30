@@ -5,7 +5,7 @@ import { flushSync } from "react-dom";
 import { ArrowDown, ArrowLeft, ChevronDown, Ellipsis, Eye, Folder, Layers, MessageSquare, MessagesSquare, Minimize2, PanelRight, SquareArrowOutUpRight, Server, SquareTerminal, X } from "lucide-react";
 import { makeWorkspaceFileDropHandlers } from "../t3/workspaceFileDrop";
 import { useTimelineFollow } from "../t3/useTimelineFollow";
-import { flash, hostError, report, request, run, sendLater, t } from "./ui.js";
+import { date, flash, hostError, report, request, run, sendLater, t } from "./ui.js";
 import { currentSpace, notifications, onlySpaces } from "./spaces.js";
 import { spaceLabel } from "./integration.js";
 import { withGuidance } from "./guidance-data.js";
@@ -19,7 +19,7 @@ import { connectProvider, menu, providers, work } from "./actions.js";
 import { withAnswerLabels } from "./history.js";
 import { arrive, askedCard, askedRequest, firstFocus, followPage, hear, keyOf, look, pageTab } from "./pages.js";
 import { conversationContent, foldWork, followTab, helperAuthors, switchView, withHandBacks, withWorkLog } from "./details.js";
-import { linkedFile } from "./file-links.js";
+import { forgetLost, inLibrary, linkedFile, withCurrentVersions } from "./file-links.js";
 import { openReference, PartialJobs, Record, Tool, useGrace } from "./controls.jsx";
 import { MessagesTimeline, keyExtractor as rowKey } from "../t3/MessagesTimeline.jsx";
 import { TimelineMinimap } from "../t3/TimelineMinimap.jsx";
@@ -267,7 +267,8 @@ function Conversation({ ref, state }) {
   const container = useRef(null);
   const { requests, offline, readOnly, libraryAvailable, spaceId, feeds, recordKind } = state;
   const snapshot = useSyncExternalStore(state.guidance?.subscribe ?? noSubscription, state.guidance?.snapshot ?? emptyGuidance);
-  const messages = withGuidance(withHandBacks(helperAuthors(state.messages, state), t), snapshot?.data?.writes);
+  const versioned = useMemo(() => withCurrentVersions(state.messages), [state.messages]);
+  const messages = withGuidance(withHandBacks(helperAuthors(versioned, state), t), snapshot?.data?.writes);
   const scroll = useRef(null);
   const composer = useRef(null);
   const requestList = useRef(null);
@@ -415,10 +416,14 @@ function Conversation({ ref, state }) {
       ...(m.replies ?? []).flatMap(reply => reply.own ? [] : reply.files ?? []),
       ...(m.result && !m.replies?.some(reply => reply.result === m.result) ? m.files ?? [] : []),
     ]) ?? []), [messages, state.matters]);
-  const visuals = artifacts.filter(canPreview).reverse();
-  const selected = visuals.find(f => fileKey(f.ref) === selection.key);
-  const original = tab?.original && visuals.find(f => fileKey(f.ref) === tab.original);
-  const preview = !!selected && !!selection.shown && selection.access === state.accessRevision && !offline;
+  // The library answers while the computer of this thread is off.
+  const library = libraryAvailable || !!state.libraryOnline;
+  const reachable = file => !offline || (library && inLibrary(file));
+  const openable = artifacts.filter(file => !file.missing && reachable(file)).reverse();
+  const visuals = openable.filter(canPreview);
+  const selected = openable.find(f => fileKey(f.ref) === selection.key);
+  const original = tab?.original && openable.find(f => fileKey(f.ref) === tab.original);
+  const preview = !!selected && !!selection.shown && selection.access === state.accessRevision;
   const helpersOpen = hasHelpers && showHelpers && !preview;
   useLayoutEffect(() => {
     if (!hasHelpers || state.focusId) setShowHelpers(false);
@@ -451,8 +456,9 @@ function Conversation({ ref, state }) {
     }
   }, [tet, panel, native, state.threadTabs, state.accessRevision]);
   const previewOrigin = useRef(null);
+  useLayoutEffect(forgetLost, [state.accessRevision]);
   function showPreview(key, marker, marking = false, position) {
-    if (offline) return report(new Error(t("Reconnect to open files.", "Połącz się ponownie, żeby otworzyć pliki.")));
+    if (offline && !current.current.openable.some(file => fileKey(file.ref) === key)) return report(new Error(t("Reconnect to open files.", "Połącz się ponownie, żeby otworzyć pliki.")));
     previewOrigin.current ??= document.activeElement;
     setSelection({ key, marker, marking, position, shown: true, access: state.accessRevision });
   }
@@ -466,6 +472,17 @@ function Conversation({ ref, state }) {
     }
   }, [preview]);
   const hidePreview = () => setSelection({ key: selection.key });
+  function sourceOf({ ref }) {
+    const message = messages.find(m => m.id === ref.messageId);
+    if (!message) return;
+    const author = message.author === "You" ? t("From you", "Od Ciebie") :
+      message.author !== "Assistant" ? message.author : tet ? t("From Tet", "Od Teta") : t("From the agent", "Od agenta");
+    return { label: author + " · " + date(message.createdAt), open() {
+      previewOrigin.current = null;
+      hidePreview();
+      links.jump(message.id);
+    } };
+  }
   const comment = readOnly || offline || state.archived ? null : (path, line, pick) => {
     if (preview) { previewOrigin.current = null; hidePreview(); }
     if (overlay) closePanel(false);
@@ -475,7 +492,7 @@ function Conversation({ ref, state }) {
     if (selection.shown && !preview) setSelection({});
   }, [selection.shown, preview]);
   const current = useRef();
-  current.current = { messages, artifacts, threadTabs: state.threadTabs, state };
+  current.current = { messages, artifacts, openable, threadTabs: state.threadTabs, state };
   const links = useMemo(() => ({
     ...tabLinks(state, openTab, current),
     messages: () => current.current.messages,
@@ -502,9 +519,9 @@ function Conversation({ ref, state }) {
     }),
     restore: (message, options) => composer.current?.restore(message, options),
     jump: messageId => request("focusMessage", { messageId }),
+    opensOffline: file => library && inLibrary(file),
     askFile: !readOnly && !offline && ((path, fromDisk) => composer.current?.askFile(path, fromDisk)),
     openFile(file, marking = false, position) {
-      if (!canPreview(file)) return request("openFile", { ref: file.ref });
       showPreview(fileKey(file.ref), undefined, marking, position);
     },
     openPoint(point) {
@@ -514,7 +531,7 @@ function Conversation({ ref, state }) {
       }
       showPreview(key, point);
     },
-  }), [state.guidance, state.environmentId, state.threadId, state.host, state.accessRevision, state.readRevision, !!state.threadTabs, readOnly, offline, openTab, drafts, scrolled]);
+  }), [state.guidance, state.environmentId, state.threadId, state.host, state.accessRevision, state.readRevision, !!state.threadTabs, readOnly, offline, library, openTab, drafts, scrolled]);
   function select(show) {
     if (show === details) return;
     position.current = switchView(scroll.current, position.current, () => flushSync(() => setDetails(show)));
@@ -727,7 +744,7 @@ function Conversation({ ref, state }) {
       working={working - background.filter(m => m.state === "working").length}
       toggleHelpers={hasHelpers && (() => { if (overlay) closePanel(false); setShowHelpers(!helpersOpen); })}
       panel={panelOpen} togglePanel={canInspect ? togglePanel : null}
-      toggle={preview ? hidePreview : visuals.length && !offline ? () => showPreview(fileKey((selected || visuals[0]).ref)) : null} />
+      toggle={preview ? hidePreview : visuals.length ? () => showPreview(fileKey((selected || visuals[0]).ref)) : null} />
     <div className={"conversation-body" + (overlay ? " overlay-panel" : "")}>
       <div className="main-thread" inert={!!overlay}>
         {hasHelpers && <Helpers key={state.accessRevision} visible={helpersOpen} target={typeof showHelpers === "string" ? showHelpers : null} helpers={helpers} waiting={waiting} working={working}
@@ -759,12 +776,12 @@ function Conversation({ ref, state }) {
                 <ArrowDown aria-hidden />{t("Jump to new", "Przejdź do nowych")}</button> :
               !latest && !isDocument && <Tool label={t("Jump to latest", "Do ostatniej wiadomości")} className="latest" icon={ArrowDown} action={() => bottom(true)} />}
           </div>
-          {preview && <Preview file={selected} files={visuals} change={showPreview} links={links} position={selection.position}
-            marking={!!selection.marking && !readOnly} setMarking={marking => setSelection({ ...selection, marking })}
+          {preview && <Preview file={selected} files={openable} change={showPreview} links={links} source={sourceOf(selected)} position={selection.position}
+            marking={!!selection.marking && !readOnly && !offline} setMarking={marking => setSelection({ ...selection, marking })}
             close={hidePreview} point={selection.marker || point} mark={p => {
               showPreview(selection.key);
               composer.current?.mark(p);
-            }} readOnly={readOnly} />}
+            }} readOnly={readOnly || offline} />}
         </div>
         <footer className="column" inert={helpersOpen}>
           <Status state={state} focus={focusComposer} isDocument={isDocument} live={liveWork && !preview} />

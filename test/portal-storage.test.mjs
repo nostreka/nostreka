@@ -12,7 +12,7 @@ import { serveStorage } from "../build/seszat/shared/storage-protocol.mjs";
 import { createStorageStore } from "../build/seszat/storage/store.mjs";
 import { createHome } from "../build/seszat/tet/service.mjs";
 import { serveDevice } from "../build/seszat/web/channel.mjs";
-import { joinParts, storageRoute } from "../build/seszat/shared/transport.mjs";
+import { joinParts, refusals, storageRoute } from "../build/seszat/shared/transport.mjs";
 import * as exchanges from "../build/seszat/web/page/exchange.js";
 
 const token = () => randomBytes(32).toString("base64url");
@@ -209,7 +209,7 @@ test("portal serves local files on Tet and follows another session’s rebind wi
     // Browser imports are served by Connect at runtime. Supply just the page and control endpoint here.
     const source = readFileSync(new URL("../build/seszat/web/page/portal.js", import.meta.url), "utf8");
     const connectPortal = runInNewContext(source.replace(/^import .*$/gm, "").replace("export function", "function") +
-      "\nconnectPortal", { ...exchanges, joinParts, storageRoute, connectRoute, AbortController, AbortSignal, ReadableStream, Uint8Array, BroadcastChannel,
+      "\nconnectPortal", { ...exchanges, joinParts, refusals, storageRoute, connectRoute, AbortController, AbortSignal, ReadableStream, Uint8Array, BroadcastChannel,
       crypto, isSecureContext: true, location: {}, window, document: Object.assign(new EventTarget(), { documentElement: { dataset: {} } }),
       setTimeout, clearTimeout, setInterval, clearInterval, t: en => en, button() {}, device: async () => ({ client, names: new Map() }),
       attachControl(origin, info, options) { changes = () => options.onchange(control); return control; } });

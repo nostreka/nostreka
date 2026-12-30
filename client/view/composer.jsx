@@ -3,8 +3,9 @@ import { useCallback, useImperativeHandle, useLayoutEffect, useRef, useState } f
 import { AppWindow, ChevronLeft, ChevronRight, FileText, Layers, MapPin, NotebookText, Trash2, X } from "lucide-react";
 import { ComposerFrame } from "../t3/ComposerFrame.jsx";
 import { ComposerPrimaryActions } from "../t3/ComposerPrimaryActions.jsx";
-import { fileLabel } from "./content.js";
 import { button, dialog, el, flash, hostError, noConfirmation, report, request, run, sendLater, t } from "./ui.js";
+import { fileLabel, previewFile } from "./content.js";
+import { readFile } from "./file-links.js";
 import { chooseSpace, currentSpace, onlySpaces } from "./spaces.js";
 import { spaceLabel } from "./integration.js";
 import { guidanceAction } from "./guidance.js";
@@ -301,8 +302,8 @@ export function Composer({ ref, state, pro, history, sent, preview, onPoint, jum
     try {
       const incoming = prepared ?? [];
       // Fetch everything before cancelling. An unreadable file leaves the queue intact.
-      for (const { ref } of prepared ? [] : attachments) {
-        const file = await request("previewFile", { ref });
+      for (const attachment of prepared ? [] : attachments) {
+        const file = await readFile(attachment, previewFile);
         incoming.push(new File([Uint8Array.fromBase64(file.base64)], file.name, { type: file.mime }));
       }
       const warning = fileError(incoming, web);

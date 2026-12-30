@@ -6,7 +6,7 @@ import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { runInNewContext } from "node:vm";
 import { workspace } from "../build/seszat/client/workspace.mjs";
-import { joinParts, reconcileHandoffs } from "../build/seszat/shared/transport.mjs";
+import { joinParts, reconcileHandoffs, refusals } from "../build/seszat/shared/transport.mjs";
 import { homeGrant } from "../build/seszat/shared/remote.mjs";
 import { createLibrary } from "../build/seszat/tet/library.mjs";
 import { createHome } from "../build/seszat/tet/service.mjs";
@@ -142,7 +142,7 @@ async function openPortal(t, { tet, work }) {
   }
   const source = readFileSync(new URL("../build/seszat/web/page/portal.js", import.meta.url), "utf8");
   const connectPortal = runInNewContext(source.replace(/^import .*$/gm, "").replace("export function", "function") + "\nconnectPortal",
-    { ...exchanges, joinParts, reconcileHandoffs, binaryExchange: channel => channel.invoke, connectRoute, attachControl: async () => ({ close() {}, subscribe() {} }),
+    { refusals, ...exchanges, joinParts, reconcileHandoffs, binaryExchange: channel => channel.invoke, connectRoute, attachControl: async () => ({ close() {}, subscribe() {} }),
       document: Object.assign(new EventTarget(), { hidden: false }), window, crypto, AbortController, AbortSignal, Blob,
       BroadcastChannel: class { close() {} }, isSecureContext: true, location: {}, setTimeout, clearTimeout, setInterval, clearInterval,
       localStorage: { getItem() {} }, choices: { getItem() {} }, defaultHost: () => null, forgetDevice() {}, t: en => en, button() {},

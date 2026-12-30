@@ -5,12 +5,12 @@ import { open as openFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { AuthOrchestrationOperateScope, managedCapabilityDenial, PROVIDER_SEND_TURN_MAX_FILE_BYTES, RuntimeMode, sessionGrantsScope, WS_METHODS } from "@seszat/contracts";
 import { isEnvironmentAuthorizationError, isRpcClientError, isSeszatConnectionError, isSeszatHttpError } from "@seszat/sdk";
-import { joinParts, readHosts, storageRoute, reconcileHandoffs } from "../shared/transport.mjs";
+import { joinParts, readHosts, refusals, storageRoute, reconcileHandoffs } from "../shared/transport.mjs";
 import { busy, checkReplyModel, contextMessage, continuationDeleted, fail, granted, liveRef, online, refreshLimits, refreshModelRoutingPreview, refuseTaken, routingPreviewKey, send } from "../shared/seszat.mjs";
 import { findFile, forkableRuns, rewindTargets, readAsset, readAttachment, outgoing, pendingRequests, replySelection, validPoint } from "./transcript.mjs";
 import { answerError } from "../shared/answer.mjs";
 import { maxRecording } from "../shared/dictation.mjs";
-import { messageFile } from "../shared/file-ref.mjs";
+import { messageFile, readFileRef } from "../shared/file-ref.mjs";
 import { parallel } from "../shared/parallel.mjs";
 import { isOpen, sees } from "../shared/spaces.mjs";
 import { handoffStatus, refused, viewer } from "./hosts.mjs";
@@ -977,7 +977,9 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       messages: (v.prefix?.messages || []).concat(live.messages.map(message => {
         const files = messageFiles(v, message);
         if (message.eventId) return { ...message, files };
-        if (files?.length) message = { ...message, files: files.map(file => messageFile(spaceId, file)) };
+        if (files?.length) message = { ...message, files: files.map(file =>
+          // Without a home this computer doesn't know the Space of a thread, so the reference keeps its own.
+          messageFile(catalog ? spaceId : readFileRef(file.fileRef)?.spaceId ?? spaceId, file)) };
         if (message.queuedRunId && hasThread(v) && host?.config) {
           const run = v.stream?.projection()?.runs.find(r => r.id === message.queuedRunId);
           return { ...message, queuedModel: modelLabel(host.config, run?.modelSelection ?? modelSelection) };
@@ -1872,6 +1874,25 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     online(hosts, ref.environmentId);
     if (catalog && !homeConfig.remote) await library("reference", spaceId, { ref });
     return result;
+  }
+
+  // A confirmed version opens from the library, also while the computer it came from is off.
+  // Only a library out of reach leads back to the message's copy. A deleted version stays deleted.
+  const withheld = refusals();
+  async function keptFile(spaceId, fileRef, transfer) {
+    if (fileRef?.delivery !== "confirmed") return;
+    const item = { id: fileRef.itemId, versionId: fileRef.revisionId };
+    const version = { spaceId: fileRef.spaceId, ...item };
+    if (fileRef.spaceId === spaceId && catalog && !homeOffline) try {
+      const result = await file({ item, spaceId }, transfer);
+      withheld.forget(version);
+      return result;
+    } catch (error) {
+      withheld.note(version, error);
+      if (transfer?.signal?.aborted) throw error;
+    }
+    const status = withheld.status(version);
+    if (status) fail(status, "This file is no longer available.");
   }
 
   function visibleFile(v, ref) {
@@ -3064,9 +3085,9 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       }
       case "feedback": return feedback(v, params.point);
       case "previewFile": {
-        const { ref } = visibleFile(v, params.ref);
+        const { ref, fileRef } = visibleFile(v, params.ref);
         const revision = accessRevision;
-        const result = await file({ ref, spaceId: space }, transfer);
+        const result = await keptFile(space, fileRef, transfer) ?? await file({ ref, spaceId: space }, transfer);
         ensure(v);
         if (revision !== accessRevision || currentSpace(v) !== space) fail(409, "Access changed.");
         visibleFile(v, ref);

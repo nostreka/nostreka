@@ -2428,7 +2428,7 @@ async function inThread({ environmentId, threadId }, run, signal = AbortSignal.a
 function guidanceState(state) {
   if (!portal) return state;
   const access = portal.guidanceAccess(state);
-  return { ...state, guidanceAccess: access, guidanceOffline: !!access?.offline,
+  return { ...state, libraryOnline: portal.libraryOnline(), guidanceAccess: access, guidanceOffline: !!access?.offline,
     memoryRevision: access ? state.memoryRevision : undefined,
     guidanceHome: access ? { environmentId: access.homeId, threadId: access.threadId, remote: true } : undefined,
     guidanceTargets: access?.ready ? [{ name: access.space, unified: true }] : undefined };
@@ -2437,7 +2437,8 @@ function guidanceState(state) {
 function guidanceChanged() {
   if (!current || !view) return;
   const next = guidanceState(current);
-  if (JSON.stringify(next.guidanceAccess) === JSON.stringify(current.guidanceAccess)) return;
+  if (next.libraryOnline === current.libraryOnline &&
+      JSON.stringify(next.guidanceAccess) === JSON.stringify(current.guidanceAccess)) return;
   current = next;
   if (opened) publish({ type: "state", state: current });
 }

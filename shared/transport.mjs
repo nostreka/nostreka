@@ -165,6 +165,18 @@ export function connectRoute(route, options = {}) {
   return control.open(route, options, offer);
 }
 
+// What the library refused must not come back from a message once the library is out of reach.
+// It counts until the library itself hands the version over again.
+export function refusals() {
+  const known = new Map();
+  const key = ({ spaceId, id, versionId }) => JSON.stringify([spaceId, id, versionId]);
+  return {
+    note(version, error) { if ([403, 404, 410].includes(error.status)) known.set(key(version), error.status); },
+    forget: version => known.delete(key(version)),
+    status: version => known.get(key(version)),
+  };
+}
+
 // Completes an answer of changedParts() (parts.mjs) from the lists that its reader named.
 export function joinParts(base, { changes = {}, ...value }) {
   for (const [name, change] of Object.entries(changes)) {

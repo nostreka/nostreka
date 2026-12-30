@@ -21,7 +21,7 @@ test("web actions belong to the viewed thread and only take the fields of the se
   const { row, command, state } = fixture();
   const rename = command("rename", { title: "  Plans ", threadId: "b", type: "thread.delete", regenerateTitle: true });
   assert.deepEqual(rename, { threadId: "a", commandId: rename.commandId, type: "thread.metadata.update", title: "Plans" });
-  assert.throws(() => command("delete"));
+  assert.throws(() => command("purge"));
   assert.equal(command("pin").type, "thread.pin");
   row.pinned = true;
   assert.equal(command("unpin").type, "thread.unpin");

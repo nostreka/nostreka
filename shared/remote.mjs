@@ -9,7 +9,7 @@ import { deflateRawSync, gunzipSync, gzipSync, inflateRawSync } from "node:zlib"
 import {
   ORCHESTRATION_PROTOCOL_HEADER, ORCHESTRATION_PROTOCOL_VERSION, PROVIDER_SEND_TURN_MAX_FILE_BYTES as maxFile, SOURCE_CONTROL_MEDIA_ASSET,
 } from "@seszat/contracts";
-import { spaceFileMethods, tetRequest } from "../client/home.mjs";
+import { deliveredFileMethods, spaceFileMethods, tetRequest } from "../client/home.mjs";
 import { loadSample, readHostLoad } from "../client/inspection.mjs";
 import { hostDictation, maxRecording } from "./dictation.mjs";
 import { deviceScreenshot, mediaSocket, openMedia } from "./media.mjs";
@@ -208,8 +208,7 @@ const homeMethods = new Set([
   "documentLinks", "citedSource", "taskBoard", "createTask", "changeTasks", "answerTask", "caretaker", "delivery", "frictionReports",
   "history", "search", "similarThreads", "reference", "library", "openFile", "openSaved", "savedChunk",
   "conversationLookup", "createSpace", "editSpace", "spaceDeletePreview", "deleteSpace", "previewMove", "move", "moveSaved", "saveFile", "saveNote", "undoSave",
-  "fileSearch", "fileHistory", "separateFile", "mergeFiles", "chooseFileVersion", "restoreFileVersion", "undoFileCorrection",
-  "threadFiles", "deleteThreadFiles", "deletedFiles", "deleteFile", "restoreFile", "purgeFile",
+  "fileSearch", ...deliveredFileMethods, "threadFiles", "deleteThreadFiles",
   "spaceStorageBindings", "spaceStorageStatus", "setSpaceStorage", "recreateSpaceFolder",
   "contact", "contactReference", "contactSearch", "contactFile", "searchSettings", "memoryPages", "contactMemory", "resolveGuidanceProposal", "contactWork", "retryFileDelivery", "writeMatter",
   "integrations", "resolveIntegrationAction",

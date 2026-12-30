@@ -5,6 +5,8 @@ import { childPath, parentPath } from "./space-path.js";
 import { downloadStream } from "../space-download.mjs";
 import { createLink, showLinks } from "./space-links.js";
 import { sizeLabel } from "./size-label.js";
+import { filesCount } from "./file-count.js";
+import { delivered, fileVersions } from "./file-versions.js";
 import { uploadFile } from "./space-upload.js";
 
 const cloud = t("Cloud only", "Tylko w chmurze");
@@ -135,13 +137,11 @@ function compare(conflict, entries) {
   void show(right, conflict);
 }
 
-const count = new Intl.PluralRules(locale);
-const filesCount = n => n + " " + t(n === 1 ? "file" : "files", { one: "plik", few: "pliki" }[count.select(n)] ?? "plików");
 const pageSize = 100;
 
 // `projects` gives the projects of this Space and `all` the Spaces, on the page of every Space. `pane` holds the reader.
-// `about` tells where the files are kept.
-export function spaceFiles(container, space, { folder: initial, fileList, pane, refreshStorage = () => {}, projects = () => [], all, about,
+// `about` tells where the files are kept. `keepsDeliveries` says that the home keeps the files of conversations.
+export function spaceFiles(container, space, { folder: initial, fileList, pane, refreshStorage = () => {}, projects = () => [], all, about, keepsDeliveries,
   moved = () => {} } = {}) {
   const filter = field("");
   filter.type = "search";
@@ -373,6 +373,14 @@ export function spaceFiles(container, space, { folder: initial, fileList, pane, 
     if (opened && gone(opened)) close();
     for (const file of chosen.files()) if (gone(file)) chosen.toggle(file, false);
   }
+
+  // Files kept from conversations, by their ID in the library.
+  const kept = fileVersions({ files, reload: () => load(),
+    show: (id, versionId) => { if (area.isConnected && home()) reveal({ id, versionId }); },
+    gone(file) {
+      if (opened?.key === file.key) close();
+      chosen.toggle(file, false);
+    } });
 
   async function checkDeletionStatus(entry, operationId, mode) {
     notice(t(`Checking whether “${entry.name}” was deleted…`, `Sprawdzam, czy „${entry.name}” usunięto…`));
@@ -763,7 +771,9 @@ export function spaceFiles(container, space, { folder: initial, fileList, pane, 
   function actionsFor(file) {
     const { entry } = file;
     if (file.kind === "project") return [[t("Open in the project", "Otwórz w projekcie"), () => openPage(file), "open"]];
-    if (file.kind === "saved") return [[downloadLabel, () => save(file), "down"]];
+    if (file.kind === "saved") return [[downloadLabel, () => save(file), "down"],
+      ...(delivered(file) ? [[t("Versions…", "Wersje…"), () => kept.versions(file, opened?.key === file.key ? version : undefined), "history"],
+        [removeLabel + "…", () => kept.remove(file), undefined, true]] : [])];
     const directory = entry.kind === "directory";
     return [
       !directory && [t("Open full page", "Otwórz na całej stronie"), () => openPage(file), "open"],
@@ -1151,6 +1161,7 @@ export function spaceFiles(container, space, { folder: initial, fileList, pane, 
       option(t("Receive files by public link", "Zbieraj pliki przez link publiczny"),
         () => link({ kind: "directory", path: folder, name: folder.split("/").pop() || space.name }), "globe"),
       option(t("Deleted texts", "Usunięte teksty"), openDeletedTexts, "history"),
+      keepsDeliveries && option(t("Trash", "Kosz"), () => kept.trash(new Map(projects().map(({ id, name }) => [id, name]))), "history"),
       about && option(t("Where these files are kept", "Gdzie są te pliki"), about, "fleet"))));
   area.ondragover = event => {
     if (!event.dataTransfer.types.includes("Files")) return;

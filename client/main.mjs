@@ -16,6 +16,7 @@ import { checkRoutes, connectedServices } from "./routes.mjs";
 import { localOperator, localOperators } from "./local-route.mjs";
 import { modelRouting, publishRouting, routingCatalog, routingDocument, validateRouting } from "./model-routing.mjs";
 import { savedCopies } from "./saved.mjs";
+import { deleteThread } from "./thread-delete.mjs";
 import { fail, online } from "../shared/seszat.mjs";
 import { keepTraffic } from "../shared/traffic.mjs";
 import { threadReadSocket } from "./thread-read.mjs";
@@ -386,6 +387,7 @@ async function command(method, args, transfer) {
       }
       return pool.detach(args.environmentId);
     case "dispatch": return pool.dispatch(args);
+    case "deleteThread": return deleteThread(pool, app, args);
     case "resolveIntegrationAction": return app.resolveIntegrationAction(args);
     case "scheduledTasks": {
       const { environmentId, ...params } = args;

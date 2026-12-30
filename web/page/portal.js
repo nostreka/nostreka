@@ -900,6 +900,23 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       if (views.get(data.id) !== view) throw ended();
       return { value };
     }
+    // The computer deletes the thread, the home knows and deletes its files.
+    if (action === "call" && ["threadFiles", "deleteThread"].includes(body.method) && view?.host.route.service === "host") {
+      const [home, other] = grants("tet");
+      const { environmentId, threadId } = view, ref = { environmentId, threadId };
+      if (!threadId || view.parentThreadId || view.readOnly) throw ended();
+      if (body.method === "threadFiles") {
+        if (other || home?.nav?.fileDeliveryVersion !== 1) return { value: { files: [], pending: [], kept: 0 } };
+        if (!home.request) throw offline();
+        return { value: await home.request("threadFiles", { ref }, signal) };
+      }
+      const { files = [], pending = [] } = body.params;
+      if (!view.host.request) throw offline();
+      const value = await view.host.request(action, { ...body, id: view.id }, signal);
+      if (!files.length && !pending.length) return { value };
+      try { return { value: await home.request("deleteThreadFiles", { ref, files, pending }, AbortSignal.timeout(60_000)) }; }
+      catch { return { value: { failed: true } }; }
+    }
     // A work host has no library. The home opens a confirmed version, also while that computer is off.
     const wanted = action === "call" &&
       (["openSaved", "savedChunk"].includes(body.method) ? body.params : body.method === "previewFile" && body.params.saved);

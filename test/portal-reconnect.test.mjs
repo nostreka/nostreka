@@ -222,6 +222,32 @@ test("a hand-back that answers a request lets the work host look at once", { tim
   assert.deepEqual(await change({ take: true }), []);
 });
 
+// The thread and the library can be on different computers. Files must never go before their thread, or without a choice.
+test("deleting a thread asks its computer first and the home about the reviewed files after", { timeout: 10_000 }, async t => {
+  const tet = { id: "grant-home", host: "home", service: "tet", web: true, mode: "control" }, asked = [];
+  let keeps = 1, busy = false;
+  const page = portalPage(t, { routes: [tet, hostRoute("mac")],
+    reply(host, action, data) {
+      if (action === "navigation") return host === "home" ? { home: true, homeId: "home-env", fileDeliveryVersion: keeps, environments: [], threads: [], spaces: [{ id: "personal" }] } :
+        { environments: [{ environmentId: "env", ready: true }], threads: [] };
+      if (action !== "call" && action !== "threadFiles" && action !== "deleteThreadFiles") return { id: "view", version: 1, state: { environmentId: "env", threadId: "thread" } };
+      asked.push([host, data.method ?? action]);
+      if (busy) throw new Error("Busy.");
+      return action === "threadFiles" ? { files: [{ id: "f" }], pending: [], kept: 2 } : action === "deleteThreadFiles" ? { deleted: 1, kept: 0 } : { deleted: 0, kept: 0 };
+    } });
+  await page.start();
+  while (!page.portal.navigation().home) await delay(5);
+  const call = async (method, params = {}) => (await page.portal.post("call", { id: page.view.id, method, params })).value;
+  assert.equal((await call("threadFiles")).kept, 2);
+  await call("deleteThread", { files: [], pending: [] });
+  assert.deepEqual(asked.splice(0), [["home", "threadFiles"], ["mac", "deleteThread"]]);
+  assert.equal((await call("deleteThread", { files: [{ id: "f" }], pending: [] })).deleted, 1);
+  assert.deepEqual(asked.splice(0), [["mac", "deleteThread"], ["home", "deleteThreadFiles"]]);
+  busy = true;
+  await assert.rejects(call("deleteThread", { files: [{ id: "f" }], pending: [] }));
+  assert.deepEqual(asked.splice(0), [["mac", "deleteThread"]]);
+});
+
 // Catches a computer that the portal calls by the name from its pairing instead of the one in Fleet.
 test("the portal calls every computer by its Fleet name", { timeout: 10_000 }, async t => {
   const machines = () => [{ environmentId: "nas-env", label: "Athena-Seszat" }, { environmentId: "stranger", label: "Zeus" }];

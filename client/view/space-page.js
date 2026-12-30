@@ -784,7 +784,7 @@ export function spacePage(main) {
     const created = isFiles && !files;
     if (created) files = spaceFiles(fileArea, space, { folder: state.folder, fileList: state.fileList, pane, refreshStorage: storage.refresh, moved: drawPath,
       projects: () => state.spaces.filter(s => s.parentId === space.id && (space.archived || !s.archived)),
-      all: all && (() => state.spaces.filter(s => !s.archived)), about: () => storage.about() });
+      all: all && (() => state.spaces.filter(s => !s.archived)), about: () => storage.about(), keepsDeliveries: state.keepsDeliveries });
     if (!isFiles) files?.close();
     const newTopics = isTopics && !topicsView;
     if (newTopics && all) {

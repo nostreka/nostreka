@@ -337,7 +337,7 @@ export function confirm(title, children, label, action, destructive = false) {
     box.close();
   }, destructive ? "danger" : "primary");
   const cancel = button(t("Cancel", "Anuluj"), () => box.close());
-  const box = dialog(title, ...children, el("div", "row end", cancel, accept));
+  const box = dialog(title, ...children, el("div", "row wrap end", cancel, accept));
   (box.querySelector("input:not([type=checkbox]),textarea,select") || cancel).focus();
   return box;
 }

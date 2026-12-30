@@ -1026,11 +1026,13 @@ Once the home keeps deliveries, the owner's devices can correct their history. `
 | `restoreFileVersion({ operationId, id, revisionId, baseRevisionId })` | Adds a current version with the selected content if different. |
 | `undoFileCorrection({ id })` | Takes the correction ID. Refuses a conflicting later change. A restored version stays in history so its links keep working. |
 
+In the apps these are under **Versions…** in the menu of a delivered file, and deleted files are under **Trash** in the menu of Files. Both appear once the home keeps deliveries.
+
 A correction keeps every exact address already issued. Even a client with an earlier item ID can open the same revision through `openSaved` on this home.
 
 #### Delete conversations and files
 
-Closing or archiving a conversation changes no file. Deleting it keeps its files, including those still on their way, in the Space the conversation had. This also holds for clients that know nothing about the library. Before Seszat deletes the attachments of a conversation, it hands them over at `PUT /v1/attachments/<id>`, unless the client sent `deleteFiles: true` with `thread.delete`. While the bridge or its disk cannot take a file, Seszat keeps it and tries again.
+Closing or archiving a conversation changes no file. Deleting it keeps its files, including those still on their way, in the Space the conversation had. The question before it says how many stay, and offers to delete the ones used only there. This also holds for clients that know nothing about the library. Before Seszat deletes the attachments of a conversation, it hands them over at `PUT /v1/attachments/<id>`, unless the client sent `deleteFiles: true` with `thread.delete`. While the bridge or its disk cannot take a file, Seszat keeps it and tries again.
 
 The owner's devices delete files with these methods of the home. A device lists the files first, deletes the conversation on its computer and then sends back what the person chose.
 

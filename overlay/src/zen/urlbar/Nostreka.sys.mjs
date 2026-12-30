@@ -1526,7 +1526,7 @@ async function handle(entry, method, params, current = () => valid(entry)) {
       view.taskSource = task?.source;
       return task;
     }
-    if (method.startsWith("spaceFiles") || ["library", "previewSaved", "savedChunk", "spaceTasks", "spaceDocuments", "spaceTopics", "editSpaceTopics", "spaceDecisions", "documentDecisions", "projectTasks", "projectDocuments", "resolveTaskProposal", "documentLinks", "citedSource", "taskBoard", "createTask", "changeTasks", "answerTask", "caretaker", "delivery", "frictionReports"].includes(method))
+    if (method.startsWith("spaceFiles") || ["library", "previewSaved", "savedChunk", "fileHistory", "separateFile", "mergeFiles", "chooseFileVersion", "restoreFileVersion", "undoFileCorrection", "deletedFiles", "deleteFile", "restoreFile", "purgeFile", "spaceTasks", "spaceDocuments", "spaceTopics", "editSpaceTopics", "spaceDecisions", "documentDecisions", "projectTasks", "projectDocuments", "resolveTaskProposal", "documentLinks", "citedSource", "taskBoard", "createTask", "changeTasks", "answerTask", "caretaker", "delivery", "frictionReports"].includes(method))
       return call(method, params);
     if (method === "openTet" && view.mode === "space") {
       const target = params.spaceId && listedSpace(params.spaceId) ? params.spaceId : spaceId;
@@ -1921,6 +1921,7 @@ async function handle(entry, method, params, current = () => valid(entry)) {
       }
       return openReference(win, target, separate);
     }
+    case "deleteThread": return deleteThread(entry, params);
     case "openSaved":
       return viewFile(win, owner, { item: { id: params.id, versionId: params.versionId },
         spaceId: spaceOf(view), attachmentId: "saved-" + (params.versionId || params.id) });
@@ -1962,7 +1963,7 @@ async function handle(entry, method, params, current = () => valid(entry)) {
     case "stop": case "cancelQueued": case "retryTet": case "focusMessage": case "react": case "older": case "watch": case "pause":
     case "resume": case "cancel": case "readNotification": case "helper": case "startWork":
     case "steerWork": case "stopWork": case "editSpace": case "spaceDeletePreview": case "deleteSpace": case "createSpace":
-    case "conversationLookup":
+    case "conversationLookup": case "threadFiles":
     case "previewMove": case "move": case "fileSearch": case "fileHistory": case "separateFile": case "mergeFiles": case "chooseFileVersion": case "restoreFileVersion": case "undoFileCorrection":
       case "search": case "library": case "saveFile":
     case "saveNote": case "undoSave": case "moveSaved": case "askMemory":
@@ -1999,6 +2000,10 @@ function receive(_, message, context) {
       if (view.pendingHandoff) {
         delete view.pendingHandoff;
         push(entry, { type: "handoff" });
+      }
+      if (view.pendingDelete) {
+        delete view.pendingDelete;
+        push(entry, { type: "deleteThread" });
       }
       if (view.pendingComment) {
         push(entry, view.pendingComment);
@@ -4897,6 +4902,28 @@ function installRemoteMenus(win) {
   });
 }
 
+// An older home ties an imported chat to its thread for good. Without the thread, nobody could reply to that chat again.
+function tiedToChat(view, owner, threadId) {
+  return !catalog?.continuationsFollow && (!!view.originRef || !!catalog?.history?.some(row =>
+    row.live?.threadId === threadId && row.live.environmentId === owner.environmentId));
+}
+
+async function deleteThread(entry, { files, pending }) {
+  const { win, view } = entry;
+  const owner = ownerOf(view), { threadId } = view, thread = owner?.threads.get(threadId);
+  if (view.mode || view.attachmentId || view.threadTab || !owner?.ready || !owner.threadMenu?.operate || !thread || thread.nested ||
+      thread.readOnly || thread.recipient || isContactThread(owner, threadId) || tiedToChat(view, owner, threadId) ||
+      busy(thread) || thread.runningSubagentCount || view.sending || view.resuming || closing.has(view))
+    throw Object.assign(new Error("This thread changed."), { userSafe: true });
+  const { deleted, kept, failed } = await broker("deleteThread", { environmentId: owner.environmentId, threadId, files, pending });
+  closeSettled(owner, thread, { includeInspectors: true, skipSessionStore: true });
+  const note = failed ? t("Thread deleted, but its files stay in Files. Delete them there.",
+    "Usunięto wątek, ale jego pliki zostały w Plikach. Usuń je tam.") : kept &&
+    t(`Thread deleted. Files in the trash: ${deleted}. Files that stay, because they changed or are used elsewhere: ${kept}.`,
+      `Usunięto wątek. Pliki w koszu: ${deleted}. Pliki, które zostały, bo zmieniły się albo są używane gdzie indziej: ${kept}.`);
+  if (note && !win.closed) Services.prompt.alert(win, thread.title, note);
+}
+
 function installThreadMenu(win) {
   const doc = win.document;
   const menu = doc.getElementById("tabContextMenu");
@@ -4919,9 +4946,7 @@ function installThreadMenu(win) {
     const canOrganize = () => current() && owner.threadMenu?.operate && !owner.threads.get(threadId).readOnly &&
       !view.sending && !view.resuming && !closing.has(view);
     const writable = () => canOrganize() && !owner.threads.get(threadId).recipient;
-    // An older home ties an imported chat to this thread for good. Without it here, nobody could reply to that chat again.
-    const tied = !catalog?.continuationsFollow && (!!view.originRef || !!catalog?.history?.some(row =>
-      row.live?.threadId === threadId && row.live.environmentId === owner.environmentId));
+    const tied = tiedToChat(view, owner, threadId);
     function organize(type, fields) {
       if (!canOrganize()) throw new Error("Conversation changed");
       return dispatch(owner, { type, threadId, ...fields });
@@ -5041,12 +5066,13 @@ function installThreadMenu(win) {
         await send("thread.archive");
         if (settledAt) closeSettled(owner, thread, { includeInspectors: true });
       }, !idle);
-      if (!tied) action(section, pl ? "Usuń" : "Delete", async () => {
-        if (!prompt.confirm(win, pl ? "Usuń wątek" : "Delete thread", pl
-          ? `Usunąć wątek „${title}”?\nHistoria rozmowy zostanie trwale usunięta.`
-          : `Delete thread "${title}"?\nThis permanently clears conversation history for this thread.`)) return;
-        await send("thread.delete");
-        closeSettled(owner, thread, { includeInspectors: true, skipSessionStore: true });
+      if (!tied) action(section, pl ? "Usuń…" : "Delete…", async () => {
+        // The page of the thread asks, because it also knows the files that only this thread uses.
+        await focusTab(win, tab);
+        if (!writable()) return;
+        const entry = sessions.get(view.id);
+        if (entry?.ready) push(entry, { type: "deleteThread" });
+        else view.pendingDelete = true;
       }, !idle);
     }
     separator();

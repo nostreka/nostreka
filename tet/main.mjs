@@ -312,7 +312,9 @@ async function main(path) {
     // widened /mcp proxy on an ephemeral loopback port for owner Seszat turns, using a per-run bearer.
     let localTasksServer, localTasksToken, preferencesToken;
     const deliveriesOnly = config.tetOnly === true;
-    if (socket && (!deliveriesOnly || config.library?.rootId)) {
+    // Even a disabled library must answer the engine. A missing descriptor means
+    // the bridge is restarting and the engine must keep its queued work.
+    if (socket) {
       localTasksToken = randomBytes(32).toString("base64url");
       preferencesToken = randomBytes(32).toString("base64url");
       const localTasksGrant = grantDigest(config, "Bearer " + localTasksToken);

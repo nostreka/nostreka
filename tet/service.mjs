@@ -1267,6 +1267,7 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
       if (method === "spaceFilesDelivery") {
         if (s !== "personal") fail(403, "Space files bridge requires the Personal sync scope.");
         if (p.op === "removed") return { attachmentIds: lib.hiddenFiles().filter(file => file.environmentId === p.environmentId).map(file => file.fileId) };
+        if (p.op === "support" && p.history === true) return { enabled: !!deliveries, history: true };
         if (deliveries && ["support", "begin", "read"].includes(p.op)) await meetThread(p);
         if (p.op === "support") return { enabled: !!deliveries, ...(deliveries && p.threadId && { spaceId: deliverySpace(p)?.id }) };
         if (!deliveries) fail(503, "Files from conversations are not kept here yet.");

@@ -491,6 +491,7 @@ test("a paired computer hands a file over and another conversation reads that ve
   t.after(() => server.close());
   const ask = (path, init, as = thread) => fetch(`http://127.0.0.1:${server.address().port}/files/${path}`, { ...init, headers: { "x-seszat-thread-id": as } });
   const bytes = randomBytes(5 * 1024 * 1024 + 3);
+  assert.deepEqual(await (await ask("deliveries?history=1")).json(), { enabled: true, history: true });
   assert.deepEqual(await (await ask("deliveries")).json(), { enabled: true, deliveries: [] });
   const query = new URLSearchParams({ name: "Zażółć.xlsx", mime: "application/vnd.ms-excel" });
   assert.equal((await (await ask(`deliveries/operation-1?${query}`, { method: "PUT", body: bytes })).json()).state, "pending");

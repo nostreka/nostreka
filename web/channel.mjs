@@ -105,6 +105,12 @@ function servePage(channel, device, host, tet, current, hostClient, guidance) {
       if (status !== 200) fail(status, reply.error);
       return reply.value;
     }
+    if ((action === "threadFiles" || action === "deleteThreadFiles") && home) {
+      const { status, data: reply } = await home.request({ method: action, spaceId: "personal",
+        params: { ref: { source: "seszat", ...data.ref }, files: data.files, pending: data.pending } }, signal);
+      if (status !== 200) fail(status, reply.error);
+      return reply.value;
+    }
     if ((action === "previewMove" || action === "move") && home) {
       const { spaceId, ref, to, preview } = data;
       // Keep an in-flight move attached to the home until it settles so a reconnected channel waits for its outcome.

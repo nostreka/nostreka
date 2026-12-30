@@ -261,6 +261,23 @@ dialog.copy-dialog { width: min(920px, 100% - 24px); }
 .version-list { border-inline-end: 1px solid var(--line); padding: 8px; }
 .version-list button { width: 100%; display: block; text-align: start; padding: 10px 12px; }
 .version-list small { font-size: 12px; margin-top: 3px; }
+.versions-dialog { width: min(560px, 100% - 24px); }
+.version-row { border-bottom: 1px solid var(--line); }
+.version-row summary { display: flex; align-items: center; gap: 12px; min-height: 44px; padding: 8px 4px; cursor: pointer; list-style: none; }
+.version-row summary::-webkit-details-marker { display: none; }
+.version-row summary::before { content: "›"; color: var(--muted); font-size: 18px; line-height: 1; }
+.version-row[open] summary::before { rotate: 90deg; }
+.version-row summary > strong { min-width: 2.2em; font-variant-numeric: tabular-nums; }
+.version-row summary .grow { min-width: 0; overflow-wrap: anywhere; }
+.version-row summary small { display: block; }
+.version-row .version-current { flex: none; color: var(--blue); font-weight: 600; }
+.version-row > .row { padding: 2px 4px 14px; }
+.trash-row { border-bottom: 1px solid var(--line); padding-block: 8px; }
+.trash-row .grow { min-width: min(100%, 200px); overflow-wrap: anywhere; }
+.trash-row small { display: block; }
+.trash-list, .merge-targets { max-height: 56dvh; overflow: auto; }
+.thread-files { max-height: 26dvh; }
+.thread-files small { display: block; }
 @container (max-width: 720px) {
   .file-history > .row { flex-wrap: wrap; }
   .draft-bar .grow { flex-basis: 12em; }

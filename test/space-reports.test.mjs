@@ -575,7 +575,7 @@ test("homeGrant forwards both frictionReports read and remove to the Tet home ov
   const snippet = remoteSrc.slice(start, end) + "\n" + remoteSrc.slice(grantStart, grantEnd).replace(/^export /, "") + "\nhomeGrant";
   const homeGrant = runInNewContext(snippet, {
     Set, Object, JSON,
-    spaceFileMethods: [],
+    spaceFileMethods: [], deliveredFileMethods: [],
     tetRequest: () => { throw new Error("unexpected"); },
     fail: (status, message) => { throw Object.assign(new Error(message), { status }); },
   });

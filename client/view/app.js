@@ -6,6 +6,7 @@ import { refreshMemory, showMemory } from "./memory.js";
 import { guidanceAction } from "./guidance.js";
 import { subscribe } from "./bridge.js";
 import { openHandoff } from "./request-cards.jsx";
+import { deleteThread } from "./delete-thread.js";
 import { clearAnswers } from "./requests.jsx";
 import { conversation } from "./conversation.jsx";
 import { clearFileTabs, tabTitle } from "./thread-tabs.jsx";
@@ -27,7 +28,7 @@ let main = document.querySelector("main");
 let view;
 let previous;
 let cleared = false;
-let pendingHandoff, pendingState, pendingDraft, pendingComment, pendingHelp, pendingRequest;
+let pendingHandoff, pendingDelete, pendingState, pendingDraft, pendingComment, pendingHelp, pendingRequest;
 
 document.addEventListener("keydown", event => {
   if (event.key !== "Escape" || event.isComposing || !(previous?.tetPopover || previous?.backToTet) ||
@@ -143,6 +144,10 @@ function render(state) {
     pendingHandoff = false;
     if (state.moveAction) openHandoff(state);
   }
+  if (pendingDelete && !state.loading) {
+    pendingDelete = false;
+    askToDelete(state);
+  }
   if (changed && !state.focusId) view.focus?.();
   previous = state;
   if (pendingSettings && (guidance || !state.loading)) {
@@ -153,6 +158,11 @@ function render(state) {
     resumeGuidance = null;
     openGuidance(settings, intent);
   }
+}
+
+// The browser closes the tab of a deleted thread and says what stayed.
+function askToDelete({ title }) {
+  void deleteThread({ title, read: () => request("threadFiles"), remove: chosen => request("deleteThread", chosen) }).catch(report);
 }
 
 function reconnect() {
@@ -167,6 +177,7 @@ document.addEventListener("visibilitychange", reconnect);
 
 export { showNewFleet, showHosts } from "./new-fleet.js";
 export { remoteTab } from "./thread-media.jsx";
+export { deletedNote, deleteThread } from "./delete-thread.js";
 
 subscribe(event => {
   if (event.type === "forgetFileDrafts") return forgetFileDrafts(event.grant);
@@ -186,7 +197,7 @@ subscribe(event => {
   if (cleared) return;
   if (event.type === "clear") {
     cleared = true;
-    pendingHandoff = false;
+    pendingHandoff = pendingDelete = false;
     pendingSettings = false;
     clearAnswers();
     clearFileTabs();
@@ -199,6 +210,9 @@ subscribe(event => {
   } else if (event.type === "handoff") {
     if (!view || previous?.loading) pendingHandoff = true;
     else if (previous?.moveAction) openHandoff(previous);
+  } else if (event.type === "deleteThread") {
+    if (!view || previous?.loading) pendingDelete = true;
+    else askToDelete(previous);
   } else if (event.type === "keptSignIns") signInsDialog(event.signIns);
   else if (!view) {
     // The first push can race ready(), which also supplies the persisted draft.

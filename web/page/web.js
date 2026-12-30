@@ -1364,6 +1364,26 @@ function threadActions(ref, conversation) {
     notice(message, button(t("Undo", "Cofnij"), async () => { await send(undo); notice(); }, "accent"));
   };
   const busy = menu && !menu.idle && t("Thread is busy", "Wątek pracuje");
+  const remove = async () => {
+    const { deletedNote, deleteThread } = await loadApp();
+    const shown = () => current.environmentId === environmentId && current.threadId === threadId && view;
+    const ask = (method, params) => {
+      const active = shown();
+      return active ? post("call", { id: active.id, method, params }, active.controller.signal).then(({ value }) => value) :
+        inThread(row, call => call(method, params));
+    };
+    await deleteThread({ title: row.title, read: () => ask("threadFiles", {}), async remove(chosen) {
+      const active = shown();
+      if (active) active.deleting = true;
+      let result;
+      try { result = await ask("deleteThread", chosen); } catch (error) {
+        if (active) active.deleting = false;
+        throw error;
+      }
+      if (active && view === active) await newConversation(row.spaceId);
+      notice(deletedNote(result));
+    } });
+  };
   if (menu && !row.archived) {
     if (row.pinned) add(t("Unpin thread", "Odepnij wątek"), "bookmark", () => send("unpin"));
     else add(t("Pin thread", "Przypnij wątek"), "bookmark", () => send("pin"));
@@ -1406,7 +1426,11 @@ function threadActions(ref, conversation) {
     }
     add(t("Archive thread", "Zarchiwizuj wątek"), "closed", () => undoable("archive",
       t("Thread archived", "Zarchiwizowano wątek"), "unarchive"), busy);
-  } else if (menu?.edit) add(t("Unarchive thread", "Przywróć wątek z archiwum"), "back", () => send("unarchive"));
+    add(t("Delete thread…", "Usuń wątek…"), "close", remove, busy);
+  } else if (menu?.edit) {
+    add(t("Unarchive thread", "Przywróć wątek z archiwum"), "back", () => send("unarchive"));
+    add(t("Delete thread…", "Usuń wątek…"), "close", remove);
+  }
   return items;
 }
 
@@ -2802,6 +2826,11 @@ async function observe(active) {
       }
     } catch (error) {
       if (active !== view || error.name === "AbortError") return;
+      // The view of a thread that is being deleted ends with it. Whoever deletes it opens the next one.
+      if (active.deleting) {
+        await pause(250);
+        continue;
+      }
       if (error.status === 410 && opening.hidden) {
         try {
           active.reopening = open(active.route, { reconnect: true });

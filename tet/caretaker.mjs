@@ -6,6 +6,7 @@ import { busy, fail } from "../shared/seszat.mjs";
 import { always, balanced } from "./autonomy.mjs";
 import { listThreads } from "./lineage.mjs";
 import { isPullLink, pullLink, settled } from "./pull-reviews.mjs";
+import { trusted } from "./task-board.mjs";
 
 const minute = 60_000, hour = 60 * minute, day = 24 * hour;
 const instant = at => Date.parse(at?.toJSON?.() ?? at) || 0;
@@ -44,6 +45,8 @@ const reasons = ["answered", "first", "release", "resume", "check", "review", "n
 const visits = ["release", "check", "review"];
 // The person works on it only together with an agent, by itself or as part of a plan.
 const alone = task => task.together !== undefined;
+// The person handed it over and wants to hear of it only for a serious reason.
+const entrusted = task => task.trust !== undefined;
 // The agent's own note tells when the work last moved. A setting of the person changes only the task.
 const moved = task => task.at ?? task.updatedAt;
 // A queued message that left its thread before the turn began stopped no work. Archiving drops the queue too, and can hide a stop before it.
@@ -130,6 +133,12 @@ const purposes = {
     "say so with `waiting`.",
 };
 
+// What to do about the tasks the person handed over. It names them when others are in the same message.
+const trust = tasks => {
+  const theirs = tasks.filter(entrusted);
+  return (theirs.length < tasks.length ? `About ${theirs.map(task => `${task.name}#${task.ref}`).join(", ")}: ` : "") + trusted;
+};
+
 export function brief({ reason, tasks, earlier = [], opens = [] }, { space, autonomy = balanced }) {
   return `${reason === "check" ? "You check" : reason === "review" ? "You look through" : reason === "release" ? "You release" : "You take on"} ${tasks.length === 1 ? "a task" : tasks.length + " tasks"} for the caretaker of the Space "${space}". ` +
     "The person agreed that this runs without them, and nobody watches this thread.\n\n" + purposes[reason] + "\n\n" +
@@ -138,6 +147,7 @@ export function brief({ reason, tasks, earlier = [], opens = [] }, { space, auto
       "Build on the available result without assuming it is deployed. Leave its verification and closure to its own task.\n\n" : "") +
     (tasks.some(task => task.alone) ? "The person keeps this for work together with them, and has answered here. Do exactly what the answer says and nothing beyond it. " +
       "This takes the place of seeing the task through to the end.\n\n" : "") +
+    (reason !== "review" && tasks.some(entrusted) ? trust(tasks) + " This goes before everything below about asking and accepting.\n\n" : "") +
     (opens.length ? `What you finish here clears the way for ${opens.join(", ")}, which the person keeps for work together with them. Nothing else tells them that it is their turn. ` +
       "If they decide there on what you made, put the question on that task before you close yours: `decide` in its `nostreka.now`, with what you found, your recommendation and the answers as `options`. " +
       "Do nothing else on it, and leave it alone when it needs no decision.\n\n" : "") +
@@ -207,13 +217,13 @@ const threadTitle = (reason, [task, ...more]) => (visitNames[reason] ? visitName
   task.title.slice(0, 100) + (more.length ? ` +${more.length}` : "");
 const again = (tasks, failed) => (failed ? "Your last turn failed" : "You ended your turn") + " and this is not settled yet: " +
   tasks.map(task => `${task.name}#${task.ref}`).join(", ") + ". Continue from where you stopped until each task is closed or its `nostreka.now` says " +
-  "`decide`, `accept`, `release` or `waiting`. If you cannot go on, ask the person with `decide`.";
+  "`decide`, `accept`, `release` or `waiting`. " + [!tasks.every(entrusted) && "If you cannot go on, ask the person with `decide`.", tasks.some(entrusted) && trust(tasks)].filter(Boolean).join(" ");
 const decided = "The person has answered. Their words are in `nostreka.now` and in the last comment on the task. Carry them out and see the task through as before.";
 // A thread the person leads gets their words the way they would have written them there.
-const words = (task, name) => task.text ? `> ${name}#${task.ref}: ${task.title}\n\n${task.text}` : `${name}#${task.ref}: ${decided}`;
+const words = (task, name) => (task.text ? `> ${name}#${task.ref}: ${task.title}\n\n${task.text}` : `${name}#${task.ref}: ${decided}`) + (entrusted(task) ? "\n\n" + trusted : "");
 const stuck = tasks => polish(tasks.map(task => task.text))
-  ? { text: "Opiekun próbował doprowadzić to do końca, ale praca za każdym razem stawała.", last: "Ostatni zapis: ", next: "Co z tym zrobić? Napisz, jak podejść do tego inaczej, albo zamknij zadanie.", options: ["Zamknij zadanie"] }
-  : { text: "The caretaker tried to see this through, but the work kept stopping.", last: "Last note: ", next: "What should happen with it? Say how to approach it differently, or close the task.", options: ["Close the task"] };
+  ? { text: "Opiekun próbował doprowadzić to do końca, ale praca za każdym razem stawała.", last: "Ostatni zapis: ", next: "Co z tym zrobić? Napisz, jak podejść do tego inaczej, albo zamknij zadanie.", options: ["Zamknij zadanie"], later: "Opiekun spróbuje jeszcze raz jutro." }
+  : { text: "The caretaker tried to see this through, but the work kept stopping.", last: "Last note: ", next: "What should happen with it? Say how to approach it differently, or close the task.", options: ["Close the task"], later: "The caretaker tries again tomorrow." };
 
 // What the author's thread hears about its change.
 const faulty = pull => `The review of ${pull.url} at commit ${pull.review.head} found faults:\n\n${pull.review.text}\n\n` +
@@ -377,8 +387,10 @@ export function createCaretaker(db, { kata, handovers, problems = async () => []
   }
 
   async function ask(project, task, board) {
-    const { text, last, next, options } = stuck(board.tasks);
-    await kata.say(project, task.ref, { state: "decide", text: task.text ? `${text} ${last}${task.text}` : text, next, options, at: new Date(now()).toISOString() }, signal);
+    const { text, last, next, options, later } = stuck(board.tasks);
+    // What the person handed over is tried again another day.
+    const said = entrusted(task) ? { state: "waiting", next: later, wakeAt: new Date(now() + day).toISOString() } : { state: "decide", next, options };
+    await kata.say(project, task.ref, { ...said, text: task.text ? `${text} ${last}${task.text}` : text, at: new Date(now()).toISOString() }, signal);
     sql.run`DELETE FROM tet_care_starts WHERE uid=${task.uid}`;
   }
 
@@ -938,7 +950,7 @@ export function createCaretaker(db, { kata, handovers, problems = async () => []
         await ask(owner, first, board);
         continue;
       }
-      const listed = tasks.map(task => ({ project, name: owner.kataProject, uid: task.uid, ref: task.ref, title: task.title, moved: moved(task), ahead: task.ahead, freedAt: task.freedAt, ...(alone(task) && { alone: true }) }));
+      const listed = tasks.map(task => ({ project, name: owner.kataProject, uid: task.uid, ref: task.ref, title: task.title, moved: moved(task), ahead: task.ahead, freedAt: task.freedAt, ...(alone(task) && { alone: true }), ...(entrusted(task) && { trust: true }) }));
       const job = { id: randomUUID(), spaceId: space.id, reason, tasks: listed, startedAt: now() };
       // The thread that asked knows the matter best.
       const asker = reason === "answered" && !lead && previous(space.id, first.uid);
@@ -946,7 +958,7 @@ export function createCaretaker(db, { kata, handovers, problems = async () => []
       if (lead) {
         Object.assign(job, { ref: lead, answer, sent: [], message: { id: randomUUID(), text: words(first, owner.kataProject) } });
       } else if (its && !its.active && !its.stopped) {
-        Object.assign(job, { ref: asker.ref, messageId: asker.messageId, sent: asker.sent, message: { id: randomUUID(), text: decided } });
+        Object.assign(job, { ref: asker.ref, messageId: asker.messageId, sent: asker.sent, message: { id: randomUUID(), text: decided + (entrusted(first) ? " " + trusted : "") } });
       } else {
         try { job.environmentId = taskHost(); } catch { blocked = true; break; }
         const earlier = [...new Set(tasks.flatMap(task => task.threadIds ?? []))].slice(-5).map(id => `t3-thread://v1/${id}`);

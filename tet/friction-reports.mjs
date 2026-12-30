@@ -830,6 +830,8 @@ export function createFrictionReports(db, { lib, sourceThread, kata = null, find
     const found = assessed(state), matter = matterOf(id, found), ids = matter?.ids ?? [id];
     const made = matter?.task ? { task: matter.task } : repairOf({ ids }, state);
     if (made?.task) return { project: made.task.projectId, ref: made.task.ref };
+    // Every task known at the start was read, so another request has made this one since.
+    if (made?.unread && !state.tasksUnavailable) return repair(readerSpace, params, signal, looked);
     if (made?.unread || found.get(id)?.unknown) fail(503, "Tasks are unavailable.");
     // Tasks may have the task of a try whose answer got lost. Its mark tells, whatever this view can see or offer.
     const open = () => ids.map(savedRepair).filter(row => row?.draft);

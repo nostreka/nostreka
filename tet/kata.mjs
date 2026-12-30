@@ -3,7 +3,7 @@ import { parallel } from "../shared/parallel.mjs";
 import { fail } from "../shared/seszat.mjs";
 import { sourceOf } from "./document-links.mjs";
 import { deliveryOf, pullsOf } from "./pull-reviews.mjs";
-import { askedOf, awaitsPerson, digest, labelsOf, taskChange, taskState } from "./task-board.mjs";
+import { askedOf, awaitsPerson, digest, handedOver, labelsOf, taskChange, taskState, underPlans } from "./task-board.mjs";
 
 // Marks a task made from a friction report with the try that made it.
 export const MADE_FROM = "nostreka.report";
@@ -49,6 +49,9 @@ function canBuildOn(issue, waitForLive) {
   return !waitForLive && pulls.length > 0 &&
     pulls.every(p => (p.state === "merged" || p.state === "done") && p.ci === "passed");
 }
+
+// The home's own question on a task the person handed over. The next agent finds it there and settles it.
+const unasked = ({ options, ...now }) => ({ ...now, state: "working" });
 
 function normalizeLink(issueUid, link) {
   const outgoing = link?.from?.uid === issueUid;
@@ -219,30 +222,6 @@ export function createKata(tasks) {
     };
   }
 
-  // Everything under a plan that the person works on only together with an agent belongs to it, also what is added later
-  // or opened again below a part that is closed.
-  async function underPlans(rows, project, signal) {
-    const { data } = await tasks.request("GET", "/api/v1/issues?meta=nostreka.involve", { signal });
-    if (!Array.isArray(data?.issues)) fail(502, "Invalid Tasks list.");
-    // A plan of another project keeps its title to itself, because not everybody here may see that project.
-    const plans = new Map(data.issues.filter(issue => taskState(issue).together).map(issue => [issue.uid, issue.project_id === project.id ? issue.title : ""]));
-    if (!plans.size) return rows;
-    const above = new Map(rows.map(row => [row.uid, row.parent]));
-    const parentOf = async uid => {
-      const { data } = await tasks.request("GET", `/api/v1/issues/${encodeURIComponent(uid)}`, { signal });
-      return data?.links?.find(link => link.type === "parent" && link.from?.uid === uid)?.to?.uid;
-    };
-    for (const row of rows) {
-      const seen = new Set();
-      for (let uid = row.parent; uid && row.together === undefined && !seen.has(uid); uid = above.get(uid)) {
-        seen.add(uid);
-        if (plans.has(uid)) row.together = plans.get(uid);
-        else if (!above.has(uid)) above.set(uid, await parentOf(uid));
-      }
-    }
-    return rows;
-  }
-
   // Every open task of a project and what was closed lately.
   async function board(space, project, signal) {
     const path = `/api/v1/projects/${project.id}/issues?status=`;
@@ -254,7 +233,7 @@ export function createKata(tasks) {
       const state = await blocking(issue, signal, { known });
       return { ...issue, ...state, freedAt: state.blocked ? undefined : await freedAt(issue, signal, known) };
     }));
-    return underPlans([...issues, ...closed.data.issues.filter(issue => Date.parse(issue.closed_at) > Date.now() - week)]
+    return underPlans(tasks, [...issues, ...closed.data.issues.filter(issue => Date.parse(issue.closed_at) > Date.now() - week)]
       .map(issue => boardRow(issue, space.id)), project, signal);
   }
 
@@ -315,11 +294,13 @@ export function createKata(tasks) {
   }
 
   // The person accepts the result, or says what they decided. The words stay on the task for whoever takes it up.
-  // `asked` names the question or the result they saw. Clients from before it send none.
-  async function takeAnswer(space, { ref, action, text, asked }, signal) {
+  // `asked` names the question or the result they saw. Clients from before it send none. With `involve: "trust"` the
+  // answer also hands the task over.
+  async function takeAnswer(space, { ref, action, text, asked, involve }, signal) {
     signal.throwIfAborted();
     if (!validRef(ref) || !["accept", "answer"].includes(action) || [text, asked].some(value => value !== undefined && typeof value !== "string"))
       fail(400, "Invalid task answer.");
+    if (involve !== undefined && (involve !== "trust" || action !== "answer")) fail(400, "Invalid task answer.");
     const said = text?.trim() ?? "";
     if ((action === "answer" && !said) || said.length > 10_000) fail(400, "Invalid task answer.");
     const project = await resolveProject(space, signal);
@@ -350,7 +331,7 @@ export function createKata(tasks) {
         }
       }
     } else {
-      const words = digest(said);
+      const words = digest(involve ? [said, involve] : said);
       let to = asked;
       // Already on the task: written just now, or before a reply that got lost.
       const repeated = () => {
@@ -365,6 +346,7 @@ export function createKata(tasks) {
         await tasks.request("POST", path + "/metadata", { signal, ifMatch: `"rev-${issue.revision}"`, body: { actor, patch: {
           "nostreka.now": { state: "answered", text: said.slice(0, 2000), at },
           "nostreka.answered": { to, words, at },
+          ...(involve && { "nostreka.involve": involve }),
         } } });
         // Shows this answer, or what somebody else wrote first.
         issue = await read();
@@ -465,8 +447,8 @@ export function createKata(tasks) {
       if (!validRef(ref) || typeof issue.title !== "string") fail(502, "Invalid Tasks issue.");
       const parentUid = links.find(link => link.type === "parent" && link.from?.uid === issue.uid)?.to?.uid;
       const state = taskState({ ...issue, labels, ...await blocking(issue, signal, { links }) });
-      const row = { uid: issue.uid, parent: parentUid, together: state.together };
-      await underPlans([row], { id: issue.project_id }, signal);
+      const row = { uid: issue.uid, parent: parentUid, together: state.together, trust: state.trust, involve: state.involve };
+      await underPlans(tasks, [row], { id: issue.project_id }, signal);
       const { threadIds } = task(issue);
       return {
         uid: issue.uid,
@@ -528,7 +510,7 @@ export function createKata(tasks) {
         const result = await show(issue);
         const pending = proposal(result);
         if (!result) fail(404, "Task unavailable.");
-        const [row] = await underPlans([boardRow(result, space.id)], project, signal);
+        const [row] = await underPlans(tasks, [boardRow(result, space.id)], project, signal);
         return { ...row, ...task(result), body: result.body, proposal: pending, source: sourceOf(result.metadata) ?? undefined,
           comments: result.comments.map(({ author, body, created_at }) => ({ author, body, createdAt: created_at })) };
       }
@@ -609,6 +591,10 @@ export function createKata(tasks) {
     // The caretaker's own note on how a task stands.
     async say(space, ref, now, signal) {
       const project = await resolveProject(space, signal);
+      if (now.state === "decide") {
+        const issue = await showIssue(project, ref, signal);
+        if (issue && await handedOver(tasks, issue, issue.parent?.uid, signal)) now = unasked(now);
+      }
       await tasks.request("POST", `/api/v1/projects/${project.id}/issues/${ref}/metadata`,
         { signal, body: { actor: "caretaker", patch: { "nostreka.now": now } } });
     },
@@ -653,6 +639,8 @@ export function createKata(tasks) {
         if (!issue) fail(404, "Task unavailable.");
         const patch = change({ issue, metadata: issue.metadata ?? {}, pulls: pullsOf(issue.metadata) });
         if (!patch) return;
+        const now = patch["nostreka.now"];
+        if (now?.state === "decide" && await handedOver(tasks, issue, issue.parent?.uid, signal)) patch["nostreka.now"] = unasked(now);
         const { status } = await tasks.request("POST", path + "/metadata", { signal, ifMatch: `"rev-${issue.revision}"`, body: { actor: "nostreka", patch } });
         if (status !== 412) return;
         if (tries === 9) fail(409, "The task keeps changing. Try again.");

@@ -2,6 +2,7 @@
 //! Start a personal Seszat host and attach local clients to it and Tet.
 
 use std::collections::{BTreeMap, HashSet};
+use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::net::TcpListener;
@@ -143,6 +144,7 @@ pub struct LocalHost {
     pub tet_folder: PathBuf,
     pub process: Option<Child>,
     pub managed: Option<ManagedConfig>,
+    pub maintenance_socket: Option<OsString>,
     pub wakeup_fd: RawFd,
     pub pid: i32,
     pub port: u16,
@@ -310,6 +312,7 @@ impl LocalHost {
             tet_folder,
             process: None,
             managed: None,
+            maintenance_socket: None,
             wakeup_fd: -1,
             pid: 0,
             port: 0,
@@ -408,6 +411,9 @@ impl LocalHost {
                 "SESZAT_PERSONAL_THREADS_DB",
                 self.tet_folder.join("tet.sqlite"),
             );
+        }
+        if let Some(ref socket) = self.maintenance_socket {
+            cmd.env("SESZAT_MAINTENANCE_SOCKET", socket);
         }
         let mut peer_binding = None;
         if !self.tet_only {
@@ -1796,6 +1802,10 @@ pub fn run_session(
         return Err(AppError::msg("Expected a project directory"));
     }
 
+    let maintenance_socket = managed.as_ref().and_then(|_| {
+        std::env::var_os("SESZAT_MAINTENANCE_SOCKET").filter(|v| !v.is_empty())
+    });
+
     let keys_to_remove: Vec<String> = std::env::vars()
         .map(|(k, _)| k)
         .filter(|k| is_engine_setting(k))
@@ -1848,6 +1858,7 @@ pub fn run_session(
 
     let mut service = LocalHost::new(home.clone(), binary.clone(), project);
     service.managed = managed.clone();
+    service.maintenance_socket = maintenance_socket;
     service.wakeup_fd = wakeup.raw_fd();
 
     if mode == SessionMode::Tet {

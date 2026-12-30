@@ -1029,7 +1029,7 @@ fn engine_reads_trusted_agent_env_at_start() {
         r#"#!/bin/sh
 cat >/dev/null
 test "$SESZAT_PRIVATE_CONTEXT_KIND" = tet || exit 1
-test -z "${NTSK_AUTH_TOKEN+x}${T3CODE_TEST+x}${SESZAT_PERSONAL_THREADS_DB+x}" || exit 1
+test -z "${NTSK_AUTH_TOKEN+x}${T3CODE_TEST+x}${SESZAT_PERSONAL_THREADS_DB+x}${SESZAT_MAINTENANCE_SOCKET+x}" || exit 1
 test -z "${NOSTREKA_TASKS_TOKEN+x}${NOSTREKA_DOCUMENTS_MCP_TOKEN+x}${NOSTREKA_TET_LISTEN+x}" || exit 1
 test "$NOSTREKA_MCP_COMMAND" = "$(dirname "$0")/nostreka-ai" || exit 1
 printf '%s\n' "$GIT_SSH_COMMAND" "$NOSTREKA_AGENT_SESSION" "$NTSK_AUTHOR" > observed
@@ -1047,6 +1047,7 @@ printf '%s\n' "$GIT_SSH_COMMAND" "$NOSTREKA_AGENT_SESSION" "$NTSK_AUTHOR" > obse
                 .env("NOSTREKA_TASKS_TOKEN", "fixture")
                 .env("NOSTREKA_DOCUMENTS_MCP_TOKEN", "fixture")
                 .env("NOSTREKA_TET_LISTEN", "127.0.0.1:4823")
+                .env("SESZAT_MAINTENANCE_SOCKET", "/run/seszat-process-preview.sock")
                 .env_remove("NOSTREKA_AGENT_SESSION")
                 .env("NTSK_AUTHOR", "caller"),
         );
@@ -1062,7 +1063,7 @@ printf '%s\n' "$GIT_SSH_COMMAND" "$NOSTREKA_AGENT_SESSION" "$NTSK_AUTHOR" > obse
     fs::write(
         &payload,
         "# comment\n\nGIT_SSH_COMMAND=\"$HOME\" a=b # x \ninvalid\nNOSTREKA_AGENT_SESSION=1\n\
-         SESZAT_PRIVATE_CONTEXT_KIND=other\nSESZAT_PERSONAL_THREADS_DB=other\nT3CODE_TEST=other\n\
+         SESZAT_PRIVATE_CONTEXT_KIND=other\nSESZAT_PERSONAL_THREADS_DB=other\nSESZAT_MAINTENANCE_SOCKET=/tmp/other.sock\nT3CODE_TEST=other\n\
          NTSK_AUTHOR=agent\nNTSK_AUTH_TOKEN=unused\n",
     )
     .unwrap();
@@ -1076,6 +1077,74 @@ printf '%s\n' "$GIT_SSH_COMMAND" "$NOSTREKA_AGENT_SESSION" "$NTSK_AUTHOR" > obse
     let (observed, log) = run();
     assert_eq!(observed, "inherited\n\n\n");
     assert!(log.contains("agent.env") && log.contains("writable"));
+}
+
+/// Catches `service-run` stripping the operator-configured maintenance socket before starting Seszat,
+/// or letting `agent.env` override it.
+#[test]
+fn service_run_forwards_maintenance_socket_to_engine() {
+    let tmp = support::temp_dir("nostreka-maint-sock-");
+    let root = tmp.path();
+    let base = root.join("nostreka");
+    let home = base.join("host");
+    let userdata = home.join("userdata");
+    let project = base.join("Conversations");
+    for d in [&base, &home, &userdata, &project] {
+        fs::create_dir_all(d).unwrap();
+        fs::set_permissions(d, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let env_id = "11111111-1111-4111-8111-111111111111";
+    fs::write(userdata.join("environment-id"), format!("{env_id}\n")).unwrap();
+    rusqlite::Connection::open(userdata.join("state.sqlite"))
+        .unwrap()
+        .execute_batch("PRAGMA application_id = 0x535A5431;")
+        .unwrap();
+    let release = base.join("ai-test");
+    stage_pkg(&release, "null", "itest\n", Some(bin_nostreka_ai()), false);
+    std::os::unix::fs::symlink("ai-test", base.join("ai")).unwrap();
+    let observed_path = root.join("observed");
+    write_executable(
+        &release.join("seszat"),
+        &format!(
+            "#!/bin/sh\ncat >/dev/null\nprintf '%s\\n%s\\n' \"$SESZAT_MAINTENANCE_SOCKET\" \"$T3CODE_TEST\" > {}\nexit 1\n",
+            observed_path.display()
+        ),
+        0o700,
+    );
+    let agent_env = base.join("agent.env");
+    fs::write(&agent_env, "SESZAT_MAINTENANCE_SOCKET=/tmp/from-agent-env.sock\n").unwrap();
+    fs::set_permissions(&agent_env, fs::Permissions::from_mode(0o600)).unwrap();
+    let port = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    fs::write(
+        base.join("hosting.json"),
+        serde_json::json!({
+            "home": home.to_string_lossy(),
+            "project": project.to_string_lossy(),
+            "role": "agent",
+            "port": port,
+            "environmentId": env_id,
+            "operator": home.to_string_lossy(),
+            "env": {}
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let status = Command::new(base.join("ai/nostreka-ai"))
+        .arg("service-run")
+        .env("SESZAT_MAINTENANCE_SOCKET", "/run/seszat-process-preview.sock")
+        .env("T3CODE_TEST", "strip-me")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .unwrap();
+    assert!(!status.success());
+    let observed = fs::read_to_string(&observed_path).unwrap();
+    assert_eq!(observed, "/run/seszat-process-preview.sock\n\n");
 }
 
 /// Catches an install that blames the network, or goes on to register a service that cannot

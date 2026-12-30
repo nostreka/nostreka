@@ -146,7 +146,7 @@ export function forgetFilePlaces() { left.clear(); }
 
 // `projects` gives the projects of this Space and `all` the Spaces, on the page of every Space. `pane` holds the reader.
 // `about` tells where the files are kept. `keepsDeliveries` says that the home keeps the files of conversations.
-export function spaceFiles(container, space, { folder: initial, fileList, pane, refreshStorage = () => {}, projects = () => [], all, about, keepsDeliveries, searches, parent, thread = () => {}, access, holder = id => id,
+export function spaceFiles(container, space, { folder: initial, fileList, pane, refreshStorage = () => {}, projects = () => [], all, about, keepsDeliveries, searches, parent, thread = () => {}, access, holder = id => id, unseen = () => [],
   moved = () => {} } = {}) {
   const spot = all ? "all" : space.id;
   const before = left.get(spot);
@@ -212,10 +212,10 @@ export function spaceFiles(container, space, { folder: initial, fileList, pane, 
   async function lookUp(current, offset = 0) {
     const query = filter.value.trim();
     try {
-      const result = await findFiles({ query, scope, offset });
+      const result = await findFiles({ query, scope, offset }, { unseen: unseen() });
       if (current !== lookups || !area.isConnected) return;
       if (offset) result.items = [...found.items, ...result.items];
-      if (offset) result.gaps = [...found.gaps, ...result.gaps], result.missed = found.missed, result.early = found.early, result.incomplete ||= found.incomplete;
+      if (offset) result.gaps = [...found.gaps, ...result.gaps], result.missed = found.missed, result.early = found.early, result.incomplete ||= found.incomplete, result.retry ||= found.retry;
       found = { ...result, query };
     } catch (error) {
       if (current !== lookups || !area.isConnected || error.name === "AbortError") return;
@@ -232,7 +232,7 @@ export function spaceFiles(container, space, { folder: initial, fileList, pane, 
     const names = spaceNames();
     const text = asks() ? searchError ? t("Files could be searched only by the names on this page. ", "Udało się przeszukać tylko nazwy z tej strony. ") + hostError(searchError.message) :
       found ? gapText(found, id => names.get(id)) : "" : "";
-    gaps.replaceChildren(...(text ? [text + " ", button(t("Retry", "Spróbuj ponownie"), () => look(0), "accent")] : loadGaps ? [loadGaps] : []));
+    gaps.replaceChildren(...(text ? [text + " ", ...(searchError || found?.retry ? [button(t("Retry", "Spróbuj ponownie"), () => look(0), "accent")] : [])] : loadGaps ? [loadGaps] : []));
   }
   // What the search found joins the files of the page. The same file appears once, with the version that matched.
   function listed(query) {

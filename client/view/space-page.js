@@ -4,6 +4,7 @@ import { place as tellPlace } from "./bridge.js";
 import { caretaker } from "./caretaker.js";
 import { allSpaces, heldSpaces, pageLost, pageNeed, pageSite, threadKey, threadLines } from "./integration.js";
 import { details } from "./project.js";
+import { unseenSpaces } from "./file-finder.js";
 import { forgetFilePlaces, spaceFiles } from "./space-files.js";
 import { spaceTopics } from "./space-topics.js";
 import { currentSpace } from "./spaces.js";
@@ -786,7 +787,8 @@ export function spacePage(main) {
       projects: () => state.spaces.filter(s => s.parentId === space.id && (space.archived || !s.archived)),
       all: all && (() => state.spaces.filter(s => !s.archived)), about: () => storage.about(), keepsDeliveries: state.keepsDeliveries, searches: state.searchesFiles,
       parent: space.parentId && state.spaces.find(s => s.id === space.parentId), thread: () => fromThread, access: revision,
-      holder: id => state.spaces.find(s => s.id === id)?.parentId ?? id });
+      holder: id => state.spaces.find(s => s.id === id)?.parentId ?? id,
+      unseen: () => unseenSpaces(all ? "personal" : space.id, state.spaces) });
     if (!isFiles) files?.close();
     const newTopics = isTopics && !topicsView;
     if (newTopics && all) {

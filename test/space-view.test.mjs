@@ -106,6 +106,7 @@ function openPages(answers = {}) {
     caretaker: () => ({ node: Object.assign(el("section"), { hidden: true }), on: false, load() {}, show() {}, place() {}, reset() {} }),
     clearReplyDrafts() {},
     forgetFilePlaces() {},
+    unseenSpaces: () => [],
     spaceQueue: options => ({ node: Object.assign(el("section"), { hidden: true }), reset() {}, flush() { flushed.push(1); }, update: (...args) => { queued = { ...options, tasks: args[0], asked: args[2] }; } }),
     spaceLines: () => ({ node: el("section"), on: () => false, reset() {}, update() {}, load() {} }),
     spaceDelivery: () => ({ summary: el("div"), prs: el("div"), releases: el("div"), reset() {}, update() {} }),

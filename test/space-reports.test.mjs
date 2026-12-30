@@ -120,6 +120,7 @@ function openHarness(answers = {}) {
     deliveryGrants: () => ({ node: el("div"), load() {}, reset() {} }),
     clearReplyDrafts() {},
     forgetFilePlaces() {},
+    unseenSpaces: () => [],
     spaceQueue: () => ({ node: Object.assign(el("section"), { hidden: true }), reset() {}, flush() {}, update() {} }),
     spaceLines: () => ({ node: el("section"), on: () => false, reset() {}, update() {}, load() {} }),
     spaceDelivery: () => ({ summary: el("div"), prs: el("div"), releases: el("div"), reset() {}, update() {} }),

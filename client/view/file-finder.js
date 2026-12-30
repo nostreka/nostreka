@@ -2,6 +2,7 @@
 // Search in Files by the home, and by the words of messages on computers that only this device can read.
 import { chosenDraft } from "../chosen-files.mjs";
 import { folderKey, projectKey, savedKey } from "./file-collection.js";
+import { sees } from "./integration.js";
 import { el, locale, request, t } from "./ui.js";
 
 const shortDate = new Intl.DateTimeFormat(locale, { day: "numeric", month: "short", year: "numeric" });
@@ -18,8 +19,15 @@ function paramsOf(scope) {
   }
 }
 
+// All Spaces means those that the asking Space may see. The home leaves the others out without a word, so they are named here.
+export function unseenSpaces(from, spaces) {
+  const open = space => ({ ...space, seesOthers: space.seesOthers !== false, visibleToOthers: space.visibleToOthers !== false });
+  const reader = spaces.find(space => space.id === from);
+  return reader ? spaces.filter(space => !space.parentId && !space.archived && !sees(open(reader), open(space))).map(space => space.name) : [];
+}
+
 // `find` answers with rows of the home. Each names the exact version that matched, also when a newer one exists.
-export async function findFiles({ query, scope, offset = 0 }, { limit = pageSize } = {}) {
+export async function findFiles({ query, scope, offset = 0 }, { limit = pageSize, unseen = [] } = {}) {
   const params = paramsOf(scope), q = { ...(query && { query }), offset, limit };
   const ids = scope.kind === "thread" ? scope.revisionIds ?? [] : [];
   const lists = await Promise.all([
@@ -37,8 +45,11 @@ export async function findFiles({ query, scope, offset = 0 }, { limit = pageSize
   // Without the thread itself the home knows only the messages that were on screen.
   const early = scope.kind === "thread" && scope.more && !lists[0].items.length;
   return { items, nextOffset: lists[0].nextOffset ?? null, gaps: lists.flatMap(list => list.gaps ?? []), missed: lists[2].missed ?? [],
-    early, incomplete: early || lists.some(list => list.incomplete || list.partial) };
+    early, ...reach(scope.kind === "all" ? unseen : [], early || lists.some(list => list.incomplete || list.partial)) };
 }
+
+// Asking again helps only with what could have answered.
+const reach = (unseen, retry) => ({ unseen, retry, incomplete: retry || unseen.length > 0 });
 
 async function inMessages(query, scope, params) {
   const { hits, partial, missed } = await request("messageFiles", { query, ...(scope.kind === "thread" && { thread: { environmentId: scope.environmentId, threadId: scope.threadId } }) })
@@ -82,8 +93,10 @@ export function reason(match) {
 const sources = { folder: t("folders", "foldery"), messages: t("messages", "wiadomości"), library: t("changed files", "zmienione pliki"),
   content: t("the text of some documents", "treść części dokumentów") };
 // Says what stayed unsearched, by name.
-export function gapText({ gaps, missed, early, incomplete }, spaceName) {
-  if (!incomplete) return "";
+export function gapText({ gaps, missed, early, unseen = [], retry }, spaceName) {
+  const hidden = unseen.length ? t("Not searched, because they can’t be seen from here: " + unseen.join(", ") + ". Open such a Space to search it.",
+    "Nie przeszukano, bo stąd ich nie widać: " + unseen.join(", ") + ". Otwórz taki Space, żeby w nim szukać.") : "";
+  if (!retry) return hidden;
   const places = [...Map.groupBy(gaps, gap => gap.source)].map(([source, rows]) => {
     const names = [...new Set(rows.map(row => spaceName(row.spaceId)).filter(Boolean))];
     return sources[source] + (names.length ? " (" + names.slice(0, 3).join(", ") + (names.length > 3 ? "…" : "") + ")" : "");
@@ -91,7 +104,7 @@ export function gapText({ gaps, missed, early, incomplete }, spaceName) {
   if (missed.length) places.push(t("messages on ", "wiadomości na: ") + missed.join(", "));
   if (early) places.push(t("earlier messages of this conversation", "wcześniejsze wiadomości tej rozmowy"));
   return t("Not everything could be searched", "Nie wszystko udało się przeszukać") + (places.length ? ": " + places.join(", ") : "") +
-    t(". Something can be missing.", ". Czegoś może brakować.");
+    t(". Something can be missing.", ". Czegoś może brakować.") + (hidden && " " + hidden);
 }
 
 export const scopeKey = scope => JSON.stringify([scope.kind, scope.id, scope.path, scope.threadId]);

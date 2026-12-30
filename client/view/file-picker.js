@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 // Choosing files for a message, with the same search as in Files.
 import { savedKey, selection } from "./file-collection.js";
-import { chosenFile, chosenLabel, draftOf, findFiles, foundFile, foundKey, gapText, reason, scopeSelect } from "./file-finder.js";
+import { chosenFile, chosenLabel, draftOf, findFiles, foundFile, foundKey, gapText, reason, scopeSelect, unseenSpaces } from "./file-finder.js";
 import { button, date, dialog, el, field, hostError, icon, request, t } from "./ui.js";
 
 // `searches` is false for a home that keeps deliveries but cannot search them yet. Its list answers then.
@@ -65,7 +65,7 @@ export function chooseFiles({ spaceId, spaces, thread, everywhere, searches, add
       t("Nothing found in what could be searched.", "Nic nie znaleziono w tym, co udało się przeszukać.") : t("Nothing found.", "Nic nie znaleziono.")));
     else if (found?.nextOffset != null) list.append(button(t("Show more", "Pokaż więcej"), () => look(found.nextOffset), "space-more"));
     const text = failed ? hostError(failed.message) : found ? gapText(found, id => names.get(id)) : "";
-    gaps.replaceChildren(...(text ? [text + " ", button(t("Retry", "Spróbuj ponownie"), () => look(), "accent")] : []));
+    gaps.replaceChildren(...(text ? [text + " ", ...(failed || found.retry ? [button(t("Retry", "Spróbuj ponownie"), () => look(), "accent")] : [])] : []));
     if (held) [...list.children].find(node => node.dataset.file === held)?.querySelector(active.matches("select") ? "select" : "input")?.focus({ preventScroll: true });
   }
 
@@ -73,7 +73,7 @@ export function chooseFiles({ spaceId, spaces, thread, everywhere, searches, add
     const current = ++lookups;
     failed = undefined;
     try {
-      const result = searches ? await findFiles({ query: query.value.trim(), scope, offset }, { limit: 50 }) : { items: [], nextOffset: null, gaps: [], missed: [] };
+      const result = searches ? await findFiles({ query: query.value.trim(), scope, offset }, { limit: 50, unseen: unseenSpaces(spaceId, spaces) }) : { items: [], nextOffset: null, gaps: [], missed: [] };
       const known = await saved;
       if (current !== lookups || !box.isConnected) return;
       const rows = searches ? result.items.filter(item => item.kind !== "folder").map(item => {

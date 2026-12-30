@@ -17,6 +17,11 @@ const run = promisify(execFile);
 const here = fileURLToPath(new URL(".", import.meta.url));
 const turnTimeout = 6 * 60_000;
 
+// Group revisions by document, but download the exact attachment of this turn.
+export function publishedDelivery(file) {
+  return { kind: "file", name: file.name, document: file.fileId ?? file.id, id: file.id };
+}
+
 function parse(value) {
   if (typeof value !== "string") return value;
   try { return JSON.parse(value); } catch { return null; }
@@ -82,7 +87,7 @@ class Copy {
       seen.add(item.id);
       const page = find(item.output, "htmlRender"), file = find(item.output, "publishedFile");
       if (page?.attachmentId) files.push({ kind: "page", name: page.title + ".html", document: page.fileId, id: page.attachmentId });
-      if (file?.id) files.push({ kind: "file", name: file.name, document: file.id, id: file.id });
+      if (file?.id) files.push(publishedDelivery(file));
       if (item.type !== "assistant_message") continue;
       for (const path of localPaths(item.text ?? "")) {
         if (existsSync(path) && statSync(path).isFile()) files.push({ kind: "link", name: basename(path), path });

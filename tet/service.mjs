@@ -1559,7 +1559,7 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
         }
         return modified(moved);
       }
-      case "spaceFilesList": return requireSpaceFiles().list(space, p.path);
+      case "spaceFilesList": return requireSpaceFiles().list(space, p.path, { recursive: p.recursive === true });
       case "localSpaceFile":
         if (!ownerRequest) fail(403, "Use your own Tet home.");
         return requireSpaceFiles().localFile(space, p.path);

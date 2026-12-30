@@ -136,25 +136,29 @@ function workerHistory(w) {
   return { conversation, worker, history };
 }
 
-for (const format of ["HTML", "legacy HTML", "PDF"]) for (const first of ["Tet", "worker"])
+for (const format of ["HTML", "legacy HTML", "PDF", "legacy PDF"]) for (const first of ["Tet", "worker"])
 test(`${format} history stays one document when ${first} gets there first`, async t => {
   const w = world(t, { local: true });
   const { conversation, worker, history } = workerHistory(w);
-  const ext = format === "PDF" ? "pdf" : "html";
-  const mime = format === "PDF" ? "application/pdf" : "text/html";
+  const ext = format.endsWith("PDF") ? "pdf" : "html";
+  const mime = ext === "pdf" ? "application/pdf" : "text/html";
+  const numbered = !format.startsWith("legacy");
+  const documentId = thread + "-11111111-2222-3333-4444-555555555551-" + ext;
   const pages = [1, 2].map(version => {
     const id = thread + "-11111111-2222-3333-4444-55555555555" + version + "-" + ext;
     const bytes = Buffer.from("body-" + version);
     const name = "page-" + version + "." + ext;
     conversation.storeFile("contact", "matter/task/" + version, {
-      id, name, mime, ...(format === "HTML" && { publishedHeight: 300, version }), base64: bytes.toString("base64"),
+      id, name, mime, base64: bytes.toString("base64"),
+      ...(format === "HTML" && { publishedHeight: 300, version }),
+      ...(format === "PDF" && { documentId, version, ...(version === 2 && { revisionOf: documentId }) }),
     }, worker);
     return { bytes, input: { history: "1", attachmentId: id, name, mime } };
   });
   if (first === "Tet") {
     const { counts } = await history.runOnce();
-    assert.equal(counts.pending, format === "HTML" ? 1 : 2);
-    assert.equal(w.rows().length, format === "HTML" ? 1 : 0);
+    assert.equal(counts.pending, numbered ? 1 : 2);
+    assert.equal(w.rows().length, numbered ? 1 : 0);
   }
   await w.capture("worker-1", pages[0].bytes, pages[0].input);
   await w.settled("worker-1");

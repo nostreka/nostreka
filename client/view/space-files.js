@@ -250,7 +250,7 @@ export function spaceFiles(container, space, { folder: initial, fileList, pane, 
 
   function drawPath() {
     crumbs.hidden = home();
-    filter.placeholder = filter.ariaLabel = home() ? t("Search files", "Szukaj w plikach") : t("Filter this folder", "Filtruj ten folder");
+    filter.placeholder = filter.ariaLabel = all ? t("Filter recent documents and Spaces", "Filtruj ostatnie dokumenty i Spaces") : home() ? t("Search files", "Szukaj w plikach") : t("Filter this folder", "Filtruj ten folder");
     let parent = "";
     const names = folder ? folder.split("/") : [];
     crumbs.replaceChildren(button(t("Files", "Pliki"), () => load(""), "accent"), ...names.flatMap(name => {
@@ -367,12 +367,20 @@ export function spaceFiles(container, space, { folder: initial, fileList, pane, 
     notice(t(`Permanently deleted “${entry.name}”.`, `Usunięto trwale „${entry.name}”.`), ...(undo ? [undo] : []));
   }
 
+  // Nothing can be read, moved or selected any more under a path that is gone.
+  function forget({ path }) {
+    const gone = file => file.kind === "folder" && (file.path === path || file.path.startsWith(path + "/"));
+    if (opened && gone(opened)) close();
+    for (const file of chosen.files()) if (gone(file)) chosen.toggle(file, false);
+  }
+
   async function checkDeletionStatus(entry, operationId, mode) {
     notice(t(`Checking whether “${entry.name}” was deleted…`, `Sprawdzam, czy „${entry.name}” usunięto…`));
     try {
       const st = await request("spaceFilesDeletionStatus", { operationId, path: entry.path });
       if (st?.state === "done" && st.result) {
         void refreshStorage();
+        if (st.result.outcome !== "not-trashed") forget(entry);
         await load();
         if (st.result.outcome === "trashed") return showTrashedNotice(entry, st.result);
         if (st.result.outcome === "deleted") return showPermanentDeletedNotice(entry, st.result);
@@ -388,6 +396,7 @@ export function spaceFiles(container, space, { folder: initial, fileList, pane, 
           `„${entry.name}” nadal tu jest. Nic nie usunięto.`),
         button(t("Try again", "Spróbuj ponownie"), () => mode === "trash" ? trashEntry(entry) : openPermanentDelete(entry), "accent"));
       }
+      forget(entry);
       await load();
       notice(t(`“${entry.name}” is no longer here, but it’s unclear whether it’s in the Trash.`,
         `„${entry.name}” już tu nie ma, ale nie wiadomo, czy jest w Koszu.`));
@@ -474,6 +483,7 @@ export function spaceFiles(container, space, { folder: initial, fileList, pane, 
         return;
       }
       void refreshStorage();
+      forget(entry);
       await load();
       if (result?.outcome === "partial") {
         notice(t(`Only part of “${entry.name}” was deleted. Files left: ${result.remaining}.`,
@@ -547,6 +557,7 @@ export function spaceFiles(container, space, { folder: initial, fileList, pane, 
         return;
       }
       void refreshStorage();
+      forget(entry);
       await load();
       showTrashedNotice(entry, result);
     } catch (error) {
@@ -685,8 +696,8 @@ export function spaceFiles(container, space, { folder: initial, fileList, pane, 
       if (text && !value.includes(".")) value += ".txt";
       const path = move ? childPath(value, entry.name) : childPath(inside, value);
       if (several) {
-        const failed = [];
-        for (const file of several) {
+        const failed = [], moving = several.filter(file => parentPath(file.path) !== value);
+        for (const file of moving) {
           try {
             await request("spaceFilesMove", { from: file.path, to: childPath(value, file.name), baseRevisionId: file.revisionId, expectedKind: "file" });
             chosen.toggle({ key: folderKey(file.path) }, false);
@@ -696,7 +707,7 @@ export function spaceFiles(container, space, { folder: initial, fileList, pane, 
           }
         }
         await load();
-        const done = t("Moved: ", "Przeniesiono: ") + filesCount(several.length - failed.length);
+        const done = t("Moved: ", "Przeniesiono: ") + filesCount(moving.length - failed.length);
         return queueMicrotask(() => failed.length ? dialog(done, el("p", "", t("These stayed where they were:", "Te zostały na swoim miejscu:")),
           el("div", "stack upload-paths", ...failed.map(line => el("div", "", line)))) : notice(done));
       }
@@ -731,7 +742,7 @@ export function spaceFiles(container, space, { folder: initial, fileList, pane, 
         name.selectedIndex = 0;
         report(error);
       } finally {
-        accept.disabled = name.value === inside;
+        accept.disabled = (several || [entry]).every(file => parentPath(file.path) === name.value);
         name.disabled = false;
         name.focus();
       }
@@ -845,12 +856,14 @@ export function spaceFiles(container, space, { folder: initial, fileList, pane, 
     return line;
   }
 
+  const folderMenu = entry => tool(t("Actions", "Opcje") + " · " + entry.name, "more",
+    () => menu({ key: folderKey(entry.path), kind: "folder", name: entry.name, entry }));
+
   function folderRow(entry) {
-    const file = { key: folderKey(entry.path), kind: "folder", name: entry.name, entry };
     const openRow = button(el("span", "file-tile folder", icon("folder")), () => load(entry.path), "file-open");
     openRow.append(el("span", "grow", el("span", "file-name", entry.name)));
-    const line = el("div", "file-row", openRow, tool(t("Actions", "Opcje") + " · " + entry.name, "more", () => menu(file)));
-    line.dataset.file = file.key;
+    const line = el("div", "file-row", openRow, folderMenu(entry));
+    line.dataset.file = folderKey(entry.path);
     return line;
   }
 
@@ -887,7 +900,8 @@ export function spaceFiles(container, space, { folder: initial, fileList, pane, 
     const groups = [
       group("projects", all ? "Spaces" : t("Projects", "Projekty"), shortcuts, ({ id, name }) =>
         button(el("span", "truncate", name), () => request("openSpace", { spaceId: id, show: { tab: "files" } }), "file-place", all ? "spaces" : "list")),
-      group("folders", t("Folders", "Foldery"), folders, entry => button(el("span", "truncate", entry.name), () => load(entry.path), "file-place", "folder")),
+      group("folders", t("Folders", "Foldery"), folders, entry => el("span", "file-folder",
+        button(el("span", "truncate", entry.name), () => load(entry.path), "file-place", "folder"), folderMenu(entry))),
     ].filter(Boolean);
     places.hidden = !groups.length;
     places.replaceChildren(...groups);
@@ -928,6 +942,8 @@ export function spaceFiles(container, space, { folder: initial, fileList, pane, 
     const loading = home() && [!all && library, (all || !space.kataProject) && documents].includes(undefined);
     table.replaceChildren(...folders.map(folderRow), ...shownRows.map(row => row.series ? seriesRow(row) : fileRow(row)), ...(more ? [more] : []));
     if (!list.length && !folders.length) table.append(el("p", "muted", loading ? t("Loading…", "Wczytywanie…") :
+      query && all ? t("No matches among recent documents. Open a Space to search all its files.",
+        "Brak wyników wśród ostatnich dokumentów. Otwórz Space, żeby przeszukać wszystkie jego pliki.") :
       query ? t("No matches. Try another word from the name.", "Brak wyników. Spróbuj innego słowa z nazwy.") :
       !home() ? t("This folder is empty.", "Ten folder jest pusty.") : all ? t("No recent documents.", "Nie ma ostatnich dokumentów.") :
       t("Nothing here yet. Upload a file, or drop one here.", "Tu jeszcze nic nie ma. Prześlij plik albo upuść go tutaj.")));

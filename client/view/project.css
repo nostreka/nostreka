@@ -166,6 +166,7 @@ dialog.task-details { width: min(680px, 100% - 24px); padding: clamp(18px, 4vw, 
 .space-page .file-group summary { padding: 6px 0; border: 0; }
 .file-group[open] { flex: 1 1 100%; }
 .file-group nav { display: flex; flex-wrap: wrap; gap: 5px; padding: 2px 0 8px; border: 0; }
+.file-folder { display: flex; max-width: 100%; min-width: 0; }
 .file-place { max-width: 100%; padding: 4px 10px; border: 1px solid var(--line); border-radius: 9px; font-size: 13px; font-weight: 450; }
 .file-place svg { flex: none; width: 14px; height: 14px; color: var(--muted); }
 .space-page .file-heading { gap: 2px; margin-top: 6px; }

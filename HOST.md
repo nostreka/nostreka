@@ -1005,7 +1005,16 @@ The home method `fileSearch` and the owner's agent tool `search_documents` take 
 
 - Each page has `items`, `nextOffset`, `incomplete` and `gaps` by Space and source. Repeat the filters with `offset: nextOffset` until null. The default `limit` is 30, at most 100. A short query, unavailable storage, older host or truncated conversation search can leave gaps. An empty partial page cannot establish absence.
 - An item names its `collection` (`folder`, `delivery` or `saved`), Space, optional project, name, revision, and `match`. A message match has an excerpt and a message `ref`. The home checks the live attachment and access before returning it. A separately saved statement stays with its evidence. A folder keeps earlier paths from moves made through a supporting host in that Space.
-- To read the match with `read_document`, pass `collection`, `spaceId` as `space`, `itemId` and `revisionId`. For an unindexed folder file use the full `path` as `name` with its revision. An earlier name or message can point to an older version. Compare `fileRef.currentRevisionId` before editing.
+- To read the match with `read_document`, pass `collection`, `spaceId` as `space`, `itemId` and `revisionId`. For a folder file without an `itemId` use the full `path` as `name` with its revision. An earlier name or message can point to an older version. Compare `fileRef.currentRevisionId` before editing.
+
+##### Search the text of PDF and Word documents
+
+Set `"documentSearch": true` in the home's private configuration and restart the home to search the text of PDF and `.docx` files too. It is off by default. The home reads one document at a time in the background, newest deliveries first, and continues after a restart. The text stays in `document-text.sqlite` next to its database. No backup carries that file, and the home builds it again when it is missing. Remove the setting and restart to delete it.
+
+- A query matches as a quotation or when all its words are on one page or in one section. It takes at least three characters. A quotation that runs over a page break is not found. Headers, footers, footnotes and comments of Word documents are left out.
+- The `match` of kind `content` has an excerpt, the `page` of a PDF or the `section` of a Word document under its nearest heading, and `from`. Pass that `from` to `read_document` with the item to read there, and continue with `next`. Tet's own `read_file` takes the match as `document`. Reading works without the setting, for files up to 20 MiB, or 10 MiB when a paired computer reads from a Space on the home itself.
+- With a query the answer has `content`: `files` counts the versions of PDF and Word documents in reach and `searched` those whose text was searched. The rest are `pending`, `withoutText` (probably scans), `unreadable` (damaged or protected with a password), `tooLarge` (over 20 MiB), `cloudOnly` or `queryTooShort`. Any of these sets `incomplete` and adds a gap with the source `content`. `blankPages` counts pages without text in searched files and does not.
+- Files that are only in the cloud are never downloaded for this. The text of a changed, deleted or hidden document stops matching at once. The home removes it from the file on its next pass.
 
 Once the home keeps deliveries, the owner's devices can correct their history. `fileHistory({ id, revisionId? })` returns the current revision, numbered versions and corrections with `canUndo`. Each change takes a fresh `operationId` (8 to 128 letters, digits, underscores or hyphens). Reuse it for retries.
 

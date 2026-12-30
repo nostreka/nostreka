@@ -4,6 +4,8 @@ import { parallel } from "../shared/parallel.mjs";
 import { fail, granted, liveRef } from "../shared/seszat.mjs";
 import { listed, loadThreads, ownsThread, sourceThread } from "./lineage.mjs";
 import { readablePost } from "./memory.mjs";
+import { folderKey } from "./document-text.mjs";
+import { kindOf } from "./file-text.mjs";
 import { searchFolders } from "./file-search-folders.mjs";
 import { archiveAttachment } from "./history-ids.mjs";
 
@@ -105,7 +107,7 @@ async function messageMatches({ lib, readers, sql, contact }, sources, { reader,
   return found;
 }
 
-export function createFileSearch(db, { lib, readers, storage, contact, deliveries }) {
+export function createFileSearch(db, { lib, readers, storage, contact, deliveries, documentText }) {
   const sql = db.createTagStore();
   // An archive receipt identifies its original attachment by a hash. Rebuild the
   // mapping from IDs only, once per conversation, including for earlier imports.
@@ -164,21 +166,14 @@ export function createFileSearch(db, { lib, readers, storage, contact, deliverie
       const reason = (name, path) => !q ? { kind: "recent", text: name } :
         fold(name).includes(q) ? { kind: "name", text: name } :
         path && fold(path).includes(q) ? { kind: "path", text: path } : null;
+      let entries = [];
       if (!thread) {
         // A Space and its projects rarely share a folder, so only a search in one place requires it.
-        const { entries, incomplete } = await searchFolders(lib, storage, space, path ?? "", signal, { optional: spaces.length > 1 });
-        if (incomplete) gaps.push({ spaceId, source: "folder" });
-        for (const entry of entries) {
-          const { name, path, itemId, revisionId, fileRef, mime, size, dataless, mtimeMs } = entry;
-          const previous = entry.previousNames?.find(old => fold(old).includes(q));
-          const match = reason(name, path) || (previous && { kind: "previousName", text: previous });
-          if (match) add({ collection: "folder", kind: entry.kind === "directory" ? "folder" : "file",
-            name, path, itemId, revisionId, fileRef, mime, size, dataless, updatedAt: new Date(mtimeMs).toISOString(), match });
-        }
+        const found = await searchFolders(lib, storage, space, path ?? "", signal, { optional: spaces.length > 1 });
+        if (found.incomplete) gaps.push({ spaceId, source: "folder" });
+        entries = found.entries;
       }
-      if (path !== undefined) return;
-      const docs = documents(spaceId, archives);
-      collections.push({ spaceId, docs, add, reason });
+      collections.push({ spaceId, entries, docs: path === undefined ? documents(spaceId, archives) : new Map(), add, reason });
     });
     const all = new Map();
     for (const { spaceId, docs } of collections) {
@@ -206,18 +201,43 @@ export function createFileSearch(db, { lib, readers, storage, contact, deliverie
       return !lib.lookupOff(null) && (!ref.messageId || readablePost(sql, current.reader, ref.threadId)(ref.messageId) ||
         messages.get(ref)?.current());
     }
-    for (const { spaceId, docs, add, reason } of collections) {
+    // From here on nothing waits, so the text belongs to the versions that were just listed.
+    const text = q ? documentText?.search(q) : null;
+    const content = text && { files: 0, searched: 0 }, unsearched = new Set();
+    // Returns where the text of this very version matches and counts what could not be searched.
+    function inText(spaceId, key, revisionId, file) {
+      if (!text || !["pdf", "docx"].includes(kindOf(file))) return;
+      const { state, blankPages, at } = file.dataless ? { state: "cloudOnly" } : text.find(key, revisionId, file.size);
+      content.files++;
+      content[state] = (content[state] ?? 0) + 1;
+      if (blankPages) content.blankPages = (content.blankPages ?? 0) + blankPages;
+      if (state !== "searched") unsearched.add(spaceId);
+      return at && { kind: "content", at };
+    }
+    for (const { spaceId, entries, docs, add, reason } of collections) {
+      for (const entry of entries) {
+        const { name, path, itemId, revisionId, fileRef, mime, size, dataless, mtimeMs } = entry;
+        const previous = entry.previousNames?.find(old => fold(old).includes(q));
+        const found = entry.kind !== "directory" && inText(spaceId, folderKey(spaceId, entry), revisionId, entry);
+        const match = reason(name, path) || (previous && { kind: "previousName", text: previous }) || found;
+        if (match) add({ collection: "folder", kind: entry.kind === "directory" ? "folder" : "file",
+          name, path, itemId, revisionId, fileRef, mime, size, dataless, updatedAt: new Date(mtimeMs).toISOString(), match });
+      }
       for (const versions of docs.values()) {
         const head = versions[0].item;
+        let added = false;
         for (const { item, sources } of versions) {
           const refs = thread ? sources.filter(inThread) : sources;
           if (thread && !refs.length) continue;
           const { name, id: itemId, revisionId, mime, size, version } = item;
+          const found = inText(spaceId, revisionId, revisionId, item);
+          if (added) continue;
           let match = reason(name);
           if (match && item !== head && q) match.kind = "previousName";
           if (!match && item.statement?.text && fold(item.statement.text).includes(q)) {
             match = { kind: "statement", text: excerpt(item.statement.text, q) };
           }
+          match ??= found;
           if (!match) {
             const message = refs.map(ref => messages.get(ref)).find(row => row?.current() && fold(row.text).includes(q));
             if (message) match = { kind: "message", text: excerpt(message.text, q), ref: message.ref };
@@ -231,13 +251,16 @@ export function createFileSearch(db, { lib, readers, storage, contact, deliverie
           add({ collection: item.stored ? "delivery" : "saved", kind: item.kind === "note" ? "note" : "file",
             name, itemId, revisionId, mime, size, version, versionCount: versions.length, updatedAt: head.createdAt,
             ...catalogRef(item, head.revisionId), match });
-          break;
+          added = true;
         }
       }
     }
     results.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.spaceId.localeCompare(b.spaceId) ||
       (a.itemId ?? a.path).localeCompare(b.itemId ?? b.path));
-    return { items: results.slice(offset, offset + limit), nextOffset: offset + limit < results.length ? offset + limit : null,
-      incomplete: gaps.length > 0, gaps };
+    for (const spaceId of unsearched) gaps.push({ spaceId, source: "content" });
+    if (content?.pending) documentText.wake();
+    const items = results.slice(offset, offset + limit).map(row => row.match.at ? { ...row, match: text.show(row.match.at) } : row);
+    return { items, nextOffset: offset + limit < results.length ? offset + limit : null,
+      incomplete: gaps.length > 0, gaps, ...(content && { content }) };
   };
 }

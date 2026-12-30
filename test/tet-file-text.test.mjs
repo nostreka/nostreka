@@ -3,26 +3,10 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import test from "node:test";
 import { fileText } from "../build/seszat/tet/file-text.mjs";
+import { pdf } from "./fixtures/pdf.mjs";
 
 const Zip = createRequire(new URL("../build/seszat/tet/", import.meta.url))("adm-zip");
 const file = (name, bytes) => ({ name, mime: "", base64: Buffer.from(bytes).toString("base64") });
-
-// The smallest PDF with one line of text on each page.
-function pdf(...pages) {
-  const objects = ["<< /Type /Catalog /Pages 2 0 R >>",
-    `<< /Type /Pages /Count ${pages.length} /Kids [${pages.map((_, i) => 4 + i * 2 + " 0 R").join(" ")}] >>`,
-    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
-    ...pages.flatMap((text, i) => {
-      const draw = `BT /F1 12 Tf 20 100 Td (${text}) Tj ET`;
-      return [`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << /Font << /F1 3 0 R >> >> /Contents ${5 + i * 2} 0 R >>`,
-        `<< /Length ${draw.length} >>\nstream\n${draw}\nendstream`];
-    })];
-  let out = "%PDF-1.4\n";
-  const at = objects.map((body, i) => { const start = out.length; out += `${i + 1} 0 obj\n${body}\nendobj\n`; return start; });
-  const xref = out.length;
-  return out + `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n` + at.map(n => String(n).padStart(10, "0") + " 00000 n \n").join("") +
-    `trailer << /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF`;
-}
 
 // Tet could not open a contract or a bill and sent every question about one to a helper.
 test("Tet reads PDF, Word and older Polish text files and refuses what it cannot read", async () => {

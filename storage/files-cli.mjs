@@ -14,7 +14,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { contextDescription, contextInput } from "../shared/context-tool.mjs";
 import { z } from "zod";
-import { documentCollection, searchDocuments, SOURCE_HINT, SOURCE_REVISION_HINT } from "../shared/agent-files.mjs";
+import { documentCollection, documentFrom, searchDocuments, SOURCE_HINT, SOURCE_REVISION_HINT } from "../shared/agent-files.mjs";
 import { readPrivateBridgeFile } from "../shared/bridge.mjs";
 
 const HELP = `\
@@ -282,8 +282,8 @@ async function runStdioMcp(env = process.env) {
   server.registerTool(
     "read_document",
     {
-      description: "Read a text or small file (<= 4 MiB), its stable itemId (when available) and revision ID from any permitted Space by path or itemId. Pass revisionId to read a specific version and compare against currentRevisionId. For larger files, use `nostreka-ai files get`.",
-      inputSchema: z.strictObject({ space, name: nameOpt, itemId: itemIdOpt, revisionId: revisionIdOpt, collection: documentCollection }),
+      description: "Read a text or small file (<= 4 MiB), its stable itemId (when available) and revision ID from any permitted Space by path or itemId. Pass revisionId to read a specific version and compare against currentRevisionId. Pass from for the text of a PDF or Word document. For other larger files, use `nostreka-ai files get`.",
+      inputSchema: z.strictObject({ space, name: nameOpt, itemId: itemIdOpt, revisionId: revisionIdOpt, collection: documentCollection, from: documentFrom }),
       annotations: { readOnlyHint: true },
     },
     args => callMcpTool("read_document", args),

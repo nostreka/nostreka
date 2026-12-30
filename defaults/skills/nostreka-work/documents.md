@@ -8,8 +8,9 @@ Follow `nextOffset` with the same filters. Check `gaps` before ruling a file
 out. On older hosts use `list_documents` for the folder it covers.
 
 Open the match with `read_document` using its `collection`, `spaceId` as
-`space`, `itemId` (or `path` as `name`) and `revisionId`. Cite the document,
-version and page or section you checked. A search excerpt alone cannot
+`space`, `itemId` (or `path` as `name`) and `revisionId`. For the text of a PDF
+or Word document add `from`, where the tool has it: the one in the match, or 1.
+Cite the document, version and page or section you checked. A search excerpt alone cannot
 establish a deadline. Distinguish a due date from a filed form or a reminder.
 Confirm those actions only from their receipts. Leave personal checklists
 alone unless the person asks to turn them into tasks.

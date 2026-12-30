@@ -286,16 +286,21 @@ test("Tet searches documents in its own Space only for an owner turn", async t =
   const space = h.lib.createSpace({ name: "Workspace" }).id;
   const args = { query: "ulewa", limit: 100 };
   assert.throws(() => parseCall("search_documents", { threadId: "spoof" }), /Invalid Tet tool arguments/);
-  async function search(ownerRequest) {
+  async function search(ownerRequest, tool = "search_documents", input = args) {
     const res = await h.conversation.submit(space, "tet", { commandId: randomUUID(), text: "Search" }, t.signal, h.agent, ownerRequest);
     const invoke = (name, input) => h.invoke({ threadId: res.ref.threadId, runId: res.messageId, userMessageId: res.messageId,
       name, arguments: input, signal: t.signal });
     await invoke("seszat_turn_context", { sessionState: "fresh" });
-    return invoke("search_documents", args);
+    return invoke(tool, input);
   }
   assert.deepEqual(await search(true), page);
   await assert.rejects(search(false), /Only the owner/);
   assert.deepEqual(calls, [{ method: "agentSearchDocuments", space, args, owner: true }]);
+  const document = { space, collection: "delivery", itemId: "photo", revisionId: "one" };
+  const found = { name: "Offer.pdf", document, from: 3 };
+  await search(true, "read_file", found);
+  await assert.rejects(search(false, "read_file", found), /Only the owner/);
+  assert.deepEqual(calls.slice(1), [{ method: "agentReadFoundDocument", space, args: { ...document, name: "Offer.pdf", from: 3 }, owner: true }]);
 });
 
 test("Tet lookup_context is owner-only, un-truncated, and isolates warm sessions across recipient and access changes", { timeout: 20000 }, async t => {

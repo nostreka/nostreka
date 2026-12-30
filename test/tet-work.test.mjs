@@ -909,7 +909,7 @@ test("a tools grant carries the brief, exact requests and finished files back to
   assert.equal(card().title, "Report");
   assert.deepEqual(contact().jobThreads, [{ environmentId, threadId }]);
   assert.match(sent.text, /form submissions with outside effects.*preview_open with open=true/);
-  assert.match(sent.text, /seszat_document_list.*revisionOf/);
+  assert.match(sent.text, /seszat_document_list.*revisionOf.*notVerified.*delivery.state confirmed/);
   assert.ok(sent.text.includes(JSON.stringify(fileRef)));
   assert.equal(sent.attachments[0].forwarded, true);
   assert.deepEqual(sent.attachments[1].reuse, { itemId: "bill", revisionId: "v2" });
@@ -1340,7 +1340,7 @@ test("a matter takes a correction, a follow-up and a turn written in its thread,
   // A direct clarification keeps the result in Tet even without a structured report.
   await matters.write(space, { id, text: "Dokończ", tell: true }, origin, signal);
   assert.ok(sent.at(-1).text.includes(JSON.stringify({ name: pdf.name, revisionId: pdf.id })));
-  assert.match(sent.at(-1).text, /seszat_document_list.*revisionOf/);
+  assert.match(sent.at(-1).text, /seszat_document_list.*revisionOf.*notVerified.*delivery.state confirmed/);
   assert.deepEqual(sent.at(-1).outputSchema, sent[0].outputSchema);
   const handed = projection.runs.at(-1);
   projection.messages.push({ id: "direct", threadId: handed.threadId, role: "user", createdBy: "user", createdAt: instant(), runId: handed.id, text: "Zmiana" });

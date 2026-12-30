@@ -22,6 +22,11 @@ export function publishedDelivery(file) {
   return { kind: "file", name: file.name, document: file.fileId ?? file.id, id: file.id };
 }
 
+// Tet's card identifies the download in ref and the worker's document separately.
+export function tetDelivery({ name, ref, documentId }) {
+  return publishedDelivery({ name, id: ref.fileId, fileId: documentId });
+}
+
 function parse(value) {
   if (typeof value !== "string") return value;
   try { return JSON.parse(value); } catch { return null; }
@@ -191,12 +196,13 @@ async function tetConversation(copy, scenario, family) {
       return replies(next).length > before && next;
     }).catch(async failure => { error = failure.message; return state(); });
     const files = [];
-    for (const { name, ref } of attached(now)) {
+    for (const file of attached(now)) {
+      const { name, ref } = file;
       if (seen.has(ref.fileId)) continue;
       seen.add(ref.fileId);
       const { base64 } = await web("call", { id: page.id, method: "openFile", params: { ref } });
       const bytes = Buffer.from(base64, "base64");
-      files.push({ kind: "file", name, document: ref.fileId, id: ref.fileId, size: bytes.length, text: textOf(name, bytes) });
+      files.push({ ...tetDelivery(file), size: bytes.length, text: textOf(name, bytes) });
     }
     for (const path of new Set(replies(now).slice(before).flatMap(reply => localPaths(reply.text ?? "")))) {
       if (!existsSync(path) || !statSync(path).isFile()) continue;

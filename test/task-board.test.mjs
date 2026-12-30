@@ -206,6 +206,80 @@ test("a plan worked on only with the person covers everything under it", { timeo
 });
 
 // Catches a task that stays blocked by a result in another project which is out, and one shown differently on the board and by itself.
+// Catches a question about something the person handed over, in the task itself, below it or in another project.
+test("what the person handed over asks them only for a serious reason", { timeout: 30000 }, async t => {
+  const { id, issues, refs: [plan, other, mine], ledger, ask, tasks } = await openHome(t, ["Clean the disks", "Unrelated", "Only with me"]);
+  const say = (ref, now, at = issues) => ledger("POST", `${at}/${ref}/metadata`, { patch: { "nostreka.now": now } });
+  const set = (ref, set) => ask("changeTasks", { changes: [{ project: id, ref, set }] });
+  const row = async ref => (await ask("taskBoard")).tasks.find(task => task.ref === ref);
+  const under = async (parent, title, more) => await ledger("POST", issues, { title, links: [{ type: "parent", to_ref: parent }], ...more });
+  const question = { state: "decide", text: "Two disks are full.", next: "Delete the old copies?" };
+  assert.equal((await say(plan, question)).status, 200);
+
+  // The answer and the setting arrive together, and a repeat after a lost reply adds nothing.
+  const { asked } = await row(plan), answer = { project: id, ref: plan, action: "answer", text: "Ogarnij to sam", asked, involve: "trust" };
+  const answered = await ask("answerTask", answer);
+  assert.deepEqual([answered.stage, answered.text, answered.trust, answered.involve], ["answered", "Ogarnij to sam", true, undefined]);
+  const { events } = (await tasks.request("GET", issues.replace(/issues$/, "events?after_id=0&limit=1000"))).data;
+  const wrote = events.filter(event => event.payload?.diff?.["nostreka.involve"]);
+  assert.deepEqual([wrote.length, wrote[0].payload.diff["nostreka.now"].to.state], [1, "answered"]);
+  const { revision } = (await tasks.request("GET", `${issues}/${plan}`)).data.issue;
+  await ask("answerTask", answer);
+  assert.equal((await tasks.request("GET", `${issues}/${plan}`)).data.issue.revision, revision);
+  assert.equal((await ask("projectTasks", { issue: plan }, id)).comments.length, 1);
+  for (const wrong of [{ involve: "accept" }, { action: "accept" }]) await assert.rejects(ask("answerTask", { ...answer, ...wrong }), { status: 400 });
+
+  // A client that does not know the value keeps it when it changes something else.
+  await set(plan, { deep: true, priority: 1 });
+  assert.equal((await row(plan)).trust, true);
+
+  const refused = await say(plan, question);
+  assert.deepEqual([refused.status, refused.data.error.code], [409, "handed_over"]);
+  assert.match(refused.data.error.message, /decide yourself/);
+  assert.equal((await row(plan)).stage, "answered");
+  assert.equal((await say(plan, { ...question, reason: "bored" })).status, 409);
+  assert.equal((await ledger("POST", `${issues}/${plan}/labels`, { label: "needs-decision" })).status, 409);
+  assert.equal((await say(other, question)).status, 200);
+  assert.equal((await say(plan, { state: "working", text: "Copying first." })).status, 200);
+  for (const reason of ["broken", "reserved", "hands"]) assert.equal((await say(plan, { ...question, reason })).status, 200);
+  assert.equal((await row(plan)).stage, "decide");
+
+  // Subtasks too, also later ones, new ones that begin with the question and ones in another project.
+  const part = (await under(plan, "Added later")).data.issue.short_id;
+  assert.equal((await row(part)).trust, "Clean the disks");
+  assert.equal((await say(part, question)).status, 409);
+  for (const parent of [part, "studio#" + part]) assert.equal((await under(parent, "Asks at once", { metadata: { "nostreka.now": question } })).status, 409);
+  assert.equal((await under(other, "Asks elsewhere", { metadata: { "nostreka.now": question } })).status, 200);
+  const { project } = (await tasks.request("POST", "/api/v1/projects", { body: { name: "garden", actor: "agent" } })).data;
+  const garden = `/api/v1/projects/${project.id}/issues`;
+  const far = (await ledger("POST", garden, { title: "Elsewhere", links: [{ type: "parent", to_ref: "studio#" + part }] })).data.issue;
+  assert.equal((await say(far.short_id, question, garden)).status, 409);
+  // The home's own question goes to the next agent.
+  await createKata(tasks).say({ id: "kata-" + project.uid.toLowerCase(), kataProject: "garden" }, far.short_id, { ...question, options: ["Yes"] }, t.signal);
+  const { "nostreka.now": left } = (await tasks.request("GET", `${garden}/${far.short_id}`)).data.issue.metadata;
+  assert.deepEqual(left, { ...question, state: "working" });
+
+  // The other settings work as before, and the nearest one counts.
+  await set(part, { involve: "decide" });
+  assert.deepEqual([(await say(part, question)).status, (await row(part)).trust], [200, undefined]);
+  await set(part, { involve: "accept" });
+  assert.equal((await say(part, question)).status, 409);
+  assert.equal((await say(part, { state: "accept", text: "Clean." })).status, 200);
+  assert.equal((await row(part)).stage, "accept");
+  await set(part, { involve: "together" });
+  assert.deepEqual([(await say(part, question)).status, (await row(part)).together], [200, true]);
+  await set(mine, { involve: "together" });
+  const step = (await under(mine, "Step")).data.issue.short_id;
+  await set(step, { involve: "trust" });
+  assert.deepEqual([(await row(step)).trust, (await row(step)).together], [true, undefined]);
+  await set(plan, { paused: true });
+  assert.equal((await row(plan)).stage, "paused");
+
+  // Taken back, agents may ask again.
+  await set(plan, { paused: false, involve: "report" });
+  assert.deepEqual([(await row(plan)).trust, (await say(plan, question)).status, (await ask("taskBoard")).canTrust], [undefined, 200, true]);
+});
+
 test("a blocker that only waits for the person blocks nothing, in any project", { timeout: 30000 }, async t => {
   const { id, issues, refs: [ref], ledger, ask, tasks } = await openHome(t, ["Change the phrase"]);
   const { project } = (await tasks.request("POST", "/api/v1/projects", { body: { name: "garden", actor: "agent" } })).data;

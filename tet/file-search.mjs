@@ -5,6 +5,7 @@ import { fail, granted, liveRef } from "../shared/seszat.mjs";
 import { listed, loadThreads, ownsThread, sourceThread } from "./lineage.mjs";
 import { readablePost } from "./memory.mjs";
 import { searchFolders } from "./file-search-folders.mjs";
+import { archiveAttachment } from "./history-ids.mjs";
 
 const fold = text => text.normalize("NFC").toLowerCase();
 const address = ({ source, environmentId, threadId, messageId }) => ({ source, environmentId, threadId, messageId });
@@ -13,6 +14,13 @@ const excerpt = (text, query) => {
   const start = Math.max(0, fold(text).indexOf(query) - 60);
   return text.slice(start, start + query.length + 140);
 };
+
+function archivedMessage(lib, reader, ref) {
+  if (lib.lookupOff(ref) || (ref.source === "tet" && lib.lookupOff(null))) return;
+  if (!lib.canRead(reader, ref) || !lib.canReadRestored(reader, ref)) return;
+  const message = lib.open(reader, ref, { before: 0, after: 0 })?.messages[0];
+  if (message?.files.some(file => file.id === ref.fileId)) return message;
+}
 
 // Only the message that actually carried this attachment can explain a match.
 // Search candidates never supply display text or authority.
@@ -26,12 +34,10 @@ async function messageMatches({ lib, readers, sql, contact }, sources, { reader,
   const live = sources.filter(row => row.source === "seszat" && visible(row));
   await loadThreads(readers, live).catch(() => {});
   for (const ref of sources) {
-    if (!query || ref.source === "seszat") continue;
-    if (!visible(ref) || !lib.canRead(reader, ref) || (ref.source === "backup" && !lib.canReadRestored(reader, ref))) continue;
-    const message = lib.open(reader, ref, { before: 0, after: 0 })?.messages[0];
+    if (!query || ref.source === "seszat" || !visible(ref)) continue;
+    const message = archivedMessage(lib, reader, ref);
     if (!message?.text || !fold(message.text).includes(query)) continue;
-    const current = () => lib.canRead(reader, ref) && (ref.source !== "backup" || lib.canReadRestored(reader, ref)) &&
-      lib.open(reader, ref, { before: 0, after: 0 })?.messages[0]?.text === message.text;
+    const current = () => archivedMessage(lib, reader, ref)?.text === message.text;
     found.set(ref, { ref: address(ref), text: message.text, current });
   }
   await parallel([...Map.groupBy(live, row => row.environmentId)], 4, async ([environmentId, rows]) => {
@@ -101,17 +107,38 @@ async function messageMatches({ lib, readers, sql, contact }, sources, { reader,
 
 export function createFileSearch(db, { lib, readers, storage, contact, deliveries }) {
   const sql = db.createTagStore();
-  function documents(spaceId) {
+  // An archive receipt identifies its original attachment by a hash. Rebuild the
+  // mapping from IDs only, once per conversation, including for earlier imports.
+  function sourceOf({ environmentId, threadId, attachmentId, operationId }, archives) {
+    const archive = /^(chatgpt|tet):(.+)$/.exec(environmentId);
+    if (!archive || operationId !== "backfill-" + attachmentId?.slice(0, 40)) {
+      return { ...liveRef(environmentId, threadId), fileId: attachmentId };
+    }
+    const ref = { source: archive[1], environmentId: archive[2], threadId };
+    const key = JSON.stringify(ref);
+    if (!archives.has(key)) {
+      const byId = new Map();
+      for (const row of sql.all`SELECT m.id messageId, f.id fileId FROM lib_messages m
+        JOIN lib_files f USING(seq) WHERE m.thread=${key}`) {
+        const file = { ...ref, ...row };
+        byId.set(archiveAttachment(file).attachmentId, file);
+      }
+      archives.set(key, byId);
+    }
+    return archives.get(key).get(attachmentId);
+  }
+
+  function documents(spaceId, archives) {
     const rows = sql.all`SELECT id, revisionId, data FROM lib_revisions WHERE spaceId=${spaceId} ORDER BY seq DESC`;
     const migrated = lib.spaceFiles?.enabled && new Set(sql.all`SELECT itemId FROM lib_file_migrations WHERE status='done'`.map(r => r.itemId));
-    const links = deliveries ? sql.all`SELECT d.key->>0 environmentId, d.threadId, d.attachmentId, d.revisionId
+    const links = deliveries && archives ? sql.all`SELECT d.key->>0 environmentId, d.key->>1 operationId, d.threadId, d.attachmentId, d.revisionId
       FROM lib_deliveries d JOIN lib_revisions r ON r.id=d.itemId AND r.revisionId=d.revisionId
       WHERE r.spaceId=${spaceId} AND d.state='confirmed' AND d.threadId IS NOT NULL` : [];
     const byRevision = Map.groupBy(links, row => row.revisionId);
     return Map.groupBy(rows.filter(row => !migrated?.has(row.id)).map(row => {
       const item = { ...JSON.parse(row.data), spaceId };
-      const sources = item.fileRef ? [item.fileRef] : (byRevision.get(row.revisionId) ?? []).map(link =>
-        ({ ...liveRef(link.environmentId, link.threadId), fileId: link.attachmentId }));
+      const sources = item.fileRef ? [item.fileRef] :
+        (byRevision.get(row.revisionId) ?? []).map(link => sourceOf(link, archives)).filter(Boolean);
       return { item, sources };
     }), row => row.item.id);
   }
@@ -126,6 +153,7 @@ export function createFileSearch(db, { lib, readers, storage, contact, deliverie
     const initial = scope();
     const { spaces } = initial;
     const collections = [];
+    const archives = q || thread ? new Map() : null;
     const binding = space => JSON.stringify([space, lib.spaceFiles?.enabled && lib.spaceFiles.effectiveBinding(space)]);
     const before = spaces.map(binding);
     await parallel(spaces, 4, async space => {
@@ -148,7 +176,7 @@ export function createFileSearch(db, { lib, readers, storage, contact, deliverie
         }
       }
       if (path !== undefined) return;
-      const docs = documents(spaceId);
+      const docs = documents(spaceId, archives);
       collections.push({ spaceId, docs, add, reason });
     });
     const all = new Map();
@@ -168,8 +196,7 @@ export function createFileSearch(db, { lib, readers, storage, contact, deliverie
 
     function inThread(ref) {
       if (!same(thread, ref) || !current.visible(ref) || !lib.canRead(current.reader, address(ref))) return false;
-      if (ref.source !== "seszat") return (ref.source !== "backup" || lib.canReadRestored(current.reader, ref)) &&
-        !!lib.open(current.reader, ref, { before: 0, after: 0 });
+      if (ref.source !== "seszat") return !!archivedMessage(lib, current.reader, ref);
       const root = sourceThread(readers, address(ref));
       if (!root || !listed(readers.get(ref.environmentId), ref.threadId) || lib.lookupOff(ref) || lib.lookupOff(root)) return false;
       if (!contact(ref)) return true;

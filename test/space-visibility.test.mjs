@@ -243,3 +243,25 @@ test("the report of a Space counts its own threads and names what it could not r
   assert.match((await report(agent, { space: other })).error, /not visible/);
   assert.match((await report(agent, { since: "2026-01-01", until: "2026-03-01" })).error, /31 days/);
 });
+
+test("local and paired conversations start cases without launching work", { timeout: 30000 }, async t => {
+  const { call, threads, list, hosts } = await startHome(t);
+  const post = async (from, path, body) => JSON.parse((await from("POST", "/tasks/api/v1/projects" + path,
+    { type: "application/json", body: JSON.stringify({ actor: "agent", ...body }) })).text);
+  const { project } = await post(hosts.home("setup"), "", { name: "plans" });
+  const space = await call("createSpace", { name: "Cases" });
+  const id = "kata-" + project.uid.toLowerCase();
+  while (true) {
+    try { await call("editSpace", { id, parentId: space.id }); break; }
+    catch (error) { if (error.status !== 404) throw error; await delay(50); }
+  }
+  await call("caretaker", { mode: "care" }, space.id);
+  for (const [environmentId, connect] of Object.entries(hosts)) {
+    const { threadId } = await call("reserve", { environmentId }, space.id);
+    threads[environmentId].push({ id: threadId, title: "Conversation", latestUserAuthoredMessageAt: new Date().toISOString() });
+    list();
+    const { issue } = await post(connect(threadId), `/${project.id}/issues`, { title: "Plan on " + environmentId });
+    assert.deepEqual(issue.metadata?.["nostreka.caseOwner"], { threadId, environmentId });
+    assert.deepEqual((await call("caretaker", {}, space.id)).work, []);
+  }
+});

@@ -112,6 +112,10 @@ async function openSpace(t, titles) {
       const { threadIds = [] } = (await kata.board([studio], t.signal)).tasks.find(task => task.ref === ref);
       await tasks.request("POST", `${issues}/${ref}/metadata`, { body: { actor: "agent", patch: { "seszat.threads": [...threadIds, id] } } });
     },
+    // The conversation that leads a matter, which the home writes down when it creates the task.
+    lead: (ref, threadId) => tasks.request("POST", `${issues}/${ref}/metadata`, { body: { actor: "agent", patch: { "nostreka.caseOwner": { environmentId: "host", threadId } } } }),
+    // Makes a task a part of another one.
+    part: (ref, parent) => tasks.request("POST", `${issues}/${ref}/links`, { body: { actor: "agent", type: "parent", to_ref: parent } }),
     block: (ref, blocker) => tasks.request("POST", `${issues}/${blocker}/links`, { body: { actor: "agent", type: "blocks", to_ref: ref } }),
     // The thread's turn ends.
     stop(id, status) {
@@ -145,8 +149,10 @@ async function openSpace(t, titles) {
     },
     closed: id => !!threads.get(id).shell.settledAt,
     end: ref => tasks.request("POST", `${issues}/${ref}/actions/close`, { body: { actor: "agent", reason: "done", message: "Everything works and was checked on production.", evidence: [{ type: "external", account: "Checked by hand on production." }] } }),
+    reopen: ref => tasks.request("POST", `${issues}/${ref}/actions/reopen`, { body: { actor: "agent" } }),
     // The person writes in a thread.
     write: id => { threads.get(id).shell.latestUserAuthoredMessageAt = new Date(clock.now).toISOString(); },
+    owns: id => caretaker.owns(id),
     host: () => caretaker.read(space).host,
     past: () => caretaker.past(space.id, 0, clock.now + 1),
     work: () => caretaker.read(space).work.map(row => row.tasks.map(task => task.ref)),
@@ -1913,4 +1919,215 @@ test("caretaker with real friction-reports store preserves scopes, skips paused/
   assert.ok(pausedUid && togetherUid);
   await pass(hour);
   assert.equal(sent.length, 3);
+});
+
+// Catches a question to the conversation that leads the matter which stops the work for good, one that goes on in a stranger's
+// thread or twice, and silence that passes for the person's consent.
+test("after an hour without an answer the thread that asked goes on by itself", { timeout: 30000 }, async t => {
+  const { refs: [ref], sent, lead, patch, set, say, stop, mode, pass, restart, stage } = await openSpace(t, ["Build"]);
+  await lead(ref, "owner");
+  await set(ref, { priority: 0 });
+  await mode("care");
+  const [{ id }] = sent;
+  await patch(ref, { "seszat.threads": [id] });
+  await say(ref, { state: "waiting", consulting: true, text: "Blue or green?", next: "Blue, it is there already." });
+  stop(id, "completed");
+  await pass(minute);
+  await restart();
+  await pass(58 * minute);
+  assert.equal(sent.length, 1);
+  await pass(minute);
+  assert.deepEqual([sent.length, sent[1].id, sent[1].nudge], [2, id, true]);
+  assert.match(sent[1].text, /Go on with your own recommendation:\n\n> Blue, it is there already\.[^]*no consent of the person[^]*never permits[^]*`product` or `reserved`/);
+  await restart();
+  for (let i = 0; i < 3; i++) await pass(minute);
+  assert.equal(sent.length, 2);
+  // A turn that ends without a word is followed like any other.
+  stop(id, "completed");
+  await pass(minute);
+  await pass(31 * minute);
+  assert.deepEqual([sent.length, sent[2].id, (await stage(ref)).stage], [3, id, "waiting"]);
+  // Another question is a new one.
+  await say(ref, { state: "waiting", consulting: true, text: "Large or small?", next: "Small." });
+  stop(id, "completed");
+  await pass(minute);
+  await pass(hour);
+  assert.deepEqual([sent.length, sent[3].id], [4, id]);
+  assert.match(sent[3].text, /> Small\./);
+});
+
+// Catches a message that hides the person's own thread or comes again, and a question whose thread is gone or was never the asker.
+test("a question without an answer goes on where it was asked, or in a new thread", { timeout: 30000 }, async t => {
+  const { refs, sent, world, lead, join, say, mode, pass, hidden, owns } = await openSpace(t, ["Asked", "Closed", "Asked by the lead"]);
+  const [asked, closed, led] = refs;
+  for (const ref of refs) await lead(ref, "owner");
+  await join(asked, "mine");
+  await join(asked, "helper", { lineage: { relationshipToParent: "subagent", parentThreadId: "mine" } });
+  await join(closed, "gone", { settledAt: new Date().toISOString() });
+  await join(led, "owner");
+  for (const ref of refs) await say(ref, { state: "waiting", consulting: true, text: "Blue or green?", next: "Blue." });
+  await mode("care");
+  await pass(59 * minute);
+  assert.equal(sent.length, 0);
+  await pass(minute);
+  const of = ref => sent.filter(row => row.text.includes("#" + ref + ":"));
+  assert.deepEqual([of(asked).map(row => row.id), world.adopted, hidden("mine"), owns("mine")], [["mine"], "mine", undefined, false]);
+  for (const ref of [closed, led]) {
+    assert.deepEqual([of(ref).length, of(ref)[0].nudge, owns(of(ref)[0].id)], [1, undefined, true]);
+    assert.match(of(ref)[0].text, /got no answer within an hour[^]*Earlier threads: t3-thread:\/\/v1\/owner/);
+  }
+  assert.equal(sent.some(row => row.id === "owner"), false);
+  await pass(minute);
+  assert.equal(sent.length, 3);
+});
+
+// Catches an order to go on that arrives after the answer and contradicts it.
+test("an answer in time wins over the order to go on", { timeout: 30000 }, async t => {
+  const { refs: [ref], sent, lead, patch, threads, world, clock, set, say, stop, mode, pass, work } = await openSpace(t, ["Build"]);
+  await lead(ref, "owner");
+  await set(ref, { priority: 0 });
+  await mode("care");
+  const [{ id }] = sent;
+  await patch(ref, { "seszat.threads": [id] });
+  await say(ref, { state: "waiting", consulting: true, text: "Blue or green?", next: "Blue." });
+  stop(id, "completed");
+  await pass(59 * minute);
+  // The answer has started a turn that has not written on the task yet.
+  Object.assign(threads.get(id).shell, { activeRunId: "reply", latestRunStartedAt: new Date(clock.now).toISOString(), status: "running" });
+  await pass(10 * minute);
+  assert.equal(sent.length, 1);
+  Object.assign(threads.get(id).shell, { activeRunId: null, status: "completed" });
+  // The message could not leave, and meanwhile the agent went on with the answer.
+  world.lose = true;
+  await pass(minute);
+  const { length } = sent;
+  world.lose = false;
+  stop(id, "completed");
+  await say(ref, { state: "working", text: "Green." });
+  for (let i = 0; i < 3; i++) await pass(minute);
+  assert.deepEqual([length, sent.length, work()], [2, 2, []]);
+});
+
+// Catches a matter that somebody takes up as new work, one that ends unnoticed, and a conversation that hears of it over and over.
+test("the conversation that leads a matter hears once that its parts are closed", { timeout: 30000 }, async t => {
+  const { refs: [matter, one, two, reopened], sent, world, lead, clock, join, part, set, say, end, reopen, stop, mode, pass, restart, owns } =
+    await openSpace(t, ["Matter", "Part", "Another part", "Stopped"]);
+  await lead(matter, "owner");
+  await join(reopened, "owner");
+  await set(reopened, { paused: true });
+  await part(one, matter);
+  for (const ref of [one, two]) await say(ref, { state: "decide", next: "Which one?" });
+  await set(matter, { priority: 0 });
+  await mode("act");
+  for (let i = 0; i < 5; i++) await pass(12 * hour);
+  assert.equal(sent.length, 0);
+  await end(one);
+  await pass(minute);
+  assert.deepEqual(sent.map(row => [row.id, row.nudge]), [["owner", true]]);
+  assert.match(sent[0].text, new RegExp(`All parts of studio#${matter} are closed`));
+  assert.deepEqual([world.adopted, owns("owner")], ["owner", false]);
+  // It says what the matter still waits for.
+  stop("owner", "completed");
+  await say(matter, { state: "waiting", wakeAt: new Date(clock.now + 200 * hour).toISOString() });
+  await restart();
+  for (let i = 0; i < 5; i++) await pass(12 * hour);
+  assert.equal(sent.length, 1);
+  // Another part is new work, and its end is news again.
+  await part(two, matter);
+  await say(matter, { state: "waiting" });
+  await pass(48 * hour);
+  assert.equal(sent.length, 1);
+  await end(two);
+  await pass(minute);
+  await pass(minute);
+  assert.deepEqual(sent.map(row => row.id), ["owner", "owner"]);
+  // So is the end of a part that was opened again.
+  stop("owner", "completed");
+  await reopen(two);
+  await pass(minute);
+  await end(two);
+  await pass(minute);
+  await pass(minute);
+  assert.deepEqual(sent.map(row => row.id), ["owner", "owner", "owner"]);
+});
+
+// Catches a finished matter that stays open because its conversation is closed, refuses the message or does nothing about it.
+test("a finished matter without its conversation goes to an ordinary thread", { timeout: 30000 }, async t => {
+  const { refs: [matter, one, more], sent, world, lead, threads, join, part, end, stop, mode, pass, stage, work } = await openSpace(t, ["Matter", "Part", "What is missing"]);
+  await lead(matter, "owner");
+  await join(more, "owner", { settledAt: new Date().toISOString() });
+  await part(one, matter);
+  await end(one);
+  await mode("care");
+  assert.deepEqual([sent.length, sent[0].nudge], [1, undefined]);
+  assert.match(sent[0].text, /Every part of this matter is closed[^]*Do not take it up as new work[^]*Earlier threads: t3-thread:\/\/v1\/owner/);
+  assert.doesNotMatch(sent[0].text, /see it through to the end: build|leads the matter of/);
+  stop(sent[0].id, "completed");
+  await pass(minute);
+  await pass(31 * minute);
+  assert.deepEqual([sent.length, sent[1].id, sent[1].nudge], [2, sent[0].id, true]);
+  // What is missing becomes a part, which ends this visit.
+  await part(more, matter);
+  stop(sent[0].id, "completed");
+  await pass(minute);
+  await pass(minute);
+  assert.deepEqual([work(), (await stage(matter)).stage], [[], "ready"]);
+  // The conversation is open again, and takes no message.
+  threads.get("owner").shell.settledAt = null;
+  world.closed = true;
+  await end(more);
+  await pass(minute);
+  await pass(minute);
+  assert.deepEqual([sent.length, sent[2].nudge], [3, undefined]);
+});
+
+test("a conversation that hears of its finished matter and does nothing is followed by another thread", { timeout: 30000 }, async t => {
+  const { refs: [matter, one, other], sent, world, lead, threads, join, part, end, stop, mode, pass } = await openSpace(t, ["Matter", "Part", "Other"]);
+  await lead(matter, "owner");
+  await join(other, "owner", { activeRunId: "talk", latestRunStartedAt: new Date().toISOString() });
+  await part(one, matter);
+  await end(one);
+  // It is still at work and may close the matter itself.
+  await mode("care");
+  await pass(minute);
+  assert.equal(sent.length, 0);
+  threads.get("owner").shell.activeRunId = null;
+  // Its computer is away.
+  world.restarting = true;
+  await pass(minute);
+  assert.equal(sent.length, 0);
+  world.restarting = false;
+  await pass(minute);
+  assert.deepEqual(sent.map(row => row.id), ["owner"]);
+  stop("owner", "completed");
+  await pass(5 * hour);
+  assert.equal(sent.length, 1);
+  await pass(2 * hour);
+  assert.deepEqual([sent.length, sent[1].nudge], [2, undefined]);
+});
+
+// Catches a Space without a caretaker, or a pause, in which somebody still hears of a question or of a finished matter.
+test("neither a switched-off caretaker nor a pause sends anything about a matter", { timeout: 30000 }, async t => {
+  const { refs: [matter, one, asks], sent, lead, join, part, end, say, set, mode, pass } = await openSpace(t, ["Matter", "Part", "Asks"]);
+  for (const ref of [matter, asks]) await lead(ref, "owner");
+  await join(asks, "mine");
+  await join(one, "owner");
+  await part(one, matter);
+  await end(one);
+  await say(asks, { state: "waiting", consulting: true, next: "Blue." });
+  await mode("off");
+  await pass(12 * hour);
+  assert.equal(sent.length, 0);
+  for (const ref of [matter, asks]) await set(ref, { paused: true });
+  await mode("act");
+  await pass(12 * hour);
+  assert.equal(sent.length, 0);
+});
+
+// Catches an agent that does not know whom to ask, or that asks a conversation which can't answer.
+test("an order names the conversation that leads the matter and how to ask it", () => {
+  const order = (reason, more) => brief({ reason, tasks: [{ name: "studio", ref: "ab12", title: "Start faster", ...more }] }, { space: "Work" });
+  const lead = { environmentId: "host", threadId: "owner" };
+  assert.match(order("first", { lead }), /t3-thread:\/\/v1\/owner leads the matter of studio#ab12[^]*"consulting":true[^]*"environmentId":"host","threadId":"owner"[^]*not the person's consent/);
+  for (const text of [order("first"), order("review", { lead }), order("case", { lead })]) assert.doesNotMatch(text, /leads the matter of/);
 });

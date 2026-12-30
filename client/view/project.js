@@ -5,15 +5,20 @@ import { sourceRow } from "./document-links.js";
 import { pendingReplies } from "./quick-reply.js";
 import { taskWork } from "./task-board.js";
 
-async function threadLinks(tasks) {
-  const ids = [...new Set(tasks.flatMap(task => task.threadIds ?? []))];
-  if (!ids.length) return;
+async function threadLinks({ threadIds = [], caseOwner }) {
+  const ids = [...new Set([...threadIds, caseOwner].filter(Boolean))];
+  if (!ids.length) return [];
   const threads = await request("taskThreads", { ids });
-  for (const task of tasks) {
-    task.links = task.threadIds?.flatMap(id => threads.filter(thread => thread.threadId === id).map(thread =>
-      button(el("span", "truncate", thread.title || t("Untitled", "Bez tytułu")),
-        () => request("openTaskThread", thread), "task-thread", "threads")));
-  }
+  return ids.flatMap(id => {
+    const matches = threads.filter(thread => thread.threadId === id);
+    if (!matches.length && id === caseOwner) return el("small", "muted",
+      t("Case owner conversation unavailable", "Rozmowa opiekuna sprawy jest niedostępna"));
+    return matches.map(thread => {
+      const title = thread.title || t("Untitled", "Bez tytułu");
+      return button(el("span", "truncate", id === caseOwner ? t(`Case owner: ${title}`, `Opiekun sprawy: ${title}`) : title),
+        () => request("openTaskThread", thread), "task-thread", "threads");
+    });
+  });
 }
 
 function proposal({ id, reason, evidence, duplicate }, project, reload) {
@@ -49,7 +54,7 @@ export async function details({ ref, message, project }, current, reload, { star
   });
   const task = await read();
   if (!current()) return;
-  await threadLinks([task]);
+  const links = await threadLinks(task);
   if (!current()) return;
   const { owner, comments = [], body, stage } = task;
   // An older home sends only the task itself.
@@ -64,7 +69,7 @@ export async function details({ ref, message, project }, current, reload, { star
   const work = stage && taskWork(task, { reread, changed: () => void reload(), start, caretaker, canTrust, replies, close: () => box.close() });
   const box = dialog(task.title, el("small", "", "#" + ref, owner && " · " + owner), task.source && sourceRow(task.source, () => box.close()),
     task.proposal && proposal(task.proposal, project, reload), work,
-    ...(task.links ?? []), described, message && el("section", "stack",
+    ...links, described, message && el("section", "stack",
       el("h3", "", t("Closing message", "Potwierdzenie zamknięcia")), el("p", "passage", message)),
     comments.length > 0 && el("details", "task-history", el("summary", "", t("Latest comments", "Ostatnie komentarze"), el("small", "", String(comments.length))),
       ...comments.toReversed().map(({ author, body, createdAt }) => el("section", "", el("small", "", [author, date(createdAt)].filter(Boolean).join(" · ")), el("p", "passage", body)))));

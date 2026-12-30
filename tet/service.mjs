@@ -7,7 +7,7 @@ import { reconcileHandoffs, storageRoute } from "../shared/transport.mjs";
 import { chunkSize } from "../client/space-download.mjs";
 import { addonState } from "./addon-state.mjs";
 import { available, createCatalog } from "./catalog.mjs";
-import { awaitsPerson } from "./task-board.mjs";
+import { awaitsPerson, caseWrite } from "./task-board.mjs";
 import { spaceReport } from "./space-report.mjs";
 import { createPullDelivery } from "./pull-delivery.mjs";
 import { createPullHandovers } from "./pull-handovers.mjs";
@@ -325,7 +325,7 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
   const memory = createMemory({ db, contact: () => conversation.contact(), lib, hosts: readers, home, embeddings });
   const conversation = createConversations(db, { lib, catalog, hosts, home, memory, changed });
   const helpers = createDynamicHelpers(db, { home, lib, projectDocumentOp, changed });
-  assistant = createAssistant(db, { home, hosts, readers, lib, helpers, catalog, conversation, memory, work, config, quietHours, setQuietHours, changed, call, control, tasks, homeDir: config.homeDir ?? dirname(path) });
+  assistant = createAssistant(db, { home, hosts, readers, lib, helpers, catalog, conversation, memory, work, config, quietHours, setQuietHours, changed, call, control, tasks, questionReasons, homeDir: config.homeDir ?? dirname(path) });
   updates = createUpdateMonitor(db, {
     home,
     work,
@@ -698,6 +698,23 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
     const rows = lib.spaces(), project = rows.find(row => row.id === "kata-" + projectUid.toLowerCase());
     const space = project && !project.archived && rows.find(row => row.id === project.parentId);
     if (caretaker && space && !space.archived && caretaker.read(space).mode !== "off") return assistant.autonomy.inSpace(space.id).reasons;
+  }
+
+  async function checkTaskWrite(write, signal) {
+    const threadId = write.headers["x-seszat-thread-id"];
+    const environmentId = write.environmentId ?? lib.environmentOf(threadId) ?? homeEnvironmentId;
+    await meetThread({ environmentId, threadId });
+    const body = await documentLinks.taskWrite(write, signal);
+    const changed = await caseWrite(tasks, { ...write, body: body ?? write.body }, signal, questionReasons, async id => {
+      const host = readers.get(environmentId);
+      if (!host?.ready) return;
+      const row = (await listThreads(host).catch(() => [])).find(row => row.id === id);
+      if (!row?.latestUserAuthoredMessageAt || row.applicationAgent || row.settledAt || row.archivedAt ||
+          row.delegatedFrom || row.lineage?.relationshipToParent === "subagent" || row.lineage?.workflowStep || row.lineage?.sideChat ||
+          caretaker.owns(id)) return;
+      return { environmentId, threadId: id };
+    });
+    return changed ?? body;
   }
 
   // The Space of the calling conversation, or of its parent for a subagent. Archiving it changes nothing here.
@@ -1113,11 +1130,7 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
           onProjectMutation: () => {
             if (assistant.kata && !projectSync.signal.aborted) void discoverProjects();
           },
-          beforeWrite: async write => {
-            const threadId = write.headers["x-seszat-thread-id"];
-            await meetThread({ environmentId: p.environmentId, threadId });
-            return documentLinks.taskWrite({ ...write, environmentId: p.environmentId }, signal);
-          },
+          beforeWrite: write => checkTaskWrite({ ...write, environmentId: p.environmentId }, signal),
         });
       }
       if (method === "agentLookupContext" || method === "agentContextAccess") {
@@ -1534,12 +1547,12 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
           void discoverProjects();
           void caretaker.check();
         }
-        const { stage, paused, go } = resolved.state;
+        const { stage, paused, go, inheritedPause, consulting } = resolved.state;
         return {
           spaceId: project.id,
           issue: resolved.issue,
           title: visible ? resolved.title : undefined,
-          ...(visible && { stage, ...(paused && { paused }), ...(go && { go }) }),
+          ...(visible && { stage, ...(paused && { paused }), ...(go && { go }), ...(inheritedPause && { inheritedPause }), ...(consulting && { consulting }) }),
         };
       }
       case "spaceTopics": {
@@ -2157,10 +2170,7 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
       fail(400, "Unknown document tool.");
     },
     questionReasons,
-    async checkTaskWrite(write, signal) {
-      await meetThread({ environmentId: homeEnvironmentId, threadId: write.headers["x-seszat-thread-id"] });
-      return documentLinks.taskWrite(write, signal);
-    },
+    checkTaskWrite,
     refreshProjects() {
       if (assistant.kata && !projectSync.signal.aborted) void discoverProjects();
     },

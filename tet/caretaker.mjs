@@ -6,7 +6,7 @@ import { busy, fail } from "../shared/seszat.mjs";
 import { always, balanced, questions } from "./autonomy.mjs";
 import { listThreads } from "./lineage.mjs";
 import { isPullLink, pullLink, settled } from "./pull-reviews.mjs";
-import { trusted } from "./task-board.mjs";
+import { consultation, trusted } from "./task-board.mjs";
 
 const minute = 60_000, hour = 60 * minute, day = 24 * hour;
 const instant = at => Date.parse(at?.toJSON?.() ?? at) || 0;
@@ -40,13 +40,17 @@ const HELD = 10 * minute;
 // Threads closed in one round, so that a long backlog does not hold the work up.
 const CLOSES = 20;
 const modes = ["off", "care", "act"];
-const reasons = ["answered", "first", "release", "resume", "check", "review", "next"];
+const reasons = ["answered", "consult", "first", "case", "release", "resume", "check", "review", "next"];
 // Visits to several tasks at once.
 const visits = ["release", "check", "review"];
 // The person works on it only together with an agent, by itself or as part of a plan.
 const alone = task => task.together !== undefined;
 // The person handed it over and wants to hear of it only for a serious reason.
 const entrusted = task => task.trust !== undefined;
+// A matter with parts of its own, led by the conversation it began in. The parts carry the work, so nobody takes the matter up.
+const isCase = task => !!task.caseOwner && !!task.children?.total;
+// An agent waits for the conversation that leads the matter. A pause or a question to the person goes before that.
+const consults = task => task.stage === "waiting" && !!task.consulting;
 // The agent's own note tells when the work last moved. A setting of the person changes only the task.
 const moved = task => task.at ?? task.updatedAt;
 // A queued message that left its thread before the turn began stopped no work. Archiving drops the queue too, and can hide a stop before it.
@@ -56,14 +60,16 @@ const unfinished = new Set(["working", "review", "answered", "check", "assigned"
 const resting = new Set(["waiting", "check", "release", "live"]);
 // A turn that works on a task writes on it. One that began after the last word on a resting task is about something else,
 // so a long conversation does not hold every task it ever wrote on. Nor does a turn from before a tool put the task down:
-// had it gone on with the task, its own word would stand there.
-const elsewhere = (task, state) => resting.has(task.stage) &&
+// had it gone on with the task, its own word would stand there. Two turns do belong to a resting task: the one that an answer
+// to its question began, and the one in which the conversation that leads a matter finishes the last part.
+const elsewhere = (task, state) => resting.has(task.stage) && !consults(task) && !isCase(task) &&
   (state.began > instant(task.updatedAt) || (!!task.by && state.began > 0 && state.began < instant(task.at)));
 const busyWith = (task, state) => !!state?.active && !state.leftover && !elsewhere(task, state);
 
 // What to start, the most important first. `left(task, ms)` tells that nobody has worked on it for so long,
-// `reviewed(task)` that somebody lately made sure it still makes sense, `freed(task)` that the task it waited for is done.
-export function planWork(tasks, { mode, taken = new Set(), left, active, reviewed = () => false, handed = () => false, freed = () => false, now }) {
+// `reviewed(task)` that somebody lately made sure it still makes sense, `freed(task)` that the task it waited for is done,
+// `told(task)` when somebody heard that all parts of this matter are closed.
+export function planWork(tasks, { mode, taken = new Set(), left, active, reviewed = () => false, handed = () => false, freed = () => false, told = () => undefined, now }) {
   const jobs = [], gathered = new Map(), checks = [];
   const add = (reason, task) => jobs.push({ reason, project: task.project, tasks: [task] });
   const gather = (reason, task) => {
@@ -80,8 +86,24 @@ export function planWork(tasks, { mode, taken = new Set(), left, active, reviewe
     // The person leads it. All that goes on from here is their answer, to the conversation that asked.
     if (alone(task) && task.stage !== "answered") continue;
     const age = now - Date.parse(moved(task));
+    if (isCase(task) && !handed(task) && ["ready", "assigned", "working", "review", "waiting", "check", "live"].includes(task.stage)) {
+      const { open } = task.children, at = told(task), rests = ["waiting", "check", "live"].includes(task.stage);
+      if (!open && at === undefined) {
+        // Whoever leads it can have said that it waits for more than its parts.
+        if (!task.blocked && !(Date.parse(task.wakeAt) > now)) add("case", task);
+        continue;
+      }
+      if (!rests) {
+        if (!open && now - Math.max(at, Date.parse(moved(task))) > 6 * hour && left(task, 6 * hour)) add("case", task);
+        continue;
+      }
+      // It waits for its parts, and their end is noticed by itself.
+      if (open && task.stage === "waiting" && !task.wakeAt && !freed(task)) continue;
+    }
     if (task.stage === "answered") add("answered", task);
-    else if (task.stage === "release") gather("release", task);
+    else if (consults(task)) {
+      if ((Date.parse(task.wakeAt) || Date.parse(moved(task)) + hour) <= now && left(task, 0)) add("consult", task);
+    } else if (task.stage === "release") gather("release", task);
     else if (task.stage === "ready" || task.stage === "blocked") {
       const mine = task.stage === "ready" && !task.children?.open;
       if (mine && (task.priority === 0 || task.go)) add("first", task);
@@ -111,10 +133,19 @@ export function planWork(tasks, { mode, taken = new Set(), left, active, reviewe
 
 // A link to an earlier thread is easily left unread, and then a rejected idea comes back.
 const agreed = "Read first what the task and its earlier threads agreed with the person. Do not propose again what they turned down.";
+// Nobody answered, which decides only what the agent may decide by itself.
+const SILENCE = "Set `working` in `nostreka.now` and record the choice with its reason in `nostreka.decisions`. Silence is no consent of the person. " +
+  "It never permits a choice that needs them for the reason `product` or `reserved`. Take a way that needs none, or ask the person with `decide` and that reason. ";
 const purposes = {
   answered: "The person has decided. Their words are in `nostreka.now` and in the last comment. Carry them out. " + agreed,
   first: "The person wants this done now. " + agreed,
   next: "The person asked for progress in this Space and left the choice of tasks open. This one is next. " + agreed,
+  consult: "The agent before you asked the conversation that leads this and got no answer within an hour. Its question and its recommendation are in `nostreka.now`. " +
+    "Read its thread, then go on with that recommendation. " + SILENCE + agreed,
+  case: "Every part of this matter is closed, and the conversation that led it can't finish it. Do not take it up as new work. Find out whether its goal is reached: " +
+    "compare the person's own words, the conditions for being done and the decisions on the task with what the parts delivered, and try it in the real product where you can. " +
+    "If it is reached, close the task with evidence. If something is missing, add it as a new subtask that says what is left, release your claim and finish here. " +
+    "The caretaker gives that part to somebody. If the matter waits for something else, set `waiting` with the next UTC check time in `wakeAt`. " + agreed,
   resume: "Somebody started this and stopped. Read how it stands and the last messages of its earlier threads before you touch anything. " +
     "Continue from what exists. If the person asked there to pause it, set `nostreka.paused` to true and leave it.",
   check: "These look finished or have waited long for something. Find out how each one stands now. Try things in the real product where you can, or on a clean test installation, which counts as much, " +
@@ -151,19 +182,19 @@ export function brief({ reason, tasks, earlier = [], opens = [] }, { space, auto
     (opens.length ? `What you finish here clears the way for ${opens.join(", ")}, which the person keeps for work together with them. Nothing else tells them that it is their turn. ` +
       "If they decide there on what you made, put the question on that task before you close yours: `decide` in its `nostreka.now`, with what you found, your recommendation and the answers as `options`. " +
       "Do nothing else on it, and leave it alone when it needs no decision.\n\n" : "") +
+    (["review", "case"].includes(reason) ? "" : tasks.map(task => consultation(task.lead, `${task.name}#${task.ref}`)).join("")) +
     (earlier.length ? "Earlier threads: " + earlier.join(", ") + "\n" : "") + (reason === "review" ? `
 Work by the skill \`nostreka-work\`, except for claiming. Leave alone what another thread has taken up meanwhile. Set no \`state\` in \`nostreka.now\`, and ask the person nothing.` : `
 Work by the skill \`nostreka-work\`. Claim the task with \`ntsk\` before you start. If a thread that is still at work holds it, leave it alone and finish here.
 First make sure that the task still makes sense. Close one that is already done, a duplicate or outdated, with evidence.
-Then see it through to the end: build, verify, review, merge and check it where people use it, as far as the project's own rules and the person's rules allow.
-${reason === "release" ? "" : "Do not release a change on its own. When a tool of the person's merges and releases, hand the pull request to it and leave its review and delivery to the tool. Continue any work already requested in this thread that can proceed without the result, even within the same task. Set `waiting` on a task only when nothing but that result is left for it, and end your turn when no such work remains. Otherwise, when a change is merged and only the release is missing, set `release` in `nostreka.now`. The caretaker releases such changes together.\n"}
+${reason === "case" ? "" : "Then see it through to the end: build, verify, review, merge and check it where people use it, as far as the project's own rules and the person's rules allow.\n"}${["release", "case"].includes(reason) ? "" : "Do not release a change on its own. When a tool of the person's merges and releases, hand the pull request to it and leave its review and delivery to the tool. Continue any work already requested in this thread that can proceed without the result, even within the same task. Set `waiting` on a task only when nothing but that result is left for it, and end your turn when no such work remains. Otherwise, when a change is merged and only the release is missing, set `release` in `nostreka.now`. The caretaker releases such changes together.\n"}
 How much the person leaves to agents in this Space. Their own rules go before it:
 ${autonomy.lines.map(line => "- " + line).join("\n")}
 Whatever stands here, bring it to them ${always}.
 Decide everything else yourself. When you make a choice the person might want to change, record it with the reason in \`nostreka.decisions\` on the task. If a choice changes other parts of the same matter or contradicts what was agreed, ask the conversation that leads it. Do yourself what your tools can do, and never ask the person to test what you can test.
 Their attention costs more than a mistake that is easily repaired, so first make sure that the task is still worth a question. Then ask once: look ahead for whatever else you will need from them and put it all in the same question. Set \`decide\` in \`nostreka.now\` with the question, your recommendation and the answers as \`options\`, and end your turn. The caretaker returns with the answer. Do not ask in this thread, where nobody looks.
 ${tasks.every(entrusted) ? "" : "\n" + questions(autonomy.reasons) + "\n"}
-Before you end your turn, every task here is closed, paused at the person's word, held by another thread at work, or its \`nostreka.now\` says \`decide\`, \`release\` or \`waiting\`, or \`accept\`${autonomy.acceptsAll ? "" : " where `nostreka.involve` is `accept`"}${reason === "check" ? ", or has no \`state\` because work is left" : ""}. Use \`waiting\` also when you wait for a check that will wake you.`) + `
+Before you end your turn, every task here is closed, paused at the person's word, held by another thread at work, or its \`nostreka.now\` says \`decide\`, \`release\` or \`waiting\`, or \`accept\`${autonomy.acceptsAll ? "" : " where `nostreka.involve` is `accept`"}${reason === "check" ? ", or has no \`state\` because work is left" : reason === "case" ? ", or has a new open subtask" : ""}. Use \`waiting\` also when you wait for a check that will wake you.`) + `
 Write everything on the tasks in the language the person talks to their agents in, in plain words. Their rules and earlier threads show it. Older tasks may be in another one. If the person writes in this thread, follow them.`;
 }
 
@@ -207,6 +238,9 @@ Save each result with \`nostreka-ai reports assess\` as soon as you have it, so 
 Change nothing else: no repair, no new task, no comment, no edit of a document, and look for no further problems. Fetch no second batch. Then end your turn.`;
 }
 
+// Where to read what was agreed: the conversations that lead these tasks and the threads that worked on them last.
+const earlierOf = (tasks, more = []) => [...new Set([...tasks.map(task => task.caseOwner).filter(Boolean),
+  ...[...new Set([...tasks.flatMap(task => task.threadIds ?? []), ...more])].slice(-5)])].map(id => `t3-thread://v1/${id}`);
 // Agents write in the person's language, so what they wrote tells which one it is.
 const polish = texts => texts.some(text => /[ąćęłńśźż]/i.test(text ?? ""));
 // The person finds the thread in their list by the name of the task. A visit says what it is for, because its tasks
@@ -221,6 +255,12 @@ const again = (tasks, failed) => (failed ? "Your last turn failed" : "You ended 
 const decided = "The person has answered. Their words are in `nostreka.now` and in the last comment on the task. Carry them out and see the task through as before.";
 // A thread the person leads gets their words the way they would have written them there.
 const words = (task, name) => (task.text ? `> ${name}#${task.ref}: ${task.title}\n\n${task.text}` : `${name}#${task.ref}: ${decided}`) + (entrusted(task) ? "\n\n" + trusted : "");
+// The thread that asked goes on by itself.
+const unanswered = (task, name) => `${name}#${task.ref}: the conversation that leads this has not answered your question within an hour. Go on with your own recommendation` +
+  (task.next ? `:\n\n> ${task.next.replaceAll("\n", "\n> ")}\n\n` : ". ") + SILENCE + "If an answer has reached you meanwhile, follow that instead. See the task through as before." + (entrusted(task) ? "\n\n" + trusted : "");
+const finished = (task, name) => `All parts of ${name}#${task.ref} are closed: ${task.title}\n\nThis conversation leads the matter. Read the task again and find out whether its goal is reached, against the person's own words and the conditions for being done. ` +
+  "If it is, close it with evidence, or set `accept` where `nostreka.involve` is `accept`. If something is missing, add it as a new subtask. If it waits for something else, set `waiting` with the next UTC check time in `wakeAt`. " +
+  "This is said once." + (entrusted(task) ? "\n\n" + trusted : "");
 const stuck = tasks => polish(tasks.map(task => task.text))
   ? { text: "Opiekun próbował doprowadzić to do końca, ale praca za każdym razem stawała.", last: "Ostatni zapis: ", next: "Co z tym zrobić? Napisz, jak podejść do tego inaczej, albo zamknij zadanie.", options: ["Zamknij zadanie"], later: "Opiekun spróbuje jeszcze raz jutro." }
   : { text: "The caretaker tried to see this through, but the work kept stopping.", last: "Last note: ", next: "What should happen with it? Say how to approach it differently, or close the task.", options: ["Close the task"], later: "The caretaker tries again tomorrow." };
@@ -241,6 +281,7 @@ export function createCaretaker(db, { kata, handovers, problems = async () => []
     CREATE TABLE IF NOT EXISTS tet_care_settings (spaceId TEXT NOT NULL, at INTEGER NOT NULL, mode TEXT NOT NULL, threads INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS tet_care_lost (url TEXT PRIMARY KEY, at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS tet_care_waits (uid TEXT PRIMARY KEY, freed TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS tet_care_cases (uid TEXT PRIMARY KEY, parts INTEGER NOT NULL, at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS tet_care_reports (spaceId TEXT PRIMARY KEY, until INTEGER NOT NULL DEFAULT 0, tries INTEGER NOT NULL DEFAULT 0, head TEXT);
     CREATE TABLE IF NOT EXISTS tet_care_work (id TEXT PRIMARY KEY, spaceId TEXT NOT NULL, ended INTEGER, data TEXT NOT NULL)`);
   const sql = db.createTagStore();
@@ -282,6 +323,26 @@ export function createCaretaker(db, { kata, handovers, problems = async () => []
     const id = asking.at(-1), state = states.get(id);
     return state && !ours(id) && !state.stopped && !state.closed ? { source: "seszat", environmentId: state.environmentId, threadId: id } : undefined;
   }
+  // What the caretaker last did in a thread of its own. One that the person leads has none.
+  function workIn(threadId) {
+    const row = ours(threadId) && sql.get`SELECT data FROM tet_care_work WHERE data->>'$.ref.threadId'=${threadId} AND data->'$.answer' IS NULL ORDER BY rowid DESC`;
+    return row ? JSON.parse(row.data) : undefined;
+  }
+  // The last work for this reason on a task.
+  function last(reason, uid) {
+    const row = sql.get`SELECT data FROM tet_care_work WHERE data->>'$.reason'=${reason} AND data->>'$.tasks[0].uid'=${uid} AND data->'$.lost' IS NULL ORDER BY rowid DESC`;
+    return row ? JSON.parse(row.data) : undefined;
+  }
+  // The end of the parts counts as told only once somebody could read it. A part added or opened again makes it news again.
+  const noted = task => sql.get`SELECT at FROM tet_care_cases WHERE uid=${task.uid} AND parts=${task.children.total}`;
+  const forget = uid => sql.run`DELETE FROM tet_care_cases WHERE uid=${uid}`;
+  function told(task) {
+    const row = noted(task), job = row && last("case", task.uid);
+    return row && !(job && (job.message || !job.ref)) ? row.at : undefined;
+  }
+  // Whether a message that has not left yet no longer fits its task.
+  const outdated = (job, task) => !task || alone(task) || (job.reason === "consult" ? !consults(task) || moved(task) !== job.tasks[0].moved :
+    !!task.children?.open || ["paused", "decide", "accept", "answered", "done"].includes(task.stage));
   const ours = id => !!sql.get`SELECT 1 FROM tet_care_threads WHERE threadId=${id} AND theirs=0`;
   // The threads that can have asked about a task, open or closed.
   function askers(task, states) {
@@ -373,7 +434,7 @@ export function createCaretaker(db, { kata, handovers, problems = async () => []
     const old = { ...job, id: randomUUID(), lost: true };
     save(old);
     sql.run`UPDATE tet_care_work SET ended=${now()} WHERE id=${old.id}`;
-    const earlier = [...new Set([...tasks.flatMap(task => task.threadIds ?? []), job.ref.threadId])].slice(-5).map(id => `t3-thread://v1/${id}`);
+    const earlier = earlierOf(tasks, [job.ref.threadId]);
     // Somebody had begun before the message that was held.
     const reason = ["first", "next"].includes(job.reason) && job.sent.length > 1 ? "resume" : job.reason;
     const listed = job.tasks.filter(({ uid }) => tasks.some(task => task.uid === uid));
@@ -416,6 +477,16 @@ export function createCaretaker(db, { kata, handovers, problems = async () => []
       if (faults ? job.id.startsWith("faults:") && off(job.spaceId) && !reviews(job.spaceId) : off(job.spaceId) || taken) end(job);
       // Without the task nobody knows who leads it by now.
       else if (!faults && !job.answer && board.partial && !job.tasks.every(({ uid }) => board.tasks.some(task => task.uid === uid))) return true;
+      else if (job.message && ["consult", "case"].includes(job.reason) && !job.nudged && !job.failures) {
+        const task = board.tasks.find(task => task.uid === job.tasks[0].uid);
+        if (!task && board.partial) return !job.answer;
+        // An answer may have come while the computer was away. Its turn says on the task how it goes on.
+        if (outdated(job, task)) {
+          end(job);
+          if (job.reason === "case") forget(job.tasks[0].uid);
+        }
+        else if (!busyWith(task, states.get(job.ref.threadId))) await dispatch(job);
+      }
       else await dispatch(job);
       return !job.answer;
     }
@@ -435,9 +506,9 @@ export function createCaretaker(db, { kata, handovers, problems = async () => []
     const tasks = job.tasks.map(({ uid }) => board.tasks.find(task => task.uid === uid));
     if (board.partial && tasks.includes(undefined)) return true;
     // What this thread leaves unsettled. A task that another thread works on is that thread's.
-    const open = tasks.filter((task, i) => task && (!alone(task) || job.tasks[i].alone) && !(task.stage === "review" && handed(task)) && !task.threadIds?.some(id => id !== job.ref.threadId && busyWith(task, states.get(id))) &&
-      (unfinished.has(task.stage) || task.stage === job.reason || (task.stage === "ready" && ["first", "next"].includes(job.reason)) ||
-        (job.reason === "check" && ["waiting", "live"].includes(task.stage) && moved(task) === job.tasks[i].moved)));
+    const open = tasks.filter((task, i) => task && !(job.reason === "case" && task.children?.open) && (!alone(task) || job.tasks[i].alone) && !(task.stage === "review" && handed(task)) && !task.threadIds?.some(id => id !== job.ref.threadId && busyWith(task, states.get(id))) &&
+      (unfinished.has(task.stage) || task.stage === job.reason || (task.stage === "ready" && ["first", "next", "case"].includes(job.reason)) ||
+        (["check", "consult", "case"].includes(job.reason) && ["waiting", "live"].includes(task.stage) && moved(task) === job.tasks[i].moved)));
     // A restart picks a stopped turn up again and a new turn takes a moment to start, so only a lasting silence counts.
     // A turn fails mostly because the models are at their limits, so each next try waits longer.
     const failures = job.failures ?? 0;
@@ -746,12 +817,11 @@ export function createCaretaker(db, { kata, handovers, problems = async () => []
         tasks: [{ project: owner.id, name: owner.kataProject, uid: task.uid, ref: task.ref, title: task.title, moved: moved(task) }] };
       if (!row && state && !state.closed) {
         job.ref = { source: "seszat", environmentId: state.environmentId, threadId: pull.thread };
-        const mine = sql.get`SELECT data FROM tet_care_work WHERE data->>'$.ref.threadId'=${pull.thread} AND data->'$.answer' IS NULL ORDER BY rowid DESC`;
+        const its = workIn(pull.thread);
         // The person's own thread gets the message and nothing more. The caretaker's own goes on as work of its own, in a place.
-        if (mine && sql.get`SELECT 1 FROM tet_care_threads WHERE threadId=${pull.thread} AND theirs=0`) {
+        if (its) {
           if (used >= slots(settings(space.id))) continue;
-          const { messageId, sent } = JSON.parse(mine.data);
-          Object.assign(job, { messageId, sent });
+          Object.assign(job, { messageId: its.messageId, sent: its.sent });
           used++;
         // The ID of this job names the version and is no UUID, which a work host asks for.
         } else Object.assign(job, { answer: pull.review?.at ?? pull.at, adoptId: randomUUID() });
@@ -787,11 +857,10 @@ export function createCaretaker(db, { kata, handovers, problems = async () => []
         tasks: [{ project: owner.id, name: owner.kataProject, uid: task.uid, ref: task.ref, title: task.title, moved: moved(task) }] };
       if (!row && state && !state.closed) {
         job.ref = { source: "seszat", environmentId: state.environmentId, threadId: pull.thread };
-        const mine = sql.get`SELECT data FROM tet_care_work WHERE data->>'$.ref.threadId'=${pull.thread} AND data->'$.answer' IS NULL ORDER BY rowid DESC`;
-        if (mine && sql.get`SELECT 1 FROM tet_care_threads WHERE threadId=${pull.thread} AND theirs=0`) {
+        const its = workIn(pull.thread);
+        if (its) {
           if (used >= slots(settings(space.id))) continue;
-          const { messageId, sent } = JSON.parse(mine.data);
-          Object.assign(job, { messageId, sent });
+          Object.assign(job, { messageId: its.messageId, sent: its.sent });
           used++;
         } else Object.assign(job, { answer: at ?? pull.at, adoptId: randomUUID() });
         save(job);
@@ -889,6 +958,7 @@ export function createCaretaker(db, { kata, handovers, problems = async () => []
     let used = 0;
     // Before the rest of the round, which goes on from what the board says now.
     await close(space.id, board, threads);
+    for (const task of board.tasks) if (isCase(task) && (task.children.open || task.stage === "done")) forget(task.uid);
     for (const job of jobs) {
       // Never retry an unsent message for a superseded verdict.
       if (job.message && job.id.startsWith("faults:") && !waiting.some(({ pull }) =>
@@ -906,11 +976,12 @@ export function createCaretaker(db, { kata, handovers, problems = async () => []
     if (off(space.id)) return;
     // The board is older than what just happened to these tasks. The next round sees them as they are.
     const taken = new Set(jobs.flatMap(job => job.tasks.map(task => task.uid)));
-    const of = task => (task.threadIds ?? []).map(id => states.get(id)).filter(Boolean);
+    // Whoever leads a matter may be about to end it, also without being on its list.
+    const of = task => [...task.threadIds ?? [], ...(isCase(task) ? [task.caseOwner] : [])].map(id => states.get(id)).filter(Boolean);
+    const missing = id => !!id && !states.has(id) && !threads.complete;
     function active(task) {
-      const last = task.threadIds?.at(-1);
       // A missing computer may still have the task, even if it never got as far as claiming it.
-      return (last && !states.has(last) && !threads.complete) || of(task).some(state => busyWith(task, state));
+      return missing(task.threadIds?.at(-1)) || (isCase(task) && missing(task.caseOwner)) || of(task).some(state => busyWith(task, state));
     }
     function left(task, time) {
       const last = task.threadIds?.at(-1);
@@ -919,7 +990,19 @@ export function createCaretaker(db, { kata, handovers, problems = async () => []
     const reviewed = task => !!sql.get`SELECT 1 FROM tet_care_reviews WHERE uid=${task.uid} AND at>${now() - REVIEW}`;
     // Each time that the last blocker went away is one reason to look, until somebody has.
     const freed = task => !!task.freedAt && !sql.get`SELECT 1 FROM tet_care_waits WHERE uid=${task.uid} AND freed>=${task.freedAt}`;
-    const plan = planWork(board.tasks, { mode: setting.mode, now: now(), taken, left, reviewed, handed: isHanded, freed, active });
+    const plan = planWork(board.tasks, { mode: setting.mode, now: now(), taken, left, reviewed, handed: isHanded, freed, told, active });
+    // A message into a thread that is open. The person's own thread gets it and nothing more.
+    function into(id, text, answer) {
+      const state = states.get(id);
+      if (!state || state.closed || state.stopped) return;
+      const its = workIn(id);
+      return { ref: { source: "seszat", environmentId: state.environmentId, threadId: id }, message: { id: randomUUID(), text },
+        ...(its ? { messageId: its.messageId, sent: its.sent } : { sent: [], answer }) };
+    }
+    const leadOf = ({ caseOwner }) => {
+      const state = states.get(caseOwner);
+      return state && !state.closed ? { environmentId: state.environmentId, threadId: caseOwner } : undefined;
+    };
     let blocked = false;
     for (const { reason, project, tasks } of plan) {
       const current = settings(space.id);
@@ -932,17 +1015,25 @@ export function createCaretaker(db, { kata, handovers, problems = async () => []
       const owner = projects.find(row => row.id === project), [first] = tasks;
       const answer = first.at ?? first.updatedAt;
       let lead = reason === "answered" && leading(first, states);
-      const told = lead && sql.get`SELECT data->>'$.delivered' AS delivered FROM tet_care_work
+      const heard = lead && sql.get`SELECT data->>'$.delivered' AS delivered FROM tet_care_work
         WHERE data->>'$.tasks[0].uid'=${first.uid} AND data->>'$.answer'=${answer} ORDER BY rowid DESC`;
-      if (told) {
+      if (heard) {
         // The thread has the answer already. Another one takes over only when nothing comes of it.
-        if (told.delivered && !left(first, 6 * hour)) continue;
+        if (heard.delivered && !left(first, 6 * hour)) continue;
         lead = undefined;
       }
+      let message;
+      if (reason === "consult") {
+        // One question is followed by one message. A new thread takes over when that could not be read or nothing came of it.
+        const before = last("consult", first.uid), same = before?.tasks[0].moved === moved(first);
+        if (same && before.ref && !before.message && !left(first, 6 * hour)) continue;
+        if (!same) message = into(askers(first, states).filter(id => id !== first.caseOwner).at(-1), unanswered(first, owner.kataProject), answer);
+      } else if (reason === "case" && !noted(first)) message = into(first.caseOwner, finished(first, owner.kataProject), answer);
+      const placeless = lead || message?.answer;
       // Without a conversation of theirs to go on in, what the person answered is the whole order.
       if (alone(first) && !lead && !askers(first, states).every(ours)) continue;
       // An answer to the person's own thread takes up no place.
-      if (!lead && used >= slots(current)) continue;
+      if (!placeless && used >= slots(current)) continue;
       const counted = !visit;
       // A new answer from the person is a new beginning.
       if (reason === "answered") sql.run`DELETE FROM tet_care_starts WHERE uid=${first.uid} AND answer IS NOT ${first.at ?? null}`;
@@ -950,26 +1041,28 @@ export function createCaretaker(db, { kata, handovers, problems = async () => []
         await ask(owner, first, board);
         continue;
       }
-      const listed = tasks.map(task => ({ project, name: owner.kataProject, uid: task.uid, ref: task.ref, title: task.title, moved: moved(task), ahead: task.ahead, freedAt: task.freedAt, ...(alone(task) && { alone: true }), ...(entrusted(task) && { trust: true }) }));
+      const listed = tasks.map(task => ({ project, name: owner.kataProject, uid: task.uid, ref: task.ref, title: task.title, moved: moved(task), ahead: task.ahead, freedAt: task.freedAt, ...(alone(task) && { alone: true }), ...(entrusted(task) && { trust: true }), lead: leadOf(task) }));
       const job = { id: randomUUID(), spaceId: space.id, reason, tasks: listed, startedAt: now() };
       // The thread that asked knows the matter best.
       const asker = reason === "answered" && !lead && previous(space.id, first.uid);
       const its = asker && states.get(asker.ref.threadId);
-      if (lead) {
+      if (message) {
+        Object.assign(job, message);
+      } else if (lead) {
         Object.assign(job, { ref: lead, answer, sent: [], message: { id: randomUUID(), text: words(first, owner.kataProject) } });
       } else if (its && !its.active && !its.stopped) {
         Object.assign(job, { ref: asker.ref, messageId: asker.messageId, sent: asker.sent, message: { id: randomUUID(), text: decided + (entrusted(first) ? " " + trusted : "") } });
       } else {
         try { job.environmentId = taskHost(); } catch { blocked = true; break; }
-        const earlier = [...new Set(tasks.flatMap(task => task.threadIds ?? []))].slice(-5).map(id => `t3-thread://v1/${id}`);
         const opens = ["review", "release"].includes(reason) ? [] : await kata.opens(tasks.map(task => task.uid), signal);
-        job.text = brief({ reason, tasks: listed, earlier, opens }, { space: space.name, autonomy: autonomy(space.id) });
+        job.text = brief({ reason, tasks: listed, earlier: earlierOf(tasks), opens }, { space: space.name, autonomy: autonomy(space.id) });
       }
       save(job);
+      if (reason === "case") sql.run`INSERT OR REPLACE INTO tet_care_cases VALUES (${first.uid},${first.children.total},${now()})`;
       if (counted) sql.run`INSERT INTO tet_care_starts VALUES (${first.uid},1,${reason === "answered" ? first.at ?? null : null})
         ON CONFLICT(uid) DO UPDATE SET starts=starts+1,answer=COALESCE(excluded.answer,answer)`;
       running.push(job);
-      if (!lead) used++;
+      if (!placeless) used++;
       const sent = await dispatch(job);
       changed();
       // What stopped this one stops the next one too.
@@ -1023,7 +1116,7 @@ export function createCaretaker(db, { kata, handovers, problems = async () => []
   }
 
   return {
-    check, hide,
+    check, hide, owns: ours,
     read(space) {
       const setting = settings(space.id), { mode, rest: until } = setting;
       const jobs = atWork(space.id);

@@ -3,7 +3,7 @@ import { parallel } from "../shared/parallel.mjs";
 import { fail } from "../shared/seszat.mjs";
 import { sourceOf } from "./document-links.mjs";
 import { deliveryOf, pullsOf } from "./pull-reviews.mjs";
-import { askedOf, awaitsPerson, digest, handedOver, labelsOf, taskChange, taskState, underPlans } from "./task-board.mjs";
+import { askedOf, awaitsPerson, digest, handedOver, inheritPause, labelsOf, taskChange, taskState, underPlans } from "./task-board.mjs";
 
 // Marks a task made from a friction report with the try that made it.
 export const MADE_FROM = "nostreka.report";
@@ -89,7 +89,7 @@ async function recent(tasks, project, show, signal) {
   return issues.filter(Boolean);
 }
 
-export function createKata(tasks) {
+export function createKata(tasks, questionReasons = () => undefined) {
   let linked = new Map();
   let answering = Promise.resolve();
 
@@ -211,6 +211,11 @@ export function createKata(tasks) {
     const raw = Array.isArray(labelled.data?.issues) ? labelled.data.issues : [];
     const found = new Map(raw.slice(0, LIST_LIMIT).map(issue => [issue.uid, { ...issue, labels: ["needs-decision"] }]));
     for (const issue of Array.isArray(said.data?.issues) ? said.data.issues : []) if (!found.has(issue.uid)) found.set(issue.uid, issue);
+    const managed = new Set(active.filter(project => questionReasons(project.uid)).map(project => spaceId(project.uid)));
+    const questions = [...found.values()].filter(issue => managed.has(byId.get(issue.project_id) ?? byName.get(issue.project_name)) &&
+      issue.parent?.uid && awaitsPerson(taskState(issue).stage)).map(issue => ({ uid: issue.uid, parent: issue.parent.uid }));
+    await inheritPause(tasks, questions, signal);
+    for (const row of questions) if (row.paused) found.delete(row.uid);
     return {
       partial: raw.length > LIST_LIMIT,
       tasks: [...found.values()].map(issue => {
@@ -234,7 +239,7 @@ export function createKata(tasks) {
       return { ...issue, ...state, freedAt: state.blocked ? undefined : await freedAt(issue, signal, known) };
     }));
     return underPlans(tasks, [...issues, ...closed.data.issues.filter(issue => Date.parse(issue.closed_at) > Date.now() - week)]
-      .map(issue => boardRow(issue, space.id)), project, signal);
+      .map(issue => boardRow(issue, space.id)), project, signal, !!questionReasons(project.uid));
   }
 
   // Runs `read` for each project. One that cannot be read is left out and makes the answer partial.
@@ -308,8 +313,10 @@ export function createKata(tasks) {
     const actor = "owner", changed = "The task has changed. Open it again.";
     const read = async () => await showIssue(project, ref, signal) ?? fail(404, "Task unavailable.");
     // A question that is no longer on the task takes no answer.
-    const check = issue => {
-      const { stage } = taskState(issue);
+    const check = async issue => {
+      const row = boardRow(issue, space.id);
+      if (questionReasons(project.uid)) await inheritPause(tasks, [row], signal);
+      const { stage } = row;
       if (issue.status !== "open") fail(409, "The task is already closed.");
       if (!awaitsPerson(stage) || (action === "accept" && stage !== "accept") || (asked !== undefined && asked !== askedOf(issue))) fail(409, changed);
     };
@@ -317,7 +324,7 @@ export function createKata(tasks) {
     if (action === "accept") {
       // A repeat after a lost reply finds the task closed with the same result.
       if (issue.status === "open" || asked === undefined || asked !== askedOf(issue)) {
-        check(issue);
+        await check(issue);
         if (issue.child_counts.open) fail(409, "The task has open subtasks.");
         // The ledger refuses a closing message under 40 characters, whatever the person or the agent wrote.
         const message = "The person accepted the result in Nostreka. " + (said || taskState(issue).text || issue.title);
@@ -339,7 +346,7 @@ export function createKata(tasks) {
         return last?.words === words && (to === undefined ? taskState(issue).stage === "answered" : last.to === to);
       };
       for (let tries = 0; !repeated(); tries++) {
-        check(issue);
+        await check(issue);
         if (tries === 5) fail(409, changed);
         to ??= askedOf(issue);
         const at = new Date().toISOString();
@@ -408,8 +415,14 @@ export function createKata(tasks) {
       }
       if (!projectUid) fail(404, "Task unavailable.");
       const [labels, links] = ["labels", "links"].map(key => Array.isArray(res.data[key]) ? res.data[key] : []);
-      return { spaceId: spaceId(projectUid), issue: ref, title: issue.title, uid: issue.uid ?? uid,
-        state: taskState({ ...issue, labels, ...await blocking(issue, signal, { links }) }) };
+      const state = taskState({ ...issue, labels, ...await blocking(issue, signal, { links }) });
+      const parent = links.find(link => link.type === "parent" && link.from?.uid === uid)?.to?.uid;
+      if (parent && questionReasons(projectUid)) {
+        const row = { ...state, uid, parent };
+        await inheritPause(tasks, [row], signal);
+        if (row.inheritedPause) Object.assign(state, { paused: true, stage: "paused", inheritedPause: true });
+      }
+      return { spaceId: spaceId(projectUid), issue: ref, title: issue.title, uid: issue.uid ?? uid, state };
     },
 
     // Read-only issue lookup for linking and visibility checks, including inherited "together" from ancestor plans.
@@ -447,8 +460,8 @@ export function createKata(tasks) {
       if (!validRef(ref) || typeof issue.title !== "string") fail(502, "Invalid Tasks issue.");
       const parentUid = links.find(link => link.type === "parent" && link.from?.uid === issue.uid)?.to?.uid;
       const state = taskState({ ...issue, labels, ...await blocking(issue, signal, { links }) });
-      const row = { uid: issue.uid, parent: parentUid, together: state.together, trust: state.trust, involve: state.involve };
-      await underPlans(tasks, [row], { id: issue.project_id }, signal);
+      const row = { ...state, uid: issue.uid, parent: parentUid };
+      await underPlans(tasks, [row], { id: issue.project_id }, signal, !!questionReasons(projectUid));
       const { threadIds } = task(issue);
       return {
         uid: issue.uid,
@@ -457,8 +470,8 @@ export function createKata(tasks) {
         ref,
         title: issue.title,
         status: issue.status,
-        stage: state.stage,
-        paused: state.paused === true,
+        stage: row.stage,
+        paused: row.paused === true,
         together: row.together !== undefined,
         threadIds: threadIds ?? [],
       };
@@ -510,7 +523,7 @@ export function createKata(tasks) {
         const result = await show(issue);
         const pending = proposal(result);
         if (!result) fail(404, "Task unavailable.");
-        const [row] = await underPlans(tasks, [boardRow(result, space.id)], project, signal);
+        const [row] = await underPlans(tasks, [boardRow(result, space.id)], project, signal, !!questionReasons(project.uid));
         return { ...row, ...task(result), canTrust: true, body: result.body, proposal: pending, source: sourceOf(result.metadata) ?? undefined,
           comments: result.comments.map(({ author, body, created_at }) => ({ author, body, createdAt: created_at })) };
       }

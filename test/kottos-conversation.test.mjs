@@ -370,5 +370,6 @@ test("every scenario passes through Kottos and attaches traces and screenshots t
   assert.deepEqual(names, [
     "s1-after-reload.png", "s1-trace.zip", "s2-after-reload.png", "s2-trace.zip", "s3-after-switch.png", "s3-trace.zip",
     "s4-after-reload.png", "s4-trace.zip", "s5-after-reload.png", "s5-form.png", "s5-trace.zip",
+    ...(existsSync(join(root, "test-package.json")) ? ["test-package.json"] : []),
   ]);
 });

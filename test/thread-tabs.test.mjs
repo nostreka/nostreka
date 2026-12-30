@@ -2011,6 +2011,55 @@ test("Space A cannot follow a link to the child of a private thread in Space B",
   assert.deepEqual(await app.resolveConversation({ ref, spaceId: "B" }), { ref, parentThreadId: "B", spaceId: "B" });
 });
 
+// A version kept in the library must open without its computer, and a deleted one must not come back from the message.
+test("a confirmed version opens from the library and stays deleted", { timeout: 3000 }, async t => {
+  const environmentId = "host", threadId = "thread";
+  const file = (id, delivery) => ({ type: "file", id, name: id + ".pdf", mimeType: "application/pdf", sizeBytes: 1, fileRef: { version: 1,
+    spaceId: "personal", itemId: "item-" + id, revisionId: "r1", currentRevisionId: "r2", origin: "saved", delivery } });
+  const message = { id: "m", threadId, role: "user", createdBy: "user", text: "Files", createdAt: "2026-01-01T00:00:00Z", streaming: false,
+    attachments: [file("kept", "confirmed"), file("waiting", "pending")] };
+  const item = { id: "item", type: "user_message", threadId, messageId: "m", status: "completed", updatedAt: message.createdAt };
+  const projection = { thread: { id: threadId, modelSelection: { model: "test", instanceId: "codex" } }, messages: [message], runs: [],
+    subagents: [], runtimeRequests: [], turnItems: [item],
+    visibleTurnItems: [{ sourceThreadId: threadId, sourceItemId: item.id, visibility: "local", item }] };
+  const host = { environmentId, ready: true, projects: [], config: { providers: [], settings: {}, environment: { capabilities: {} } },
+    threads: new Map([[threadId, { id: threadId }]]), client: {
+      async getDescriptor() { throw new Error("This computer is off."); },
+      async *subscribe(method, input, { signal }) {
+        yield { kind: "snapshot", snapshotSequence: 1, projection };
+        yield { kind: "synchronized" };
+        if (!signal.aborted) await new Promise(resolve => signal.addEventListener("abort", resolve));
+      } } };
+  const shown = Promise.withResolvers(), opened = [];
+  const app = workspace({ hosts: new Map([[environmentId, host]]), emit(type, data) {
+    if (type === "view" && data.update.state?.messages?.length) shown.resolve(data.update.state);
+  } });
+  t.after(() => app.dispose());
+  let answer = { status: 200, data: { value: { base64: "YQ==" } } };
+  app.setHome({ async request({ method, spaceId, params }) {
+    if (method === "catalog") return { status: 200, data: { value: { spaces: [{ id: "personal" }], assignments: [] } } };
+    if (method === "panel") return { status: 200, data: { value: { notifications: [] } } };
+    if (method === "openSaved") { opened.push([spaceId, params]); return answer; }
+    if (method === "reference") return { status: 200, data: { value: { ref: params.ref, spaceId } } };
+    return new Promise(() => {});
+  } });
+  // Opening Spaces waits for the catalog.
+  await app.open({ id: "spaces", environmentId, mode: "spaces", spaceId: "personal" });
+  await app.open({ id: "view", environmentId, threadId, spaceId: "personal" });
+  const { messages: [{ files: [kept, waiting] }] } = await shown.promise;
+  const preview = ({ ref }) => app.call("view", "previewFile", { ref });
+  assert.equal((await preview(kept)).base64, "YQ==");
+  assert.deepEqual(opened, [["personal", { id: "item-kept", versionId: "r1" }]]);
+  answer = { status: 404, data: { error: "Gone" } };
+  await assert.rejects(preview(kept), { status: 404 });
+  // An unreachable library says nothing about the file, so its message is asked. That computer is off here.
+  answer = { status: 503, data: { error: "Offline" } };
+  await assert.rejects(preview(kept), /Attachment unavailable/);
+  opened.length = 0;
+  await assert.rejects(preview(waiting), /Attachment unavailable/);
+  assert.deepEqual(opened, []);
+});
+
 // Sending a large image, PDF or archive as an RPC result would bring back the 1 MiB limit and block the conversation.
 test("host files arrive as streamed bytes up to 50 MiB", { timeout: 3000 }, async t => {
   const threadId = "thread", environmentId = "host", bytes = Buffer.alloc(3 * 1024 * 1024, 7);

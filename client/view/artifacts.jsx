@@ -79,6 +79,8 @@ export function decode(file) {
 
 // A mounted attachment always represents a single revision. Defer the host
 // round trip until an inline thumbnail actually approaches the viewport.
+const openSeparately = ({ ref, fileRef }) => fileRef?.delivery === "confirmed" ?
+  request("openSaved", { id: fileRef.itemId, versionId: fileRef.revisionId }) : request("openFile", { ref });
 const previewFile = file => request("previewFile", { ref: file.ref });
 
 function useFile(file, { inline, draft, load = previewFile, skip } = {}) {
@@ -206,7 +208,7 @@ export function InlinePage({ file, links, save, writable }) {
       <small className="file-name">{fileLabel(file)}{note && <> · <strong className="file-note">{note}</strong></>}</small>
       <button onClick={() => links.openFile(file)}><Eye />{t("Preview", "Podgląd")}</button>
       {writable && <button onClick={() => links.openFile(file, true)}><Crosshair />{t("Point out a change", "Wskaż zmianę")}</button>}
-      <Tool icon={Maximize2} label={t("Open file separately", "Otwórz plik osobno")} action={() => request("openFile", { ref: file.ref })} />
+      <Tool icon={Maximize2} label={t("Open file separately", "Otwórz plik osobno")} action={() => openSeparately(file)} />
       {save && canSave(file) && <Tool icon={Bookmark} label={t("Save this version to Files", "Zapisz tę wersję w plikach")}
         action={() => saveVersion(file, file.ref, links.messages())} />}
     </div>
@@ -463,7 +465,7 @@ function Facts({ file, files, change, source }) {
 
 // The reader of one exact version. A list of files can use it too, with its own `load` and without the marking props.
 export function Preview({ file, files = [file], change, point, mark, marking = false, setMarking, close, readOnly, links = {}, position,
-  source, load = previewFile, separate = () => request("openFile", { ref: file.ref }) }) {
+  source, load = previewFile, separate = () => openSeparately(file) }) {
   const key = fileKey(file.ref);
   const Icon = fileIcon(file);
   const save = async () => saveCopy(file.name, await load(file));

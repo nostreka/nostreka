@@ -1869,6 +1869,17 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     return result;
   }
 
+  // A confirmed version opens from the library, also while the computer it came from is off.
+  // Only a library out of reach leads back to the message's copy. A deleted version stays deleted.
+  async function keptFile(spaceId, fileRef, transfer) {
+    if (fileRef?.delivery !== "confirmed" || fileRef.spaceId !== spaceId || !catalog || homeOffline) return;
+    try {
+      return await file({ item: { id: fileRef.itemId, versionId: fileRef.revisionId }, spaceId }, transfer);
+    } catch (error) {
+      if (transfer?.signal?.aborted || [403, 404, 410].includes(error.status)) throw error;
+    }
+  }
+
   function visibleFile(v, ref) {
     if (!ref?.messageId || !ref.fileId) fail(404, "This attachment is unavailable.");
     const matches = m => m.id === ref.messageId && same(m.ref, ref) && m.ref?.source === ref.source;
@@ -3042,9 +3053,9 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       }
       case "feedback": return feedback(v, params.point);
       case "previewFile": {
-        const { ref } = visibleFile(v, params.ref);
+        const { ref, fileRef } = visibleFile(v, params.ref);
         const revision = accessRevision;
-        const result = await file({ ref, spaceId: space }, transfer);
+        const result = await keptFile(space, fileRef, transfer) ?? await file({ ref, spaceId: space }, transfer);
         ensure(v);
         if (revision !== accessRevision || currentSpace(v) !== space) fail(409, "Access changed.");
         visibleFile(v, ref);

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 // All tasks of a Space or a project: what is going on, what waits for the person and how much they want to take part.
-import { holdTime, quickReply, taskAnswer, trustLabel } from "./quick-reply.js";
+import { pendingReplies, quickReply, taskAnswer, trustLabel } from "./quick-reply.js";
 import { getReplyDraft, setReplyDraft } from "./task-drafts.js";
 import { changesFor, common, countTab, involvement, planOf, settings, stageOf, taskKey, trustedPlanOf, visibleTasks } from "./task-list.js";
 import { button, dialog, el, icon, locale, notice, report, request, t, tool } from "./ui.js";
@@ -118,7 +118,7 @@ function settingsForm(values, change, { canTrust, plan, trustedPlan } = {}) {
 const valuesOf = tasks => Object.fromEntries(settings.map(key => [key, common(tasks, key)]));
 
 // What the details of a task say about the work, with everything the person can do there. `reread` gets the task anew.
-export function taskWork(task, { changed, start, caretaker, close, reread, canTrust }) {
+export function taskWork(task, { changed, start, caretaker, close, reread, canTrust, replies = pendingReplies() }) {
   const node = el("div", "stack task-work");
   const adopt = next => {
     Object.assign(task, { text: undefined, next: undefined, options: undefined, at: undefined, asked: undefined, children: undefined, priority: undefined, watch: undefined, deep: undefined,
@@ -151,8 +151,13 @@ export function taskWork(task, { changed, start, caretaker, close, reread, canTr
     try {
       // `asked` names what is on the screen, so the answer cannot land on anything newer.
       const reply = taskAnswer(question, action, text);
-      if (action === "trust" && !await waitForUndo(reply)) return;
-      next = await request(reply.method, reply.params);
+      if (action === "trust") {
+        next = await sendAfterUndoWindow(reply);
+        if (!next) return;
+      } else {
+        void replies.flush();
+        next = await request(reply.method, reply.params);
+      }
     } catch (error) {
       if (error.status !== 409) throw error;
       const now = await reread();
@@ -170,29 +175,33 @@ export function taskWork(task, { changed, start, caretaker, close, reread, canTr
     adopt(next);
   };
   // The dialog stays open during the same undo window as the queue. Leaving sends the answer early.
-  function waitForUndo(reply) {
+  function sendAfterUndoWindow(reply) {
     return new Promise(resolve => {
       const box = node.closest("dialog");
-      const send = () => finish(true);
-      const timer = setTimeout(send, holdTime);
-      const undo = button(t("Undo", "Cofnij"), () => finish(false), "accent");
+      const cancel = replies.hold(reply, () => {
+        const sent = request(reply.method, reply.params);
+        restore();
+        resolve(sent);
+        return sent;
+      });
+      const undo = button(t("Undo", "Cofnij"), () => {
+        cancel();
+        restore();
+        asked.querySelector(".reply-trust")?.focus();
+        resolve();
+      }, "accent");
       const pending = el("div", "row", el("span", "grow", trustLabel), undo);
       pending.role = "status";
       node.insertBefore(pending, asked);
       asked.hidden = true;
       undo.focus();
-      void request("holdAnswer", { answer: reply }).catch(() => {});
-      box?.addEventListener("close", send);
-      window.addEventListener("pagehide", send);
-      function finish(sendNow) {
-        clearTimeout(timer);
-        box?.removeEventListener("close", send);
-        window.removeEventListener("pagehide", send);
-        if (!sendNow) void request("holdAnswer", { answer: null }).catch(() => {});
+      box?.addEventListener("close", replies.flush);
+      window.addEventListener("pagehide", replies.flush);
+      function restore() {
+        box?.removeEventListener("close", replies.flush);
+        window.removeEventListener("pagehide", replies.flush);
         asked.hidden = false;
         draw();
-        if (!sendNow) asked.querySelector(".reply-trust")?.focus();
-        resolve(sendNow);
       }
     });
   }

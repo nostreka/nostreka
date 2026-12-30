@@ -454,6 +454,8 @@ test("what a thread asks goes to the queue", async () => {
     { method: "answerThread", params: { environmentId: "pc", threadId: "ask", requestId: "r1", answers: { v: "A" } } });
   asked[4].open();
   assert.deepEqual(JSON.parse(JSON.stringify(pages.asked.at(-1))), ["openWaiting", { key: "action/1", spaceId: "home" }]);
+  page.flushDraft();
+  assert.equal(pages.flushed.length, 1);
   const before = pages.flushed.length;
   pages.document.hidden = true;
   pages.document.dispatchEvent(new Event("visibilitychange"));

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { button, dialog, el, icon, locale, notice, report, request, t, tool } from "./ui.js";
-import { holdTime, quickReply, taskAnswer } from "./quick-reply.js";
+import { pendingReplies, quickReply, taskAnswer } from "./quick-reply.js";
 import { forgetPicks, getReplyDraft, onReplyDrafts, setReplyDraft } from "./task-drafts.js";
 import { taskKey } from "./task-list.js";
 
@@ -23,7 +23,8 @@ export function spaceQueue({ openTask, changed, refresh, automatic, placeOf = ()
   const sent = el("div", "queue-sent");
   sent.role = "status";
   const picked = {}, later = new Set(), history = new Map(), gone = new Set();
-  let kind = "decide", rows = [], names = new Map(), folded = false, menu = false, current, previous, log, held, reply;
+  const replies = pendingReplies();
+  let kind = "decide", rows = [], names = new Map(), folded = false, menu = false, current, previous, log, reply;
   let revision = 0, signature;
   const items = stage => rows.filter(item => item.stage === stage && !gone.has(keyOf(item)));
   const label = item => item.thread ? t("Thread", "Wątek") : item.ref && names.has(item.project) ? names.get(item.project) + "#" + item.ref : "";
@@ -91,19 +92,15 @@ export function spaceQueue({ openTask, changed, refresh, automatic, placeOf = ()
   }
   function hold(item, action, value, text) {
     const key = keyOf(item), writing = document.activeElement?.localName === "textarea" && pane.contains(document.activeElement);
-    void flush();
     const answer = item.message ? item.message(value) : taskAnswer(item, action, value);
-    held = { item, action, answer, draft: getReplyDraft(item), timer: setTimeout(flush, holdTime) };
-    // The shell sends it should this page be closed meanwhile.
-    void request("holdAnswer", { answer }).catch(() => {});
+    const draft = getReplyDraft(item);
+    const cancel = replies.hold(answer, () => send(item, action, answer, draft));
     gone.add(key);
     history.set(key, { item, text: action === "accept" || item.thread ? text : value });
     const line = el("span", "truncate", text.split("\n")[0]);
     line.title = text + " · " + item.title;
     sent.replaceChildren(icon("done"), line, button(t("Undo", "Cofnij"), () => {
-      clearTimeout(held?.timer);
-      held = undefined;
-      void request("holdAnswer", { answer: null }).catch(() => {});
+      cancel();
       sent.replaceChildren();
       bring(item);
     }, "accent"));
@@ -112,12 +109,8 @@ export function spaceQueue({ openTask, changed, refresh, automatic, placeOf = ()
     // Whoever types goes on typing. Otherwise the numbers keep working.
     (writing ? pane.querySelector("textarea") ?? pane : pane).focus({ preventScroll: true });
   }
-  // Sends the answer that still waits. The next one, another page and a hidden one don't wait for it.
-  async function flush() {
-    if (!held) return;
-    const { item, action, answer, draft, timer } = held, mine = revision;
-    clearTimeout(timer);
-    held = undefined;
+  async function send(item, action, answer, draft) {
+    const mine = revision;
     sent.replaceChildren();
     try {
       const result = await request(answer.method, answer.params);
@@ -251,7 +244,7 @@ export function spaceQueue({ openTask, changed, refresh, automatic, placeOf = ()
     reply?.choose(Number(event.key));
   });
   onReplyDrafts(() => { if (node.isConnected && document.activeElement?.localName !== "textarea") draw(); });
-  return { node, flush,
+  return { node, replies, flush: replies.flush,
     update(tasks, projects, asked = []) {
       names = new Map(projects.map(p => [p.id, p.name]));
       const lost = item => item && item.project !== undefined && !names.has(item.project);
@@ -271,7 +264,7 @@ export function spaceQueue({ openTask, changed, refresh, automatic, placeOf = ()
       draw();
     },
     reset() {
-      void flush();
+      void replies.flush();
       revision++;
       log?.close();
       rows = [];

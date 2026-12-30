@@ -426,3 +426,20 @@ test("the person can give and take back trust without answering a pending questi
   assert.equal(work.querySelector("textarea"), editor);
   assert.deepEqual(calls, [["changeTasks", "trust"], ["changeTasks", "report"]]);
 });
+
+test("leaving sends the card answer synchronously and the queue never loses its earlier answer", async t => {
+  const page = queueFor(t, [task("first", 1, { stage: "decide", asked: "a" })]);
+  await page.press(button(page.queue.node, "You handle it"));
+  const work = taskWork(task("second", 2, { stage: "decide", asked: "b" }), { changed() {}, replies: page.queue.replies });
+  const click = page.press(button(work, "You handle it"));
+  await page.settle();
+  assert.deepEqual(page.sent.map(row => row.ref), ["first"]);
+  assert.equal(page.held.at(-1).params.ref, "second");
+  // flushDraft calls this just before closing the old web view, without awaiting it.
+  void page.queue.flush();
+  assert.deepEqual(page.sent.map(row => row.ref), ["first", "second"]);
+  window.dispatchEvent(new Event("pagehide"));
+  await page.pass(8000);
+  await click;
+  assert.equal(page.sent.length, 2);
+});

@@ -528,7 +528,9 @@ export function spacePage(main) {
     const id = ++selection;
     const current = () => id === selection && page.isConnected && (!task.project || inside(task.project));
     try {
-      const box = await details(task, current, () => Promise.all([load(), showing === "tasks" && board.load()]), canStart() ? handOver : undefined, cared(task), tasks?.canTrust || board?.place().canTrust);
+      const box = await details(task, current, () => Promise.all([load(), showing === "tasks" && board.load()]), {
+        start: canStart() ? handOver : undefined, caretaker: cared(task), canTrust: tasks?.canTrust || board?.place().canTrust, replies: queue.replies,
+      });
       if (!box) return;
       opened = { box, project: task.project, title: box.ariaLabel, direct };
       drawPath();

@@ -3,9 +3,33 @@
 // answer they go along as a note. A task takes text, a thread the answers of its request.
 import { buildPendingUserInputAnswers } from "../t3/pendingUserInput";
 import { getPicks, getReplyDraft, setReplyDraft } from "./task-drafts.js";
-import { button, el, t } from "./ui.js";
+import { button, el, request, t } from "./ui.js";
 
-export const holdTime = 8000;
+// The desktop keeps one answer per view in case its tab closes. The queue and task dialogs share it.
+// Start the request synchronously so the web can wait for it before closing that view.
+export function pendingReplies() {
+  let pending;
+  function flush() {
+    if (!pending) return;
+    const { timer, send } = pending;
+    pending = undefined;
+    clearTimeout(timer);
+    return send();
+  }
+  function hold(answer, send) {
+    void flush();
+    const held = pending = { timer: setTimeout(flush, 8000), send };
+    void request("holdAnswer", { answer }).catch(() => {});
+    return () => {
+      if (pending !== held) return;
+      clearTimeout(held.timer);
+      pending = undefined;
+      void request("holdAnswer", { answer: null }).catch(() => {});
+    };
+  }
+  return { hold, flush };
+}
+
 export const trustLabel = t("You handle it", "Ogarnij to sam");
 const trustReply = t("You handle it. I trust you to decide and see this through.",
   "Ogarnij to sam. Ufam Ci, zdecyduj i doprowadź sprawę do końca.");

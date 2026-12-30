@@ -83,9 +83,23 @@ test("the home groups only work assigned to or claimed by this thread", async t 
   assert.equal(await make(), plan);
   await action(part.short_id, "unassign");
   assert.equal(await make(), undefined);
+  // A parent must close after its children. It cannot also be their prerequisite.
+  const waitsFor = to_ref => make({ links: [{ type: "blocks", to_ref, incoming: true }] });
+  const first = await post(issues, { title: "First step" });
+  await action(first.short_id, "claim");
+  for (const ref of [first.short_id, "studio#" + first.short_id, first.uid]) {
+    assert.equal(await waitsFor(ref), undefined);
+  }
+  const closed = await post(issues + "/" + first.short_id + "/actions/close", {
+    reason: "done", message: "Finished the first step and verified its result.",
+    evidence: [{ type: "external", account: "Checked the result of the first step." }],
+  });
+  assert.equal(closed.status, "closed");
   const job = { ref: { environmentId: "computer", threadId: "writer" }, tasks: [{ uid: part.uid }] };
   home.db.prepare("INSERT INTO tet_care_work(id,spaceId,data) VALUES (?,?,?)").run("job", "personal", JSON.stringify(job));
   assert.equal(await make(), plan);
+  assert.equal(await waitsFor(plan), undefined);
+  assert.equal(await waitsFor(part.short_id), plan);
   const automatic = await post(issues, { title: "Upgrade", metadata: { "maintenance.key": "check" } });
   assert.equal(automatic.metadata["nostreka.involve"], "trust");
   assert.deepEqual((await ledger("GET", issues + "/" + automatic.short_id)).data.links, []);

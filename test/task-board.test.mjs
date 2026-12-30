@@ -7,6 +7,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { createHome } from "../build/seszat/tet/service.mjs";
 import { spaceStatus } from "../build/seszat/tet/space-status.mjs";
+import { taskOrigin } from "../build/seszat/tet/task-origin.mjs";
 import { createKata } from "../build/seszat/tet/kata.mjs";
 import { createTasksClient, proxyTasksRpc, startTasksDaemon } from "../build/seszat/tet/tasks.mjs";
 import { homeGrant } from "../build/seszat/shared/remote.mjs";
@@ -45,6 +46,82 @@ async function openHome(t, titles) {
   const ask = async (method, params, spaceId = "personal") => (await grant.request({ method, spaceId, params }, t.signal)).data.value;
   return { id, issues, refs, ledger, ask, home, tasks };
 }
+
+test("the home groups only work assigned to or claimed by this thread", async t => {
+  const { home, issues, refs: [plan, other], ledger } = await openHome(t, ["Plan", "Other"]);
+  const post = async (path, body, threadId = "writer") => {
+    const reply = await home.call("tasksProxy", "personal", {
+      environmentId: "computer", method: "POST", pathname: path,
+      headers: { "content-type": "application/json", "x-seszat-thread-id": threadId },
+      bodyBase64: Buffer.from(JSON.stringify({ actor: "agent", ...body })).toString("base64"),
+    }, t.signal, true);
+    assert.ok(reply.status < 300, Buffer.from(reply.bodyBase64, "base64").toString());
+    return JSON.parse(Buffer.from(reply.bodyBase64, "base64")).issue;
+  };
+  const make = async (input = {}, thread) => {
+    const issue = await post(issues, { title: randomUUID(), ...input }, thread);
+    const { data } = await ledger("GET", issues + "/" + issue.short_id);
+    return data.links.find(link => link.type === "parent")?.to.short_id;
+  };
+  const action = (ref, verb) => post(issues + "/" + ref + "/actions/" + verb, {});
+  const patch = patch => post(issues + "/" + plan + "/metadata", { patch });
+  await patch({ "seszat.threads": ["writer"] });
+  assert.equal(await make(), undefined);
+  const part = await post(issues, { title: "Part", links: [{ type: "parent", to_ref: plan }] });
+  await action(part.short_id, "claim");
+  assert.equal(await make(), plan);
+  assert.equal(await make({}, "someone-else"), undefined);
+  assert.equal(await make({ links: [{ type: "parent", to_ref: other }] }), other);
+  for (const setting of ["together", "trust"]) {
+    await patch({ "nostreka.involve": setting });
+    assert.equal(await make(), undefined);
+  }
+  await patch({ "nostreka.involve": null });
+  await action(other, "claim");
+  assert.equal(await make(), undefined);
+  await action(other, "unassign");
+  assert.equal(await make(), plan);
+  await action(part.short_id, "unassign");
+  assert.equal(await make(), undefined);
+  // A parent must close after its children. It cannot also be their prerequisite.
+  const waitsFor = to_ref => make({ links: [{ type: "blocks", to_ref, incoming: true }] });
+  const first = await post(issues, { title: "First step" });
+  await action(first.short_id, "claim");
+  for (const ref of [first.short_id, "studio#" + first.short_id, first.uid]) {
+    assert.equal(await waitsFor(ref), undefined);
+  }
+  const second = await post(issues, { title: "Second step", links: [{ type: "blocks", to_ref: first.short_id, incoming: true }] });
+  assert.equal(await waitsFor(second.short_id), undefined);
+  const closed = await post(issues + "/" + first.short_id + "/actions/close", {
+    reason: "done", message: "Finished the first step and verified its result.",
+    evidence: [{ type: "external", account: "Checked the result of the first step." }],
+  });
+  assert.equal(closed.status, "closed");
+  const job = { ref: { environmentId: "computer", threadId: "writer" }, tasks: [{ uid: part.uid }] };
+  home.db.prepare("INSERT INTO tet_care_work(id,spaceId,data) VALUES (?,?,?)").run("job", "personal", JSON.stringify(job));
+  assert.equal(await make(), plan);
+  assert.equal(await waitsFor(plan), undefined);
+  assert.equal(await waitsFor(part.short_id), undefined);
+  assert.equal(await make({ links: [{ type: "blocks", to_ref: part.short_id, incoming: true },
+    { type: "parent", to_ref: plan }] }), plan);
+  const automatic = await post(issues, { title: "Upgrade", metadata: { "maintenance.key": "check" } });
+  assert.equal(automatic.metadata["nostreka.involve"], "trust");
+  assert.deepEqual((await ledger("GET", issues + "/" + automatic.short_id)).data.links, []);
+});
+
+test("only the current scheduled turn hands over a new task, also across Connect", async t => {
+  const { home, issues } = await openHome(t, []);
+  const projection = { thread: { id: "thread", activeRunId: "run" }, runs: [{ id: "run", userMessageId: "start" }],
+    messages: [{ id: "start", threadId: "thread", scheduledTaskId: "daily" }] };
+  const origin = taskOrigin(home.db, { snapshot: () => ({ projection }), assigned: () => [] });
+  const write = () => origin.apply({ method: "POST", pathname: issues, environmentId: "computer",
+    headers: { "x-seszat-thread-id": "thread" }, body: JSON.stringify({ title: "Check" }) }, t.signal);
+  assert.equal(JSON.parse(await write()).metadata["nostreka.involve"], "trust");
+  projection.thread.activeRunId = "later";
+  assert.equal(await write(), undefined);
+  projection.scheduled = true;
+  assert.equal(JSON.parse(await write()).metadata["nostreka.involve"], "trust");
+});
 
 test("a Space creates a ticket once in the chosen project and only there", async t => {
   const { ask, id } = await openHome(t, []);

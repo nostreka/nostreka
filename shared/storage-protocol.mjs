@@ -334,6 +334,7 @@ export function serveStorage(channel, store, {
         return;
       }
       if (action === "ensureSpace") {
+        if (msg.restore && !backupWriter) fail(403, "Only the Tet home can restore backups.");
         const sp = resolveRef(msg.space);
         const exclusive = msg.exclusive !== false;
         if (exclusive) {
@@ -348,10 +349,12 @@ export function serveStorage(channel, store, {
         }
         const dir = spaceFiles.ensureSpaceFolder(sp);
         if (!dir) fail(404, "Storage root not found.");
+        let missing;
         if (store?.registerSpace ? store.registerSpace(sp) : true) {
+          if (msg.restore) missing = spaceFiles.restoreSpace(sp, msg.restore);
           spaceFiles.watchSpace(sp);
-        }
-        await sendJson({ id, ok: true, value: { ensured: true, spaceId: sp.id, folderName: sp.folderName } });
+        } else if (msg.restore) fail(409, "Cannot register this Space.");
+        await sendJson({ id, ok: true, value: { ensured: true, spaceId: sp.id, folderName: sp.folderName, ...(msg.restore && { restored: !missing, missing }) } });
         return;
       }
       if (action === "list") {

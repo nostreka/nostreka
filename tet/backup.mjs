@@ -36,8 +36,8 @@ export function createBackup(dir, { storageHostId, rootId, libraryRootId }, { cl
   let sent = new Map([...state.files ?? [], ...Object.values(state.threads).flatMap(thread => thread.files)].map(sha => [sha, null]));
   const stop = new AbortController();
   // Each export has its own signal. It ends when the home closes, the storage host goes away or nothing moves.
-  // What the storage host holds is read again after a start, once a day and after an interrupted cleanup.
-  let points = [], folders, refreshed = false, forgotten = 0;
+  // Recheck local losses even between daily snapshots.
+  let points = [], folders, refreshedAt;
   let timer, running, error, retryAt, attempt, signal, ended, watchdog;
   function interrupt(reason = new Error("Backup interrupted.")) { attempt?.abort(reason); }
   function touch() {
@@ -90,6 +90,7 @@ export function createBackup(dir, { storageHostId, rootId, libraryRootId }, { cl
     for (let left = 1; left;) ({ left } = await live(store.points.settle(ids, undefined, signal)));
     const held = await live(store.points.read(ids, "state", undefined, signal));
     ({ points, folders } = held);
+    refreshedAt = Date.now();
     sent = new Map(held.files);
     const conversations = new Set(held.conversations);
     // Export a conversation with a lost part again, if its computer still has it.
@@ -104,7 +105,9 @@ export function createBackup(dir, { storageHostId, rootId, libraryRootId }, { cl
   // over, because their computers may be off or gone.
   async function takeOver(store, legacy) {
     if (state.tookOver) return;
-    const known = points.length ? (await live(store.points.read(ids, "point", points.at(-1).name, signal))).conversations : [];
+    const latest = points.length ? await live(store.points.read(ids, "point", points.at(-1).name, signal)) : {};
+    const known = latest.conversations ?? [];
+    state.deletedThreads = latest.deletedThreads ?? [];
     const add = ({ name, ...row }) => { state.threads[name.slice(0, 64)] ??= { ...row, name, sha: name.slice(65, 129) }; };
     known.forEach(add);
     if (!points.length) for (const id of legacy) {
@@ -117,11 +120,10 @@ export function createBackup(dir, { storageHostId, rootId, libraryRootId }, { cl
     await refreshPoints(store);
   }
 
-  // A sync client can take many deletions at once for an accident and stop. The rest follows with the next run.
-  async function forget(store, id) {
-    const last = state.threads[id];
-    if (!last || ++forgotten > 200) return;
-    await live(store.points.drop(ids, "conversations/" + last.name, signal));
+  // Retire every confirmed deletion now. prune batches the physical removals after the point is safe.
+  function forget(id) {
+    if (!state.threads[id]) return;
+    (state.deletedThreads ??= []).push(id);
     delete state.threads[id];
   }
 
@@ -190,7 +192,10 @@ export function createBackup(dir, { storageHostId, rootId, libraryRootId }, { cl
     const missing = [...needed.filter(sha => !sent.has(sha)).map(sha => "files/" + sha),
       ...conversations.filter(row => !here.has(row.name)).map(row => "conversations/" + row.name)];
     const createdAt = new Date().toISOString().slice(0, 19) + "Z";
+    const spaceFiles = await live(store.points.read(ids, "spaceIndex", undefined, signal));
+    for (const file of spaceFiles) if (file.dataless || file.unavailable) missing.push("spaces/" + file.syncHash);
     const bytes = Buffer.from(JSON.stringify({ version: 1, createdAt, storageHostId, libraryRootId, library: folders.library, databases,
+      backupRootId: rootId, spaceFiles, deletedThreads: state.deletedThreads,
       conversations, documents: documents.map(({ stored, ...row }) => row), files: needed, ...access, missing }) + "\n");
     const name = `${createdAt.replace(/[-:]/g, "")}-${digest(bytes).slice(0, 16)}.json`;
     const { missing: lost } = await write(store, "points/" + name, [bytes], bytes.length);
@@ -203,28 +208,36 @@ export function createBackup(dir, { storageHostId, rootId, libraryRootId }, { cl
     const newest = points.at(-1);
     if (!cloud || !newest) return;
     const last = state.cloud ?? {};
-    if (last.point === newest.name && Date.now() - last.at < day || Date.now() - last.triedAt < hour) return;
-    const next = { ...last, triedAt: Date.now(), error: undefined, missing: undefined };
+    const confirmed = points.find(point => point.name === last.point);
+    if (last.point && (!confirmed || confirmed.missing)) delete last.point;
+    const unchanged = last.point === newest.name && last.spaceStamp === newest.spaceStamp;
+    if (Date.now() - last.triedAt < hour || (unchanged && Date.now() - last.at < day)) return;
+    const next = { triedAt: Date.now() };
     try {
       const there = new Map();
-      for (const path of [["backup", "points"], ["backup", "databases"], ["backup", "conversations"], ["library", "files"]]) {
-        const folder = [folders[path[0]], path[1]].join("/");
-        for (const { name, size, hash } of await cloud(folder, { signal, touch })) there.set(folder + "/" + name, { size, hash });
-      }
-      next.point = undefined;
-      for (const { name, missing } of points.toReversed()) {
-        const absent = (await live(store.points.read(ids, "hashes", name, signal))).filter(([path, size, hash]) => {
+      const listed = new Set();
+      for (const { name, missing, spaceStamp } of points.toReversed()) {
+        const expected = await live(store.points.read(ids, "hashes", name, signal));
+        let absent = 0;
+        for (const [path, size, hash] of expected) {
+          if (!path) { absent++; continue; }
+          const folder = path.slice(0, path.lastIndexOf("/"));
+          if (!listed.has(folder)) {
+            for (const file of await cloud(folder, { signal, touch })) there.set(folder + "/" + file.name.normalize("NFC"), file);
+            listed.add(folder);
+          }
           const found = there.get(path);
-          return found?.size !== size || (size > 0 && found.hash !== hash);
-        }).length;
-        if (name === newest.name) next.missing = absent + missing;
-        if (absent + missing) continue;
-        Object.assign(next, { point: name, at: Date.now() });
+          if (found?.size !== size || (size > 0 && found.hash !== hash)) absent++;
+        }
+        if (name === newest.name) next.missing = Math.max(absent, missing);
+        if (absent || missing) continue;
+        Object.assign(next, { point: name, spaceStamp, at: Date.now() });
         break;
       }
     } catch (error) {
       signal.throwIfAborted();
-      next.error = error.status === 404 ? "missing" : "unavailable";
+      // A temporary listing failure is no reason to drop the last confirmed point.
+      Object.assign(next, { point: last.point, at: last.at, error: error.status === 404 ? "missing" : "unavailable" });
     }
     state.cloud = next;
     await save();
@@ -234,16 +247,25 @@ export function createBackup(dir, { storageHostId, rootId, libraryRootId }, { cl
   async function prunePoints(store) {
     if (!points.length) return;
     const names = points.map(point => point.name);
-    const from = Math.max(0, names.indexOf(state.cloud?.point));
+    const confirmed = points.findIndex(point => point.name === state.cloud?.point && !point.missing);
+    const from = Math.max(0, confirmed);
     // Without a look into OneDrive nobody knows what arrived, so three days stay.
-    const keep = [...new Set(cloud ? [names[from], names[from + 1], names.at(-1)]
-      : [names[points.findLastIndex(point => !point.missing)], ...names.slice(-3)])].filter(Boolean);
-    if (keep.length === names.length && !state.needsPrune) return;
+    const keep = new Set(cloud ? [...names.slice(from, from + 2), names.at(-1)] : names.slice(-3));
+    const local = points.findLast(point => !point.missing);
+    if (confirmed < 0 && local) keep.add(local.name);
+    // A placeholder can temporarily prevent checking every retained point, including the last good one.
+    const whole = cloud ? points[confirmed] : local;
+    if (!whole && names.includes(state.lastWhole)) keep.add(state.lastWhole);
+    if (whole && whole.name !== state.lastWhole) {
+      state.lastWhole = whole.name;
+      await save();
+    }
+    if (keep.size === names.length && !state.needsPrune) return;
     state.pruning = true;
     await save();
-    const { files, more } = await live(store.points.prune(ids, keep, signal));
+    const { files, more } = await live(store.points.prune(ids, [...keep], signal));
     for (const sha of files) sent.delete(sha);
-    points = points.filter(point => keep.includes(point.name));
+    points = points.filter(point => keep.has(point.name));
     delete state.pruning;
     state.needsPrune = more;
     await save();
@@ -332,6 +354,7 @@ export function createBackup(dir, { storageHostId, rootId, libraryRootId }, { cl
     if (sha !== last?.sha) await write(store, ids ? `conversations/${id}-${sha}.json` : `threads/${id}.json`, [bytes], bytes.length);
     if (ids && last?.name && sha !== last.name.slice(65, 129)) await live(store.points.drop(ids, "conversations/" + last.name, signal));
     if (last?.files?.some(sha256 => !files.has(sha256))) state.needsPrune = true;
+    if (ids && !last && state.deletedThreads?.includes(id)) state.deletedThreads = state.deletedThreads.filter(key => key !== id);
     state.threads[id] = { stamp, sha, files: [...files], ...(ids && { name: `${id}-${sha}.json`, environmentId, threadId, spaceId }) };
   }
 
@@ -399,9 +422,9 @@ export function createBackup(dir, { storageHostId, rootId, libraryRootId }, { cl
         const rows = await read("backupThreads", {});
         for (const row of rows) parents.set(key(environmentId, row.id), row.parent);
         listings.set(environmentId, { rows, read, status });
-        // An empty list more likely comes from a computer in trouble than from a person who deleted everything.
-        if (ids && rows.length) for (const [id, thread] of Object.entries(state.threads)) {
-          if (thread.environmentId === environmentId && !parents.has(id)) await forget(store, id);
+        // A successful empty listing confirms deletion of the last conversation. Failed reads throw above.
+        if (ids) for (const [id, thread] of Object.entries(state.threads)) {
+          if (thread.environmentId === environmentId && !parents.has(id)) forget(id);
         }
       } catch (error) {
         status.failed = true;
@@ -425,7 +448,7 @@ export function createBackup(dir, { storageHostId, rootId, libraryRootId }, { cl
             if (parent === false) break;
             // Only a successful listing can establish that a parent is gone.
             if (parent === null || (!parents.has(id) && listings.has(ref.environmentId))) {
-              if (ids) await forget(store, key(environmentId, row.id));
+              if (ids) forget(key(environmentId, row.id));
               continue threads;
             }
             if (seen.has(id) || !parent) throw new Error("Parent unavailable.");
@@ -460,7 +483,6 @@ export function createBackup(dir, { storageHostId, rootId, libraryRootId }, { cl
     signal = AbortSignal.any([stop.signal, attempt.signal]);
     ended = new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
     ended.catch(() => {});
-    forgotten = 0;
     try {
       const local = lib.spaceFiles.isLocalHost(storageHostId);
       const exportTo = async store => {
@@ -468,9 +490,8 @@ export function createBackup(dir, { storageHostId, rootId, libraryRootId }, { cl
           if (!store.hasBackupRoot(rootId) || (ids && !store.points)) throw Object.assign(new Error(), { status: 404 });
         } else await live(store.backupRoot(rootId, signal));
         error = retryAt = null;
-        if (ids && (!refreshed || state.pruning)) {
+        if (ids && (refreshedAt === undefined || state.pruning || Date.now() - refreshedAt >= hour)) {
           await takeOver(store, (await refreshPoints(store)).legacy);
-          refreshed = true;
           delete state.pruning;
         } else if (state.pruning) {
           await refreshFiles(store);

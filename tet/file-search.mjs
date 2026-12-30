@@ -16,7 +16,7 @@ const excerpt = (text, query) => {
 
 // Only the message that actually carried this attachment can explain a match.
 // Search candidates never supply display text or authority.
-async function messageMatches({ lib, readers, sql, contact }, sources, { reader, visible }, query, signal, miss) {
+async function messageMatches({ lib, readers, sql, contact }, sources, { reader, visible }, query, threadFilter, signal, miss) {
   const found = new Map();
   const allowed = ref => {
     const root = sourceThread(readers, address(ref));
@@ -26,7 +26,7 @@ async function messageMatches({ lib, readers, sql, contact }, sources, { reader,
   const live = sources.filter(row => row.source === "seszat" && visible(row));
   await loadThreads(readers, live).catch(() => {});
   for (const ref of sources) {
-    if (ref.source === "seszat") continue;
+    if (!query || ref.source === "seszat") continue;
     if (!visible(ref) || !lib.canRead(reader, ref) || (ref.source === "backup" && !lib.canReadRestored(reader, ref))) continue;
     const message = lib.open(reader, ref, { before: 0, after: 0 })?.messages[0];
     if (!message?.text || !fold(message.text).includes(query)) continue;
@@ -45,13 +45,27 @@ async function messageMatches({ lib, readers, sql, contact }, sources, { reader,
     const valid = ref => readers.get(environmentId) === host && host.client === client && host.config === config &&
       host.auth === auth && listed(host, ref.threadId) && allowed(ref);
     const threads = Map.groupBy(rows.filter(valid), row => row.threadId);
-    for (const group of threads.values()) for (const row of group) if (!row.fileId) miss(row);
+    if (query) for (const group of threads.values()) for (const row of group) if (!row.fileId) miss(row);
     if (!threads.size) return;
     const include = config?.environment?.capabilities?.questionAnswerSearch ? { includeQuestionAnswers: true } : {};
     try {
-      if (query.length < 2 || !config?.environment?.capabilities?.scopedThreadSearch) throw new Error("Unindexed");
-      const { matches } = await client.threads.search({ query, threadIds: [...threads.keys()], limit: 50, ...include });
-      if (matches.length >= 50) for (const group of threads.values()) group.forEach(miss);
+      const matches = [];
+      if (query) {
+        const page = query.length >= 2 && config?.environment?.capabilities?.scopedThreadSearch &&
+          await client.threads.search({ query, threadIds: [...threads.keys()], limit: 50, ...include }).catch(() => null);
+        if (!page || page.matches.length >= 50) for (const group of threads.values()) group.forEach(miss);
+        if (page) matches.push(...page.matches);
+      }
+      // Tet replies inherit the initiating post's Space. Resolve saved replies even
+      // when browsing or matching only the filename, without searching by message text.
+      if (threadFilter && contact(threadFilter)) {
+        const seen = new Set(matches.map(row => row.messageId));
+        for (const row of threads.get(threadFilter.threadId) ?? []) {
+          if (!row.messageId || seen.has(row.messageId) || readablePost(sql, reader, row.threadId)(row.messageId)) continue;
+          matches.push(row);
+          seen.add(row.messageId);
+        }
+      }
       await parallel(matches, 4, async ({ threadId, messageId }) => {
         signal.throwIfAborted();
         const ref = { ...liveRef(environmentId, threadId), messageId };
@@ -65,7 +79,7 @@ async function messageMatches({ lib, readers, sql, contact }, sources, { reader,
         if (!context) return;
         const { thread, target, before = [] } = context;
         if (thread.id !== threadId || thread.deletedAt || !ownsThread(host, thread) || target.messageId !== messageId ||
-            target.streaming || !target.text || !fold(target.text).includes(query)) return;
+            target.streaming) return;
         const post = tet && (target.role === "user" ? messageId :
           before.find(row => target.runId && row.runId === target.runId && row.role === "user")?.messageId);
         for (const source of threads.get(threadId)) {
@@ -74,7 +88,7 @@ async function messageMatches({ lib, readers, sql, contact }, sources, { reader,
           const at = { ...ref, fileId: source.fileId };
           const current = () => valid(at) && contact(ref) === tet && (!tet ||
             (post && readablePost(sql, reader, threadId)(post)));
-          if (current()) found.set(source, { ref, text: target.text, current });
+          if (current()) found.set(source, { ref, text: target.text ?? "", current });
         }
       });
     } catch {
@@ -144,9 +158,8 @@ export function createFileSearch(db, { lib, readers, storage, contact, deliverie
       }
     }
     const missed = new Set();
-    const messages = q && all.size ? await messageMatches({ lib, readers, sql, contact }, [...all.keys()], initial, q, signal,
+    const messages = (q || thread) && all.size ? await messageMatches({ lib, readers, sql, contact }, [...all.keys()], initial, q, thread, signal,
       ref => missed.add(all.get(ref))) : new Map();
-    if (thread && !q) await loadThreads(readers, [...all.keys()].filter(ref => ref.source === "seszat" && initial.visible(ref))).catch(() => {});
     signal.throwIfAborted();
     const current = scope();
     if (initial.reader !== current.reader || current.spaces.length !== spaces.length ||
@@ -158,8 +171,12 @@ export function createFileSearch(db, { lib, readers, storage, contact, deliverie
       if (ref.source !== "seszat") return (ref.source !== "backup" || lib.canReadRestored(current.reader, ref)) &&
         !!lib.open(current.reader, ref, { before: 0, after: 0 });
       const root = sourceThread(readers, address(ref));
-      return root && listed(readers.get(ref.environmentId), ref.threadId) && !lib.lookupOff(ref) && !lib.lookupOff(root) &&
-        (!contact(ref) || messages.get(ref)?.current());
+      if (!root || !listed(readers.get(ref.environmentId), ref.threadId) || lib.lookupOff(ref) || lib.lookupOff(root)) return false;
+      if (!contact(ref)) return true;
+      // Deliveries belong to the thread even when its messages do not match the query.
+      // A saved source can also identify a particular post in Tet's mixed-Space conversation.
+      return !lib.lookupOff(null) && (!ref.messageId || readablePost(sql, current.reader, ref.threadId)(ref.messageId) ||
+        messages.get(ref)?.current());
     }
     for (const { spaceId, docs, add, reason } of collections) {
       for (const versions of docs.values()) {
@@ -174,7 +191,7 @@ export function createFileSearch(db, { lib, readers, storage, contact, deliverie
             match = { kind: "statement", text: excerpt(item.statement.text, q) };
           }
           if (!match) {
-            const message = refs.map(ref => messages.get(ref)).find(row => row?.current());
+            const message = refs.map(ref => messages.get(ref)).find(row => row?.current() && fold(row.text).includes(q));
             if (message) match = { kind: "message", text: excerpt(message.text, q), ref: message.ref };
           }
           if (!match) continue;

@@ -1296,7 +1296,13 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
       if (method === "spaceFilesDelivery") {
         if (s !== "personal") fail(403, "Space files bridge requires the Personal sync scope.");
         if (p.op === "search" || p.op === "openSaved") {
-          const caller = () => deliverySpace({ environmentId: p.environmentId, threadId: p.threadId, parentThreadId: p.parentThreadId });
+          // meetThread above may have raced the first listing of a subagent. Only a known
+          // thread or a saved assignment establishes a reader, even after an async search.
+          const caller = () => {
+            const id = p.environmentId && p.threadId && lib.spaceOf(liveRef(p.environmentId, p.threadId));
+            if (!id) fail(503, "Thread origin temporarily unavailable.");
+            return lib.spaces().find(row => row.id === id);
+          };
           const scope = fileScope(caller, p);
           if (p.op === "openSaved") return collectedDocument(scope, p);
           return searchFiles(scope, { ...p, thread: p.thread && { environmentId: p.environmentId, ...p.thread } }, signal);

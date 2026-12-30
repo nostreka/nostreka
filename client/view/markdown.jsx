@@ -162,7 +162,7 @@ function target(href, links) {
       return links.openCurrent({ ...position, path, fromDisk: true });
     }
     const file = links.findFile(links.source, position.path);
-    if (file && !file.missing && !links.offline) {
+    if (file && !file.missing && (!links.offline || links.opensOffline?.(file))) {
       const named = !decoded.startsWith("attachment:") && position.path !== file.id;
       return links.openFile(file, false, named ? position : undefined);
     }

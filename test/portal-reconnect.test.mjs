@@ -19,7 +19,7 @@ function portalPage(t, { routes, names = new Map(), status = {}, reply, browserT
   const client = { id: "browser", unlocked: true, attach() {}, routes: async () => routes.map(route => ({ ...route })),
     async status() { page.checks++; return status; }, ...fleet };
   function connectRoute({ host }, options) {
-    const channel = { binary: true, active: true, relayOnly() {}, recordUse() {},
+    const channel = { host, binary: true, active: true, relayOnly() {}, recordUse() {},
       stop(code) {
         if (!channel.active) return;
         channel.active = false;
@@ -1325,4 +1325,46 @@ test("web portal ends guidance editing immediately on offline, lock without netw
   await assert.rejects(expiring.portal.guidance(expiring.state.view, expState, "editGuidance", {
     environmentId: "home-env", spaceId: "personal", name: "expired", instructions: "no", baseRevision: 1,
   }), { status: 403 });
+});
+
+// A work computer has no library. Its confirmed files must open while it is off, and a deleted one must not come back from it.
+test("the portal opens a confirmed file from the home, also without its computer", { timeout: 10_000 }, async t => {
+  // Browsers have it. This Node may not.
+  Uint8Array.prototype.toBase64 ??= function () { return Buffer.from(this).toString("base64"); };
+  const calls = [];
+  let answer = () => ({ name: "offer.pdf", size: 0 });
+  const page = portalPage(t, { routes: [hostRoute("mac"), { ...hostRoute("home"), service: "tet" }], reply(host, action, data) {
+    if (action === "navigation") return host === "mac" ? { environments: [{ environmentId: "env", ready: true }],
+      threads: [{ environmentId: "env", threadId: "thread" }] } : { home: true, homeId: "home-env", environments: [], threads: [],
+      spaces: [{ id: "personal" }, { id: "work", name: "Work" }],
+      assignments: [{ ref: { environmentId: "env", threadId: "thread" }, spaceId: "work" }] };
+    if (action === "open") return { id: host + "-view", version: 1, state: host === "mac" ? { environmentId: "env", threadId: "thread" } : {} };
+    if (action !== "call") return {};
+    calls.push([host, data.method, data.params.id ?? data.params.ref?.fileId]);
+    return host === "home" ? answer() : { name: "copy.pdf", size: 0 };
+  } });
+  await page.start();
+  while (!page.portal.libraryOnline() || !page.portal.navigation().home) await delay(5);
+  const saved = { spaceId: "work", id: "item", versionId: "r1" };
+  const preview = async (extra = { saved }) => {
+    calls.length = 0;
+    const { value } = await page.portal.post("call", { id: page.view.id, method: "previewFile", params: { ref: { fileId: "file" }, ...extra } });
+    return value.name;
+  };
+  assert.equal(await preview(), "offer.pdf");
+  assert.deepEqual(calls, [["home", "openSaved", "item"]]);
+  assert.equal(await preview({}), "copy.pdf");
+  // A file that belongs to another Space than its thread is not asked for there.
+  assert.equal(await preview({ saved: { ...saved, spaceId: "personal" } }), "copy.pdf");
+  answer = () => { throw Object.assign(new Error("Gone"), { status: 404 }); };
+  await assert.rejects(preview(), { status: 404 });
+  assert.deepEqual(calls, [["home", "openSaved", "item"]]);
+  answer = () => { throw Object.assign(new Error("Busy"), { status: 503 }); };
+  assert.equal(await preview(), "copy.pdf");
+  answer = () => ({ name: "offer.pdf", size: 0 });
+  // The app names no mode in the route of a thread.
+  delete page.view.route.mode;
+  page.channels.find(channel => channel.host === "mac").stop(4000);
+  assert.equal(await preview(), "offer.pdf");
+  await assert.rejects(preview({}), { status: 503 });
 });

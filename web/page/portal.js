@@ -700,6 +700,11 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     return { ...snapshot, remoteHosts: [...remotes.values()] };
   }
 
+  function libraryOnline() {
+    const [home, other] = grants("tet");
+    return !other && !!home?.request && !!home.nav?.homeId;
+  }
+
   async function callHome(home, view, spaceId, method, params, signal) {
     // Work views and Tet views have unrelated IDs. Open a temporary home view for calls from a work host.
     const request = home.request;
@@ -893,6 +898,26 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       }
       if (views.get(data.id) !== view) throw ended();
       return { value };
+    }
+    // A work host has no library. The home opens a confirmed version, also while that computer is off.
+    // Losing that computer ends its view, but the conversation stays on screen.
+    const kept = active();
+    const thread = action !== "call" ? undefined : view ? view.host.route.service === "host" && view :
+      kept?.id === data.id && (kept.route.mode ?? "thread") === "thread" && kept.route;
+    const saved = thread?.threadId &&
+      (body.method === "openSaved" ? body.params : body.method === "previewFile" && body.params.saved);
+    if (saved) {
+      const [home] = grants("tet"), preview = body.method === "previewFile";
+      const shown = () => active()?.id === data.id || (view && views.get(data.id) === view);
+      try {
+        if (!libraryOnline() || lastSpace(thread)?.id !== saved.spaceId) throw offline();
+        const value = await callHome(home, {}, saved.spaceId, "openSaved", { id: saved.id, versionId: saved.versionId }, signal);
+        if (!shown()) throw ended();
+        return { value };
+      } catch (error) {
+        // Only a library out of reach leads back to the message's copy. A deleted version stays deleted.
+        if (!preview || signal?.aborted || !shown() || [403, 404, 410].includes(error.status)) throw error;
+      }
     }
     if (action === "call" && body.method?.startsWith("spaceFiles")) {
       return { value: await spaceFiles(data.id, body.method, body.params, signal) };
@@ -2099,5 +2124,5 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     uploadSpaceFileChunk: (id, params, signal) => spaceFiles(id, "spaceFilesUploadChunk", params, signal),
     previewMove: (ref, to, signal) => moveLiveThread("previewMove", ref, to, undefined, signal),
     move: (ref, to, preview, signal) => moveLiveThread("move", ref, to, preview, signal),
-    guidanceAccess, changeGuidance, phraseKind: () => phraseKind(), contactGuidance, dictates, findVoices, dictation, dictate, trusted: () => trusted };
+    libraryOnline, guidanceAccess, changeGuidance, phraseKind: () => phraseKind(), contactGuidance, dictates, findVoices, dictation, dictate, trusted: () => trusted };
 }

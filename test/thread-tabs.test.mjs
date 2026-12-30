@@ -2024,7 +2024,6 @@ test("a confirmed version opens from the library and stays deleted", { timeout: 
     visibleTurnItems: [{ sourceThreadId: threadId, sourceItemId: item.id, visibility: "local", item }] };
   const host = { environmentId, ready: true, projects: [], config: { providers: [], settings: {}, environment: { capabilities: {} } },
     threads: new Map([[threadId, { id: threadId }]]), client: {
-      async getDescriptor() { throw new Error("This computer is off."); },
       async *subscribe(method, input, { signal }) {
         yield { kind: "snapshot", snapshotSequence: 1, projection };
         yield { kind: "synchronized" };
@@ -2048,15 +2047,16 @@ test("a confirmed version opens from the library and stays deleted", { timeout: 
   await app.open({ id: "view", environmentId, threadId, spaceId: "personal" });
   const { messages: [{ files: [kept, waiting] }] } = await shown.promise;
   const preview = ({ ref }) => app.call("view", "previewFile", { ref });
+  host.ready = false;
   assert.equal((await preview(kept)).base64, "YQ==");
   assert.deepEqual(opened, [["personal", { id: "item-kept", versionId: "r1" }]]);
   answer = { status: 404, data: { error: "Gone" } };
   await assert.rejects(preview(kept), { status: 404 });
   // An unreachable library says nothing about the file, so its message is asked. That computer is off here.
   answer = { status: 503, data: { error: "Offline" } };
-  await assert.rejects(preview(kept), /Attachment unavailable/);
+  await assert.rejects(preview(kept), /is offline/);
   opened.length = 0;
-  await assert.rejects(preview(waiting), /Attachment unavailable/);
+  await assert.rejects(preview(waiting), /is offline/);
   assert.deepEqual(opened, []);
 });
 

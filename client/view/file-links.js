@@ -36,6 +36,28 @@ export const currentVersion = (file, files) => olderVersion(file) ? versionsOf(f
 // An unconfirmed file has its own way into Files. A second copy would only hide that.
 export const canSave = ({ missing, fileRef }) => !missing && !["pending", "failed"].includes(fileRef?.delivery);
 
+// The library keeps a confirmed version, whatever happens to the computer it came from.
+export const inLibrary = ({ fileRef }) => fileRef?.delivery === "confirmed";
+
+// Versions that answered "gone", so that nothing around them still promises or offers the file.
+const lost = new Set(), watchers = new Set();
+const lostKey = ({ ref }) => JSON.stringify([ref?.environmentId, ref?.threadId, ref?.messageId, ref?.fileId]);
+const changed = () => { for (const watcher of watchers) watcher(); };
+export const isLost = file => lost.has(lostKey(file));
+export function watchLost(watcher) { watchers.add(watcher); return () => watchers.delete(watcher); }
+export function forgetLost() { if (lost.size) { lost.clear(); changed(); } }
+export async function readFile(file, read) {
+  const key = lostKey(file);
+  try {
+    const result = await read(file);
+    if (lost.delete(key)) changed();
+    return result;
+  } catch (error) {
+    if ([403, 404, 410].includes(error.status) && !lost.has(key)) { lost.add(key); changed(); }
+    throw error;
+  }
+}
+
 // Only an explicit attachment ID can refer to a different message in the same thread.
 export function linkedFile(messages, ref, path) {
   if (!ref) return;

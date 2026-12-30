@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
 import { unzipSync } from "fflate";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ArrowUpRight, Bookmark, ChevronDown, ChevronLeft, Crosshair, Download, Eye, FileCode2, FileText, Image, Laptop, MapPin, MessageSquare, Maximize2, Pin, RefreshCw, X } from "lucide-react";
 import { confirm, el, locale, request, run, t } from "./ui.js";
 import { CopyText, Tool } from "./controls.jsx";
 import { documentLink } from "./space-path.js";
 import { attachmentPosition, Markdown, sourceLink, taskLink } from "./markdown.jsx";
 import { ReplySelection } from "./replies.jsx";
-import { canSave, currentVersion, fileBytes, fileType, olderVersion, readImage, sameBytes, versionsOf } from "./file-links.js";
+import { canSave, currentVersion, fileBytes, fileType, inLibrary, isLost, olderVersion, readFile, readImage, sameBytes, versionsOf, watchLost } from "./file-links.js";
 import { fileLabel, fileNote, hostFile, saveVersion } from "./content.js";
 import { sizeLabel } from "./space-files.js";
 
@@ -79,9 +79,12 @@ export function decode(file) {
 
 // A mounted attachment always represents a single revision. Defer the host
 // round trip until an inline thumbnail actually approaches the viewport.
-const openSeparately = ({ ref, fileRef }) => fileRef?.delivery === "confirmed" ?
-  request("openSaved", { id: fileRef.itemId, versionId: fileRef.revisionId }) : request("openFile", { ref });
-const previewFile = file => request("previewFile", { ref: file.ref });
+// The web page reads these from Tet itself, because a work computer has no library.
+const saved = ({ spaceId, itemId, revisionId }) => ({ spaceId, id: itemId, versionId: revisionId });
+const openSeparately = file => readFile(file, ({ ref, fileRef }) => inLibrary(file) ?
+  request("openSaved", saved(fileRef)) : request("openFile", { ref }));
+const useLost = file => useSyncExternalStore(watchLost, () => isLost(file));
+const previewFile = file => request("previewFile", { ref: file.ref, ...(inLibrary(file) && { saved: saved(file.fileRef) }) });
 
 function useFile(file, { inline, draft, load = previewFile, skip } = {}) {
   const node = useRef(null);
@@ -96,7 +99,7 @@ function useFile(file, { inline, draft, load = previewFile, skip } = {}) {
       observer?.disconnect();
       try {
         const data = file.file ? { url: URL.createObjectURL(file.file) } :
-          decode(await (draft ? request("previewDraft", { id: file.id }) : load(file)));
+          decode(await (draft ? request("previewDraft", { id: file.id }) : readFile(file, load)));
         url = data.url;
         if (disposed && url) URL.revokeObjectURL(url);
         if (!disposed) setResult(data);
@@ -135,7 +138,8 @@ export function Attachment({ file, links, save, reply }) {
   const preview = canPreview(file);
   const picture = preview && imageType(file.mime);
   const Icon = fileIcon(file);
-  const note = fileNote(file);
+  const lost = useLost(file);
+  const note = fileNote(lost ? { ...file, missing: true } : file);
   const label = [fileLabel(file), note].filter(Boolean).join(" · ");
   const type = /\.(\w{1,5})$/.exec(file.name)?.[1].toUpperCase();
   const facts = [type, file.version != null && "v" + file.version].filter(Boolean).join(" · ");
@@ -153,7 +157,7 @@ export function Attachment({ file, links, save, reply }) {
     </button>
     {reply && file.missing && links.askFile && <button className="accent" onClick={() => links.askFile(file.name)}>
       {t("Ask for file", "Poproś o plik")}</button>}
-    {save && canSave(file) && <Tool icon={Bookmark} label={t("Save this version to Files", "Zapisz tę wersję w plikach")}
+    {save && !lost && canSave(file) && <Tool icon={Bookmark} label={t("Save this version to Files", "Zapisz tę wersję w plikach")}
       action={() => saveVersion(file, file.ref, links.messages())} />}
   </div>;
 }
@@ -195,7 +199,8 @@ export function Page({ file, html, frame, resize, close, ready, offset, openDocu
 
 export function InlinePage({ file, links, save, writable }) {
   const { node, html, error, gone, retry } = useFile(file, { inline: true });
-  const note = fileNote(file);
+  const lost = useLost(file);
+  const note = fileNote(lost ? { ...file, missing: true } : file);
   const [height, resize] = useState(file.publishedHeight);
   const frame = useRef(null);
   return <section className="inline-page" ref={node} aria-label={fileLabel(file)}>
@@ -207,9 +212,9 @@ export function InlinePage({ file, links, save, writable }) {
     <div className="result-actions row">
       <small className="file-name">{fileLabel(file)}{note && <> · <strong className="file-note">{note}</strong></>}</small>
       <button onClick={() => links.openFile(file)}><Eye />{t("Preview", "Podgląd")}</button>
-      {writable && <button onClick={() => links.openFile(file, true)}><Crosshair />{t("Point out a change", "Wskaż zmianę")}</button>}
-      <Tool icon={Maximize2} label={t("Open file separately", "Otwórz plik osobno")} action={() => openSeparately(file)} />
-      {save && canSave(file) && <Tool icon={Bookmark} label={t("Save this version to Files", "Zapisz tę wersję w plikach")}
+      {writable && !lost && <button onClick={() => links.openFile(file, true)}><Crosshair />{t("Point out a change", "Wskaż zmianę")}</button>}
+      {!lost && <Tool icon={Maximize2} label={t("Open file separately", "Otwórz plik osobno")} action={() => openSeparately(file)} />}
+      {save && !lost && canSave(file) && <Tool icon={Bookmark} label={t("Save this version to Files", "Zapisz tę wersję w plikach")}
         action={() => saveVersion(file, file.ref, links.messages())} />}
     </div>
   </section>;
@@ -380,7 +385,7 @@ export function HostPreview({ position, revision, threadId, links, original, clo
   </section>;
 }
 
-function Canvas({ file, marking, point, mark, cancel, close, links, position, load, save }) {
+function Canvas({ file, marking, point, mark, cancel, close, links, position, load, save, lost }) {
   const { url, html, text, pdf, entries, bytes, separate, error, gone, retry } = useFile(file, { load, skip: !canPreview(file) });
   const [broken, setBroken] = useState(false);
   const [loaded, setLoaded] = useState(false);
@@ -396,9 +401,9 @@ function Canvas({ file, marking, point, mark, cancel, close, links, position, lo
     if (marking && loaded) target.current?.focus({ preventScroll: true });
   }, [marking, loaded]);
 
-  if (error || broken) return <div className="preview-message">
-    <p role="status">{error || t("Couldn’t load this image.", "Nie udało się wczytać obrazu.")}</p>
-    {!gone && <button className="secondary" onClick={() => { setBroken(false); retry(); }}>{t("Retry", "Spróbuj ponownie")}</button>}
+  if (error || broken || lost) return <div className="preview-message">
+    <p role="status">{error || (lost ? t("This file is no longer available.", "Ten plik nie jest już dostępny.") : t("Couldn’t load this image.", "Nie udało się wczytać obrazu."))}</p>
+    {!gone && !lost && <button className="secondary" onClick={() => { setBroken(false); retry(); }}>{t("Retry", "Spróbuj ponownie")}</button>}
     {links.askFile && <button className="accent" onClick={() => {
       if (links.askFile(position?.path || file.name)) close();
     }}>{t("Ask for file", "Poproś o plik")}</button>}
@@ -444,19 +449,19 @@ function Canvas({ file, marking, point, mark, cancel, close, links, position, lo
 }
 
 // Which version this is, where it came from and whether it is stored.
-function Facts({ file, files, change, source }) {
+function Facts({ file, files, change, source, lost }) {
   const older = olderVersion(file);
   const current = currentVersion(file, files);
-  const delivery = { pending: t("Saving to Files. Not confirmed yet.", "Zapisywanie w Plikach. Jeszcze bez potwierdzenia."),
+  const delivery = lost ? t("This version is no longer available.", "Ta wersja nie jest już dostępna.") : { pending: t("Saving to Files. Not confirmed yet.", "Zapisywanie w Plikach. Jeszcze bez potwierdzenia."),
     failed: t("Not saved in Files.", "Nie zapisano w Plikach."),
     confirmed: t("Saved in Files.", "Zapisano w Plikach.") }[file.fileRef?.delivery];
   const version = older ? t("Older version. There is a newer one.", "Starsza wersja. Jest nowsza.") :
-    versionsOf(file, files).length > 1 && t("Current version.", "Aktualna wersja.");
+    !lost && versionsOf(file, files).length > 1 && t("Current version.", "Aktualna wersja.");
   if (!version && !delivery && !source) return;
   return <div className="file-facts row wrap">
     {(version || delivery) && <span role="status">
       {version && <span className={older ? "warning" : ""}>{version}</span>}{version && delivery && " "}
-      {delivery && <span className={file.fileRef.delivery === "failed" ? "warning" : ""}>{delivery}</span>}</span>}
+      {delivery && <span className={lost || file.fileRef.delivery === "failed" ? "warning" : ""}>{delivery}</span>}</span>}
     {current && <button className="accent" onClick={() => change(fileKey(current.ref))}>{t("Open newer version", "Otwórz nowszą wersję")}</button>}
     {source && <button className="file-source" title={t("Show in conversation", "Pokaż w rozmowie")} onClick={source.open}>
       <MessageSquare aria-hidden />{source.label}</button>}
@@ -468,7 +473,8 @@ export function Preview({ file, files = [file], change, point, mark, marking = f
   source, load = previewFile, separate = () => openSeparately(file) }) {
   const key = fileKey(file.ref);
   const Icon = fileIcon(file);
-  const save = async () => saveCopy(file.name, await load(file));
+  const lost = useLost(file);
+  const save = async () => saveCopy(file.name, await readFile(file, load));
   return <section className="artifact" aria-label={t("File preview", "Podgląd pliku")}>
     <div className="row artifact-bar">
       <Icon />
@@ -481,19 +487,19 @@ export function Preview({ file, files = [file], change, point, mark, marking = f
         </>}
       </label>
       <span className="grow" />
-      {!readOnly && setMarking && visual(file) && <button className="mark" aria-label={t("Point out a change", "Wskaż zmianę")} aria-pressed={marking}
+      {!readOnly && !lost && setMarking && visual(file) && <button className="mark" aria-label={t("Point out a change", "Wskaż zmianę")} aria-pressed={marking}
         onClick={() => setMarking(!marking)}>
         {marking ? <X /> : <Crosshair />}<span>{marking ? t("Cancel", "Anuluj") : t("Point out a change", "Wskaż zmianę")}</span>
       </button>}
-      <Tool icon={Download} label={t("Save a copy", "Zapisz kopię")} action={save} />
-      {separate && canPreview(file) && <Tool icon={ArrowUpRight} label={t("Open file separately", "Otwórz plik osobno")} action={separate} />}
+      {!lost && <Tool icon={Download} label={t("Save a copy", "Zapisz kopię")} action={save} />}
+      {!lost && separate && canPreview(file) && <Tool icon={ArrowUpRight} label={t("Open file separately", "Otwórz plik osobno")} action={separate} />}
     </div>
-    <Facts file={file} files={files} change={change} source={source} />
+    <Facts file={file} files={files} change={change} source={source} lost={lost} />
     {position && links.canRead(file.ref) &&
       <Versions host={links.host} path={position.path} current={() => links.openCurrent(position, key)} />}
     <div className="stage">
       <Canvas key={key} file={file} links={links} position={position} point={point?.ref && fileKey(point.ref) === key ? point : undefined}
-        marking={marking} mark={mark} cancel={() => setMarking(false)} close={close} load={load} save={save} />
+        marking={marking} mark={mark} cancel={() => setMarking(false)} close={close} load={load} save={save} lost={lost} />
       {marking && <div className="mark-hint" role="status">{t("Select a point to comment on", "Wskaż miejsce, które chcesz skomentować")}</div>}
     </div>
   </section>;

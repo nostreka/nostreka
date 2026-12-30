@@ -19,7 +19,7 @@ import { connectProvider, menu, providers, work } from "./actions.js";
 import { withAnswerLabels } from "./history.js";
 import { arrive, askedCard, askedRequest, firstFocus, followPage, hear, keyOf, look, pageTab } from "./pages.js";
 import { conversationContent, foldWork, followTab, helperAuthors, switchView, withHandBacks, withWorkLog } from "./details.js";
-import { linkedFile, withCurrentVersions } from "./file-links.js";
+import { forgetLost, inLibrary, linkedFile, withCurrentVersions } from "./file-links.js";
 import { openReference, PartialJobs, Record, Tool, useGrace } from "./controls.jsx";
 import { MessagesTimeline, keyExtractor as rowKey } from "../t3/MessagesTimeline.jsx";
 import { TimelineMinimap } from "../t3/TimelineMinimap.jsx";
@@ -416,11 +416,14 @@ function Conversation({ ref, state }) {
       ...(m.replies ?? []).flatMap(reply => reply.own ? [] : reply.files ?? []),
       ...(m.result && !m.replies?.some(reply => reply.result === m.result) ? m.files ?? [] : []),
     ]) ?? []), [messages, state.matters]);
-  const openable = artifacts.filter(file => !file.missing).reverse();
+  // The library answers while the computer of this thread is off.
+  const library = libraryAvailable || !!state.libraryOnline;
+  const reachable = file => !offline || (library && inLibrary(file));
+  const openable = artifacts.filter(file => !file.missing && reachable(file)).reverse();
   const visuals = openable.filter(canPreview);
   const selected = openable.find(f => fileKey(f.ref) === selection.key);
   const original = tab?.original && openable.find(f => fileKey(f.ref) === tab.original);
-  const preview = !!selected && !!selection.shown && selection.access === state.accessRevision && !offline;
+  const preview = !!selected && !!selection.shown && selection.access === state.accessRevision;
   const helpersOpen = hasHelpers && showHelpers && !preview;
   useLayoutEffect(() => {
     if (!hasHelpers || state.focusId) setShowHelpers(false);
@@ -453,8 +456,9 @@ function Conversation({ ref, state }) {
     }
   }, [tet, panel, native, state.threadTabs, state.accessRevision]);
   const previewOrigin = useRef(null);
+  useLayoutEffect(forgetLost, [state.accessRevision]);
   function showPreview(key, marker, marking = false, position) {
-    if (offline) return report(new Error(t("Reconnect to open files.", "Połącz się ponownie, żeby otworzyć pliki.")));
+    if (offline && !current.current.openable.some(file => fileKey(file.ref) === key)) return report(new Error(t("Reconnect to open files.", "Połącz się ponownie, żeby otworzyć pliki.")));
     previewOrigin.current ??= document.activeElement;
     setSelection({ key, marker, marking, position, shown: true, access: state.accessRevision });
   }
@@ -488,7 +492,7 @@ function Conversation({ ref, state }) {
     if (selection.shown && !preview) setSelection({});
   }, [selection.shown, preview]);
   const current = useRef();
-  current.current = { messages, artifacts, threadTabs: state.threadTabs, state };
+  current.current = { messages, artifacts, openable, threadTabs: state.threadTabs, state };
   const links = useMemo(() => ({
     ...tabLinks(state, openTab, current),
     messages: () => current.current.messages,
@@ -515,6 +519,7 @@ function Conversation({ ref, state }) {
     }),
     restore: (message, options) => composer.current?.restore(message, options),
     jump: messageId => request("focusMessage", { messageId }),
+    opensOffline: file => library && inLibrary(file),
     askFile: !readOnly && !offline && ((path, fromDisk) => composer.current?.askFile(path, fromDisk)),
     openFile(file, marking = false, position) {
       showPreview(fileKey(file.ref), undefined, marking, position);
@@ -526,7 +531,7 @@ function Conversation({ ref, state }) {
       }
       showPreview(key, point);
     },
-  }), [state.guidance, state.environmentId, state.threadId, state.host, state.accessRevision, state.readRevision, !!state.threadTabs, readOnly, offline, openTab, drafts, scrolled]);
+  }), [state.guidance, state.environmentId, state.threadId, state.host, state.accessRevision, state.readRevision, !!state.threadTabs, readOnly, offline, library, openTab, drafts, scrolled]);
   function select(show) {
     if (show === details) return;
     position.current = switchView(scroll.current, position.current, () => flushSync(() => setDetails(show)));
@@ -739,7 +744,7 @@ function Conversation({ ref, state }) {
       working={working - background.filter(m => m.state === "working").length}
       toggleHelpers={hasHelpers && (() => { if (overlay) closePanel(false); setShowHelpers(!helpersOpen); })}
       panel={panelOpen} togglePanel={canInspect ? togglePanel : null}
-      toggle={preview ? hidePreview : visuals.length && !offline ? () => showPreview(fileKey((selected || visuals[0]).ref)) : null} />
+      toggle={preview ? hidePreview : visuals.length ? () => showPreview(fileKey((selected || visuals[0]).ref)) : null} />
     <div className={"conversation-body" + (overlay ? " overlay-panel" : "")}>
       <div className="main-thread" inert={!!overlay}>
         {hasHelpers && <Helpers key={state.accessRevision} visible={helpersOpen} target={typeof showHelpers === "string" ? showHelpers : null} helpers={helpers} waiting={waiting} working={working}
@@ -772,11 +777,11 @@ function Conversation({ ref, state }) {
               !latest && !isDocument && <Tool label={t("Jump to latest", "Do ostatniej wiadomości")} className="latest" icon={ArrowDown} action={() => bottom(true)} />}
           </div>
           {preview && <Preview file={selected} files={openable} change={showPreview} links={links} source={sourceOf(selected)} position={selection.position}
-            marking={!!selection.marking && !readOnly} setMarking={marking => setSelection({ ...selection, marking })}
+            marking={!!selection.marking && !readOnly && !offline} setMarking={marking => setSelection({ ...selection, marking })}
             close={hidePreview} point={selection.marker || point} mark={p => {
               showPreview(selection.key);
               composer.current?.mark(p);
-            }} readOnly={readOnly} />}
+            }} readOnly={readOnly || offline} />}
         </div>
         <footer className="column" inert={helpersOpen}>
           <Status state={state} focus={focusComposer} isDocument={isDocument} live={liveWork && !preview} />

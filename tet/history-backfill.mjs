@@ -310,11 +310,13 @@ export function createHistoryBackfill(db, {
       const existing = sql.get`SELECT state, itemId, revisionId, spaceId FROM lib_backfill_items WHERE sourceKey=${item.sourceKey}`;
       if (existing?.state === "deleted") continue;
       if (existing?.state === "imported") {
-        if (!lib.versions("*", existing.itemId).some(v => v.revisionId === existing.revisionId)) {
+        // A correction may have moved this revision to a different document.
+        const version = lib.version("*", existing.itemId, existing.revisionId);
+        if (!version) {
           recordItem({ sourceKey: item.sourceKey, sourceKind: item.sourceKind, spaceId: existing.spaceId, state: "deleted", reason: "deleted" });
           continue;
         }
-        if (item.chainKey) chainHeads.set(item.chainKey, { itemId: existing.itemId, revisionId: existing.revisionId, spaceId: existing.spaceId });
+        if (item.chainKey) chainHeads.set(item.chainKey, { itemId: version.id, revisionId: version.revisionId, spaceId: version.spaceId });
         continue;
       }
 

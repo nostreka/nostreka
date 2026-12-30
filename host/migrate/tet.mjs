@@ -30,7 +30,7 @@ const KEPT = new Set([
   "tet_integration_clients", "tet_integration_rules", "tet_integration_secrets", "tet_integration_signins",
   "tet_integration_state", "tet_integrations", "tet_owner", "tet_people", "tet_people_sent", "tet_receipts",
   "tet_task_reviews", "tet_update_events", "tet_update_holders", "tet_update_state",
-  "lib_file_migrations.relPath", "lib_revisions.words", "lib_space_archive.relPath", "lib_space_files.relPath",
+  "lib_file_migrations.relPath", "lib_revisions.words", "lib_space_archive.relPath", "lib_space_files.relPath", "lib_space_previous_names.relPath",
   "lib_space_files.words", "lib_space_undo.relPath", "lib_space_uploads.relPath", "lib_space_uploads.tempPath",
   "lib_spaces.description", "lib_spaces.folderName", "lib_spaces.name", "lib_storage_roots.realPath", "lib_threads.info",
   "tet_events.reason", "tet_events.speech", "tet_guide_drafts.name", "tet_guide_proposals.name", "tet_guide_proposals.reason",

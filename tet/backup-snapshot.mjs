@@ -91,7 +91,7 @@ for (const name of ["tet.sqlite", "tasks.db"]) {
     "tet_session", "tet_runs", "tet_events", "tet_receipts", "tet_requests", "tet_posts", "tet_contact",
     "tet_integrations", "tet_integration_secrets", "tet_integration_clients", "tet_integration_signins",
     // A restored copy must not bring back a link that was withdrawn since.
-    "lib_file_link_uploads", "lib_file_links", "lib_space_uploads", "lib_space_undo", "lib_storage_roots", "lib_storage_cursors", "lib_space_files", "lib_space_restore",
+    "lib_file_link_uploads", "lib_file_links", "lib_space_uploads", "lib_space_undo", "lib_storage_roots", "lib_storage_cursors", "lib_space_files", "lib_space_restore", "lib_space_previous_names",
   ] : ["api_tokens", "federation_enrollments"];
   const exists = copy.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?");
   for (const table of tables) if (exists.get(table)) copy.exec(`DELETE FROM ${table}`);

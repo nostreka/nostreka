@@ -15,11 +15,21 @@ const rows = globalThis.threadFilesRows = {};
 registerHooks({ resolve: (name, context, next) => name === "@seszat/sdk" && context.parentURL.endsWith("/shared/seszat.mjs")
   ? { shortCircuit: true, url: "data:text/javascript," + encodeURIComponent(`
     export function createSeszatClient({ expectedEnvironmentId: environmentId }) {
-      const state = { phase: "connected", environmentId, generation: 1, serverConfig: { environment: { capabilities: {} }, providers: [], settings: {} } };
+      const state = { phase: "connected", environmentId, generation: 1, serverConfig: { environment: { capabilities: { scopedThreadSearch: true } }, providers: [], settings: {} } };
       return { async connect() {}, async reconnect() {}, async close() {}, async getState() { return state; },
         async *subscribeState(signal) { yield state; await new Promise(resolve => signal.addEventListener("abort", resolve)); },
         async rpc() { throw new Error("Not in this test."); },
-        threads: { async list() { return structuredClone(globalThis.threadFilesRows[environmentId]); }, async *subscribeList() {}, async *subscribe() {} } };
+        threads: {
+          async search({ threadIds, query }) {
+            if (globalThis.searchUnavailable) throw new Error("Offline");
+            return { matches: (globalThis.searchMessages ?? []).filter(row => threadIds.includes(row.threadId) && row.text.includes(query)) };
+          },
+          async readMessageContext({ threadId, messageId }) {
+            await globalThis.beforeFileContext?.();
+            const target = globalThis.searchMessages.find(row => row.messageId === messageId);
+            return { thread: { id: threadId }, target, before: target.before };
+          },
+          async list() { return structuredClone(globalThis.threadFilesRows[environmentId]); }, async *subscribeList() {}, async *subscribe() {} } };
     }`) } : next(name, context) });
 const { createHome } = await import("../build/seszat/tet/service.mjs");
 const { createAgentFilesBackend, handleAgentFilesHttp } = await import("../build/seszat/shared/agent-files.mjs");
@@ -29,7 +39,7 @@ const thread = (id, lineage = {}) => ({ id, title: id, createdAt: "2026-12-01T10
   lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: id, ...lineage } });
 const until = async check => { for (let i = 0; i < 800; i++) { const value = await check(); if (value) return value; await delay(10); } assert.fail("Timed out."); };
 
-async function world(t) {
+async function world(t, deliveryHost = "laptop") {
   const dir = fs.mkdtempSync(join(tmpdir(), "nostreka-thread-files-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   for (const name of ["Library", "tet"]) fs.mkdirSync(join(dir, name));
@@ -47,7 +57,7 @@ async function world(t) {
     const outbox = createDeliveryOutbox({ dir: join(dir, "outbox"), storage: async () => assert.fail("The home stores these files."), firstRetryMs: 5,
       home: (params, signal) => {
         if (link.away || (link.storageAway && params.op === "chunk")) throw Object.assign(new Error("Offline."), { status: 503 });
-        return link.intercept?.(params) ?? home.call("spaceFilesDelivery", "personal", { ...params, environmentId: "laptop" }, signal ?? t.signal, true);
+        return link.intercept?.(params) ?? home.call("spaceFilesDelivery", "personal", { ...params, environmentId: deliveryHost }, signal ?? t.signal, true);
       } });
     t.after(() => outbox.close());
     return outbox;
@@ -202,6 +212,138 @@ test("Seszat hands over an attachment before deleting it and learns which ones t
   assert.deepEqual(await (await ask("")).json(), { removed: ["talk-1-pdf"] });
   assert.equal((await ask("", { method: "PUT", body: "x" })).status, 405);
   assert.equal(createHash("sha256").update("photo").digest("hex"), fs.readdirSync(join(w.dir, "Library/files"))[0]);
+});
+
+test("people and agents find the same exact photo by a live message, until the source disappears", async t => {
+  const w = await world(t);
+  const { fileRef } = await w.deliver("photo", "talk", "wet", { name: "IMG_4821.jpg", mime: "image/jpeg", attachmentId: "photo" });
+  const { itemId: id, revisionId } = fileRef;
+  globalThis.searchMessages = [
+    { threadId: "talk", messageId: "wrong", text: "ulewa nie ta", attachments: [{ id: "another" }] },
+    { threadId: "talk", messageId: "right", text: "Ale ulewa!", attachments: [{ id: "photo" }] },
+  ];
+  t.after(() => { delete globalThis.searchMessages; delete globalThis.beforeFileContext; delete globalThis.searchUnavailable; });
+  const search = (query, params) => w.call("fileSearch", { query, ...params });
+  const expected = await search("ulewa");
+  assert.equal(expected.items.length, 1);
+  assert.deepEqual(expected.items[0].match, { kind: "message", text: "Ale ulewa!", ref: { ...w.ref("talk"), messageId: "right" } });
+  assert.deepEqual(expected.items[0].fileRef, fileRef);
+  assert.deepEqual(await w.call("spaceFilesDelivery", { environmentId: "laptop", threadId: "other", op: "search", query: "ulewa" }), expected);
+  assert.deepEqual(await w.call("agentSearchDocuments", { query: "ulewa" }), expected);
+  await assert.rejects(w.home.call("agentSearchDocuments", "personal", {}, t.signal, false), { status: 403 });
+  assert.deepEqual((await search("ulewa", { visibleThreads: [] })).items, []);
+  assert.deepEqual((await search("ulewa", { thread: w.ref("other") })).items, []);
+  assert.deepEqual((await search("ulewa", { thread: w.ref("talk") })).items, expected.items);
+  globalThis.searchUnavailable = true;
+  const partial = await search("IMG");
+  assert.equal(partial.items[0].revisionId, revisionId);
+  assert.equal(partial.incomplete, true);
+  assert.deepEqual(partial.gaps, [{ spaceId: "personal", source: "messages" }]);
+  assert.deepEqual((await search("IMG", { visibleThreads: [] })).gaps, []);
+  delete globalThis.searchUnavailable;
+  globalThis.beforeFileContext = async () => w.call("conversationLookup", { ref: w.ref("talk"), off: true });
+  assert.deepEqual((await search("ulewa")).items, []);
+  delete globalThis.beforeFileContext;
+  assert.deepEqual((await search("ulewa")).items, []);
+  await w.call("conversationLookup", { ref: w.ref("talk"), off: false });
+  globalThis.searchMessages.pop();
+  assert.deepEqual((await search("ulewa")).items, []);
+  assert.equal((await search("IMG")).items[0].revisionId, revisionId);
+  const next = await w.deliver("photo2", "talk", "dry", { itemId: id, baseRevisionId: revisionId, name: "dom.jpg" });
+  const previous = (await search("IMG")).items[0];
+  assert.equal(previous.match.kind, "previousName");
+  assert.equal(previous.fileRef.currentRevisionId, next.fileRef.revisionId);
+  assert.equal(previous.revisionId, revisionId);
+  const split = await w.call("separateFile", { id, revisionId, operationId: "correction-1" });
+  const page = await search("", { limit: 1 });
+  assert.equal(page.nextOffset, 1);
+  const last = await search("", { limit: 1, offset: page.nextOffset });
+  assert.equal(last.nextOffset, null);
+  assert.notEqual(last.items[0].itemId, page.items[0].itemId);
+  assert.equal((await w.call("fileHistory", { id, revisionId })).itemId, split.files[0].itemId);
+  const read = () => w.call("openSaved", { id, versionId: revisionId });
+  assert.equal((await read()).base64, Buffer.from("wet").toString("base64"));
+  await w.call("undoFileCorrection", { id: split.correction.id });
+  assert.equal((await read()).base64, Buffer.from("wet").toString("base64"));
+  assert.equal((await w.call("fileHistory", { id })).versions.length, 2);
+  await assert.rejects(w.home.call("chooseFileVersion", "personal", {}, t.signal, false), { status: 403 });
+});
+
+test("a new subagent never inherits Personal while its parent is unknown", async t => {
+  const w = await world(t);
+  const hidden = await secret(w);
+  await w.deliver("private", "talk", "in the isolated Space");
+  const { fileRef: { itemId, revisionId } } = await w.deliver("personal", "other", "not for the child");
+  const read = (op, threadId = "new") => w.call("spaceFilesDelivery", {
+    op, environmentId: "laptop", threadId, space: "personal", itemId, revisionId, offset: 0, length: 3,
+  });
+  assert.equal((await read("read", "other")).home, true);
+  assert.equal((await read("readChunk", "other")).base64, Buffer.from("not").toString("base64"));
+  const search = () => w.call("spaceFilesDelivery", { op: "search", environmentId: "laptop", threadId: "new", everywhere: true });
+  const open = () => w.call("spaceFilesDelivery", { op: "openSaved", environmentId: "laptop", threadId: "new",
+    space: "personal", itemId: "note", revisionId: "first" });
+  await assert.rejects(search(), { status: 503 });
+  await assert.rejects(open(), { status: 503 });
+  await assert.rejects(read("read"), { status: 503 });
+  await assert.rejects(read("readChunk"), { status: 503 });
+  rows.laptop.push(thread("new", { parentThreadId: "talk", relationshipToParent: "subagent", rootThreadId: "talk" }));
+  assert.deepEqual((await search()).items.map(row => [row.spaceId, row.name]), [[hidden, "private.pdf"]]);
+  await assert.rejects(open(), { status: 403 });
+  await assert.rejects(read("read"), { status: 404 });
+  await assert.rejects(read("readChunk"), { status: 404 });
+
+  // A known reader can also change Space while the home reads a chunk.
+  const library = w.home.spaceFiles.library;
+  const openFile = library.openFile;
+  t.mock.method(library, "openFile", async (...args) => {
+    const result = await openFile(...args);
+    w.home.db.prepare("INSERT OR REPLACE INTO lib_threads(key, spaceId) VALUES (?, ?)").run(JSON.stringify(w.ref("other")), hidden);
+    return result;
+  });
+  await assert.rejects(read("readChunk", "other"), { status: 404 });
+  assert.equal(library.openFile.mock.callCount(), 1);
+});
+
+test("a Tet thread filter scopes the files independently of words in messages", async t => {
+  const w = await world(t, "home");
+  rows.home.push(thread("tet"), thread("elsewhere"));
+  w.home.db.exec("INSERT INTO tet_contact VALUES (1,'tet')");
+  const ref = { source: "seszat", environmentId: "home", threadId: "tet" };
+  const first = await w.deliver("old", "tet", "one", { attachmentId: "first" });
+  await w.deliver("new", "tet", "two", { attachmentId: "second", itemId: first.fileRef.itemId, baseRevisionId: first.fileRef.revisionId });
+  await w.deliver("other", "elsewhere", "three");
+  const names = async query => (await w.call("fileSearch", { thread: ref, query })).items.map(item => item.name);
+  assert.deepEqual(await names(""), ["new.pdf"]);
+  assert.deepEqual(await names("new"), ["new.pdf"]);
+  assert.deepEqual(await names("old"), ["old.pdf"]);
+  const saved = { id: "proof", revisionId: "proof-1", kind: "document", name: "proof.pdf", createdAt: new Date().toISOString(),
+    fileRef: { ...ref, messageId: "reply", fileId: "receipt" }, statement: { text: "separately saved" } };
+  w.home.db.prepare("INSERT INTO lib_revisions(id,revisionId,spaceId,data) VALUES (?,?,'personal',?)")
+    .run(saved.id, saved.revisionId, JSON.stringify(saved));
+  w.home.db.exec("INSERT INTO tet_posts VALUES ('cmd','personal','tet','tet','question',1)");
+  globalThis.searchMessages = [{ threadId: "tet", messageId: "reply", role: "assistant", runId: "run", text: "Here it is",
+    attachments: [{ id: "receipt" }], before: [{ role: "user", messageId: "question", runId: "run" }] }];
+  t.after(() => { delete globalThis.searchMessages; });
+  assert.deepEqual(await names("separately"), ["proof.pdf"]);
+  assert.deepEqual(await names("proof"), ["proof.pdf"]);
+  assert.deepEqual(await names("unrelated"), []);
+  w.home.db.prepare("UPDATE tet_posts SET spaceId=? WHERE commandId='cmd'").run(await secret(w));
+  assert.deepEqual(await names("proof"), []);
+  await w.call("conversationLookup", { off: true });
+  assert.deepEqual(await names(""), []);
+  assert.deepEqual(await names("old"), []);
+});
+
+test("hidden Spaces supply neither results nor gaps, even for an agent asking for all files", async t => {
+  const w = await world(t);
+  const hidden = await secret(w);
+  await w.deliver("private", "talk", "only here", { attachmentId: "secret" });
+  const input = { environmentId: "laptop", threadId: "other", op: "search", query: "private", everywhere: true };
+  const page = await w.call("spaceFilesDelivery", input);
+  assert.deepEqual(page.items, []);
+  assert.equal(page.nextOffset, null);
+  assert.ok(page.gaps.every(row => row.spaceId !== hidden));
+  assert.equal((await w.call("fileSearch", { query: "private" }, hidden)).items.length, 1);
 });
 
 test("history waits for a remote parent at begin and commit and follows its Space", async t => {

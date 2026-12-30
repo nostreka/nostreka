@@ -587,7 +587,8 @@ export function connect({ hosts, tet, storageHosts, standaloneLibrary, remote = 
       case "handoffOptions": case "respond": case "reference": case "stop": case "cancelQueued": case "retryTet": case "focusMessage": case "forkThread":
       case "backgroundCommand": case "threadCommand": case "retryMessage": case "rewindMessage": case "limitRecovery": case "skills":
       case "visit": case "older": case "inspectThread": case "changePermissions": case "devLink": case "prepareLocation": case "retryLocation": case "editQueued": case "promoteQueued": case "resumeQueue": case "refreshPullRequests": case "workDetail": case "previewFile": case "waitingRequests":
-      case "checkProviders": case "chooseModel": case "choosePermissions": case "curateModels": case "react": case "search": case "library": case "startWork":
+      case "checkProviders": case "chooseModel": case "choosePermissions": case "curateModels": case "react": case "fileSearch": case "fileHistory": case "separateFile": case "mergeFiles": case "chooseFileVersion": case "restoreFileVersion": case "undoFileCorrection":
+      case "search": case "library": case "startWork":
       case "resolveGuidanceProposal": case "resolveTask": case "citedSource": case "conversationLookup":
       case "spaceStorageBindings": case "spaceStorageStatus": case "setSpaceStorage": case "recreateSpaceFolder":
       case "integrations":

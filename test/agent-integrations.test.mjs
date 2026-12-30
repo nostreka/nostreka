@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import fs from "node:fs";
 import { createServer } from "node:http";
@@ -101,7 +101,7 @@ async function setup(t, tasks) {
     t.after(() => client.close());
     const names = (await client.listTools()).tools.map(tool => tool.name).sort();
     assert.deepEqual(names, ["call_integration", "edit_model_policy", "edit_space", "find_integration_tools", "hand_over_pull_request", "list_documents",
-      "list_spaces", "lookup_context", "move_to_space", "read_document", "read_model_policy", "record_review", "report_friction", "space_report", "space_status", "write_document"]);
+      "list_spaces", "lookup_context", "move_to_space", "read_document", "read_model_policy", "record_review", "report_friction", "search_documents", "space_report", "space_status", "write_document"]);
     return async (name, args) => {
       const result = await client.callTool({ name, arguments: args });
       responses.push(JSON.stringify(result));
@@ -112,6 +112,55 @@ async function setup(t, tasks) {
 }
 
 const parsed = result => JSON.parse(result.content[0].text);
+
+test("document search keeps the caller separate from the source and opens the matched revision", { timeout: 20000 }, async t => {
+  const { home, descriptor, connect } = await setup(t);
+  const call = await connect({ NTSK_SERVER: descriptor.url, NTSK_AUTH_TOKEN: descriptor.token, SESZAT_PARENT_THREAD_ID: "parent" });
+  const thread = { source: "seszat", environmentId: "other", threadId: "source" };
+  const args = { query: "ulewa", space: "personal", projectId: "project", thread, offset: 2, limit: 1 };
+  const fileRef = { version: 1, spaceId: "personal", itemId: "photo", revisionId: "old", currentRevisionId: "new",
+    delivery: "confirmed", origin: "file" };
+  const page = { items: [{ spaceId: "personal", name: "IMG_4821.jpg", collection: "delivery", kind: "file", itemId: "photo", revisionId: "old", fileRef,
+    match: { kind: "message", text: "ulewa", ref: { ...thread, messageId: "message" } } }], nextOffset: 3, incomplete: true };
+  const requests = [];
+  const bytes = Buffer.from("old bytes");
+  const original = home.call;
+  t.mock.method(home, "call", (method, space, params, ...rest) => {
+    if (method !== "spaceFilesDelivery" || params.op === "support") return original(method, space, params, ...rest);
+    requests.push(params);
+    if (params.op === "search" && params.query === "older home") throw Object.assign(new Error("Unknown delivery operation."), { status: 400 });
+    if (params.op === "search") return page;
+    if (params.op === "openSaved") return { name: "note.txt", mime: "text/plain", base64: bytes.toString("base64"),
+      fileRef: { ...fileRef, itemId: "note", delivery: "unknown" } };
+    if (params.op === "read") return { name: "IMG_4821.jpg", mime: "image/jpeg", home: true, fileRef,
+      size: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") };
+    if (params.op === "readChunk") return { base64: bytes.toString("base64") };
+    throw new Error("Unexpected call");
+  });
+  for (const bad of [{ threadId: "spoof" }, { thread: { ...thread, extra: true } }, { limit: 0 }, { limit: 101 }, { offset: -1 }]) {
+    assert.equal((await call("search_documents", bad)).isError, true);
+  }
+  assert.deepEqual(parsed(await call("search_documents", args)), page);
+  assert.deepEqual(requests, [{ op: "search", ...args, threadId: "thread-owner", parentThreadId: "parent", environmentId: "paired-env", hostName: "" }]);
+  const read = { space: "personal", collection: "delivery", itemId: "photo", revisionId: "old" };
+  const photo = parsed(await call("read_document", read));
+  assert.equal(photo.base64, bytes.toString("base64"));
+  assert.equal(photo.isCurrent, false);
+  assert.equal(photo.currentRevisionId, "new");
+  assert.deepEqual(requests.slice(1).map(p => [p.op, p.itemId, p.revisionId]), [["read", "photo", "old"], ["readChunk", "photo", "old"]]);
+  const moved = parsed(await call("read_document", { ...read, itemId: "before-split" }));
+  assert.equal(moved.itemId, "photo");
+  assert.equal(moved.revisionId, "old");
+  assert.equal((await call("read_document", { ...read, space: "other" })).isError, true);
+  const note = { ...read, collection: "saved", itemId: "note" };
+  assert.equal(parsed(await call("read_document", note)).text, "old bytes");
+  assert.equal((await call("read_document", { ...note, revisionId: "other" })).isError, true);
+  assert.equal((await call("read_document", { ...note, revisionId: undefined })).isError, true);
+  const unsupported = await call("search_documents", { query: "older home" });
+  assert.equal(unsupported.isError, true);
+  assert.match(unsupported.content[0].text, /list_documents/);
+  assert.equal((await call("list_documents", { space: "personal" })).isError, undefined);
+});
 
 // Exercise the stdio tool, paired host and home together. Losing offset at any hop repeats page one.
 test("the Space report counts and reaches approvals and checks beyond the first page", { timeout: 20000 }, async t => {
@@ -252,7 +301,7 @@ test("a turn without the owner bridge environment is refused integrations and ke
   const call = await connect({});
 
   for (const [name, args] of [["find_integration_tools", {}], ["call_integration", { integration: "house", tool: "forecast", args: { city: "Jasionna" } }],
-    ["list_spaces", {}], ["space_status", {}], ["lookup_context", {}], ["space_report", {}], ["edit_space", { space: null, name: "Intruder" }], ["move_to_space", { to: "personal" }],
+    ["list_spaces", {}], ["space_status", {}], ["lookup_context", {}], ["search_documents", {}], ["space_report", {}], ["edit_space", { space: null, name: "Intruder" }], ["move_to_space", { to: "personal" }],
     ["hand_over_pull_request", { pull: "https://github.com/studio/app/pull/1", head: "a".repeat(40), title: "Faster start" }],
     ["report_friction", { symptom: "Stale link", impact: "Extra search" }],
     ["read_model_policy", {}], ["edit_model_policy", { expectedRevision: null, policy: {} }]]) {

@@ -511,7 +511,7 @@ export function createKata(tasks) {
         const pending = proposal(result);
         if (!result) fail(404, "Task unavailable.");
         const [row] = await underPlans(tasks, [boardRow(result, space.id)], project, signal);
-        return { ...row, ...task(result), body: result.body, proposal: pending, source: sourceOf(result.metadata) ?? undefined,
+        return { ...row, ...task(result), canTrust: true, body: result.body, proposal: pending, source: sourceOf(result.metadata) ?? undefined,
           comments: result.comments.map(({ author, body, created_at }) => ({ author, body, createdAt: created_at })) };
       }
       return { open: project.stats?.open, ...await lists(space, project, signal) };

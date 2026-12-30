@@ -56,23 +56,23 @@ export function createDeliveries(db, { rootId, lib, storage, resolve, rootOf = (
   const failed = (reason, message, extra) => ({ state: "failed", reason, message, ...extra });
 
   // Access is asked again at every step. A lost one is an answer the computer can show, not an outage.
-  function choose(caller, space, resolveFn = resolve) {
-    try { return resolveFn(caller, space); } catch (error) {
+  function choose(caller, space) {
+    try { return (caller.resolve ?? resolve)(caller, space); } catch (error) {
       if ([403, 404].includes(error.status)) return null;
       throw error;
     }
   }
   // A visible Space can be named like the ID of a hidden one. A stored ID means only that very Space.
-  const reach = (caller, id, resolveFn = resolve) => choose(caller, id, resolveFn)?.id === id;
+  const reach = (caller, id) => choose(caller, id)?.id === id;
   const noAccess = () => failed("access", "This conversation can no longer save files there.");
 
   // The document an update starts from, or why it cannot. Its Space comes from the document, which can have moved.
-  function target(caller, { itemId, baseRevisionId }, spaceId, resolveFn = resolve) {
-    if (!itemId) return reach(caller, spaceId, resolveFn) ? { spaceId } : { refused: noAccess() };
+  function target(caller, { itemId, baseRevisionId }, spaceId) {
+    if (!itemId) return reach(caller, spaceId) ? { spaceId } : { refused: noAccess() };
     const [current] = lib.versions("*", itemId);
     // Nobody is left to decide about a change that a deleted conversation made to a deleted document.
     if (!current && trash.find(itemId) && gone(caller)) return { refused: failed("deleted", "This document was deleted.") };
-    if (!current || !reach(caller, current.spaceId, resolveFn)) return { refused: failed("missing", "This document is not available here.") };
+    if (!current || !reach(caller, current.spaceId)) return { refused: failed("missing", "This document is not available here.") };
     if (!current.stored) return { refused: failed("unsupported", "Save this as a new document.") };
     if (current.revisionId !== baseRevisionId) {
       return { refused: failed("conflict", "This document has a newer version.", { currentRevisionId: current.revisionId }) };
@@ -81,20 +81,20 @@ export function createDeliveries(db, { rootId, lib, storage, resolve, rootOf = (
   }
 
   // A repeated request answers with its own version, also after newer ones, and never brings a deleted one back.
-  function confirmed(row, caller, resolveFn = resolve) {
+  function confirmed(row, caller) {
     const entry = lib.versions("*", row.itemId).find(version => version.revisionId === row.revisionId);
     if (!entry) return failed("deleted", "This version was deleted.");
-    if (!reach(caller, entry.spaceId, resolveFn)) return noAccess();
+    if (!reach(caller, entry.spaceId)) return noAccess();
     const { name, mime, size, sha256, version } = entry;
     return { state: "confirmed", ...lib.reference(entry), version, name, mime, size, sha256 };
   }
 
-  function settled(row, caller, resolveFn = resolve) {
-    if (row.state === "confirmed") return confirmed(row, caller, resolveFn);
+  function settled(row, caller) {
+    if (row.state === "confirmed") return confirmed(row, caller);
     if (row.state !== "pending") return failed("cancelled", "This delivery was cancelled.");
   }
 
-  async function begin(caller, p, { resolve: resolveFn = resolve, rootOf: rootOfFn = rootOf } = {}) {
+  async function begin(caller, p) {
     const key = keyOf(p);
     const { space, name, mime, size, sha256, itemId = null, baseRevisionId = null, attachmentId = null } = p;
     if (!text(name, 255) || /[/\\]/.test(name) || !text(mime, 255) || !Number.isSafeInteger(size) || size < 0 ||
@@ -107,24 +107,24 @@ export function createDeliveries(db, { rootId, lib, storage, resolve, rootOf = (
     if (row && (row.threadId !== caller.threadId || (["pending", "confirmed"].includes(row.state) && row.digest !== digest))) {
       return failed("reused", "This operation ID was already used for something else.");
     }
-    const done = row && settled(row, caller, resolveFn);
+    const done = row && settled(row, caller);
     if (done) return done;
     if (attachmentId !== null) {
       if (lib.fileHidden(p.environmentId, attachmentId)) return failed("deleted", "This file was deleted.");
       // One attachment is one document, whichever way it was handed over first.
       const twin = sql.get`SELECT * FROM lib_deliveries WHERE attachmentId=${attachmentId} AND key->>0=${p.environmentId} AND key<>${key}
         AND state IN ('pending','confirmed') ORDER BY state LIMIT 1`;
-      if (twin?.state === "confirmed") return confirmed(twin, caller, resolveFn);
+      if (twin?.state === "confirmed") return confirmed(twin, caller);
       if (twin) fail(503, "This file is already on its way.");
     }
-    const chosen = row ? { id: row.spaceId } : choose(caller, space, resolveFn);
+    const chosen = row ? { id: row.spaceId } : choose(caller, space);
     if (!chosen) return noAccess();
-    const { refused, spaceId } = target(caller, input, chosen.id, resolveFn);
+    const { refused, spaceId } = target(caller, input, chosen.id);
     if (refused) return refused;
     if (!row) {
       const { storageHostId } = lib.spaceFiles.effectiveBinding(lib.space(spaceId));
       sql.run`INSERT INTO lib_deliveries(key, root, attachmentId, threadId, uploadId, digest, input, spaceId, hostId, rootId, createdAt)
-        VALUES (${key}, ${rootOfFn(caller)}, ${attachmentId}, ${caller.threadId}, ${randomBytes(32).toString("base64url")}, ${digest}, ${JSON.stringify(input)}, ${spaceId}, ${storageHostId}, ${rootId}, ${new Date().toISOString()})`;
+        VALUES (${key}, ${(caller.rootOf ?? rootOf)(caller)}, ${attachmentId}, ${caller.threadId}, ${randomBytes(32).toString("base64url")}, ${digest}, ${JSON.stringify(input)}, ${spaceId}, ${storageHostId}, ${rootId}, ${new Date().toISOString()})`;
       row = find(key);
     }
     const { uploadId, hostId } = row;
@@ -150,35 +150,25 @@ export function createDeliveries(db, { rootId, lib, storage, resolve, rootOf = (
     return full ?? { offset };
   }
 
-  async function commit(caller, p, { resolve: resolveFn = resolve, rootOf: rootOfFn = rootOf } = {}) {
+  async function commit(caller, p) {
     const row = mine(caller, p);
     const input = JSON.parse(row.input);
-    const root = row.root ?? rootOfFn(caller);
-    const early = settled(row, caller, resolveFn)
+    const root = row.root ?? (caller.rootOf ?? rootOf)(caller);
+    const early = settled(row, caller)
       ?? (row.attachmentId && lib.fileHidden(caller.environmentId, row.attachmentId) ? failed("deleted", "This file was deleted.") : null)
-      ?? target(caller, input, row.spaceId, resolveFn).refused;
+      ?? target(caller, input, row.spaceId).refused;
     if (early) return early;
     const { stored, offset, damaged, full } = await delivered(row.hostId, client => client.libraryStore(row.uploadId));
     if (full) return full;
     if (!stored) return { state: "pending", ...(damaged && { damaged }), upload: { uploadId: row.uploadId, offset, ...(local(row.hostId) ? { home: true } : { hostId: row.hostId }) } };
     // Access, deletion, the current version and this very request can all have changed while the bytes were verified.
     // One transaction checks them again and allocates the version.
-    let duplicate = false;
     const result = lib.atomic(() => {
       const fresh = find(row.key);
-      const done = settled(fresh, caller, resolveFn);
+      const done = settled(fresh, caller);
       if (done) return done;
-      if (fresh.attachmentId !== null) {
-        if (lib.fileHidden(caller.environmentId, fresh.attachmentId)) return failed("deleted", "This file was deleted.");
-        const twin = sql.get`SELECT * FROM lib_deliveries WHERE attachmentId=${fresh.attachmentId} AND key->>0=${caller.environmentId} AND key<>${row.key}
-          AND state='confirmed' LIMIT 1`;
-        if (twin) {
-          sql.run`UPDATE lib_deliveries SET state='cancelled' WHERE key=${row.key}`;
-          duplicate = true;
-          return confirmed(twin, caller, resolveFn);
-        }
-      }
-      const { refused, spaceId, current } = target(caller, input, row.spaceId, resolveFn);
+      if (fresh.attachmentId && lib.fileHidden(caller.environmentId, fresh.attachmentId)) return failed("deleted", "This file was deleted.");
+      const { refused, spaceId, current } = target(caller, input, row.spaceId);
       if (refused) return refused;
       let entry = current;
       if (current?.sha256 !== input.sha256) {
@@ -188,16 +178,15 @@ export function createDeliveries(db, { rootId, lib, storage, resolve, rootOf = (
           name: input.name, mime: input.mime, sha256: input.sha256, size: input.size, version: last + 1, stored: { hostId: row.hostId, rootId: row.rootId } });
       }
       sql.run`UPDATE lib_deliveries SET state='confirmed', root=${root}, itemId=${entry.id}, revisionId=${entry.revisionId}, version=${entry.version} WHERE key=${row.key}`;
-      return confirmed(find(row.key), caller, resolveFn);
+      return confirmed(find(row.key), caller);
     });
-    if (duplicate) void sweep();
     if (result.state === "confirmed") changed?.();
     return result;
   }
 
-  async function cancel(caller, p, { resolve: resolveFn = resolve } = {}) {
+  async function cancel(caller, p) {
     const key = keyOf(p), row = find(key) && mine(caller, p);
-    if (row?.state === "confirmed") return confirmed(row, caller, resolveFn);
+    if (row?.state === "confirmed") return confirmed(row, caller);
     // A first request still on its way must find the cancellation too.
     if (!row) sql.run`INSERT INTO lib_deliveries(key, threadId, uploadId, digest, input, spaceId, hostId, rootId, state, createdAt)
       VALUES (${key}, ${caller.threadId}, ${randomBytes(32).toString("base64url")}, '', '', '', '', '', 'forgotten', ${new Date().toISOString()})`;
@@ -260,7 +249,8 @@ export function createDeliveries(db, { rootId, lib, storage, resolve, rootOf = (
     sweep: () => Promise.all([sweep(), trash.sweep()]),
     call(p, overrides) {
       if (!Object.hasOwn(operations, p.op)) fail(400, "Unknown delivery operation.");
-      return operations[p.op]({ environmentId: p.environmentId, threadId: p.threadId ?? null, parentThreadId: p.parentThreadId ?? null, spaceId: p.spaceId ?? null, messageId: p.messageId ?? null }, p, overrides);
+      return operations[p.op]({ environmentId: p.environmentId, threadId: p.threadId ?? null, parentThreadId: p.parentThreadId ?? null, spaceId: p.spaceId ?? null, messageId: p.messageId ?? null,
+        historyId: p.historyId, ...overrides }, p);
     },
   };
 }

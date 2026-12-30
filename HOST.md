@@ -1019,13 +1019,13 @@ The owner's devices delete files with these methods of the home. A device lists 
 
 #### Automatic history backfill
 
-Once `library.rootId` is enabled, the home automatically imports eligible historical attachments from active archived/imported conversations (`lib_files`, excluding backup sources) and Tet's cached job and notice copies (`tet_job_files`) in resumable batches. Seszat hosts deliver their own historical attachments through the delivery bridge above.
+With `library.rootId` configured, the home imports attachments from archived and imported conversations in its live catalog and from Tet’s job results and notices. Backup sources are excluded. It checks access and deletion again before committing each version. The single Tet thread can span Spaces, so each post needs its own Space assignment.
 
-- Interrupted runs and restarts resume from saved state without duplicating documents. Previously deleted files and conversations are never restored.
-- Permissions and deletions are checked again at commit. Tet's contact thread resolves each post's Space from its reserved post or event and refuses messages whose Space cannot be proved, so hidden-Space files never widen into Personal.
-- Explicit HTML revision chains and separately saved proofs or statements stay intact. Legacy files without an explicit relation stay separate rather than being grouped by name.
-- Backfill never scans `~/keep`, fetches plain URLs, reads backup folders or rewrites historical messages. Missing bytes stay marked `unavailable`; offline storage hosts stay `pending` and resume automatically when they reconnect.
-- `spaceStorageStatus` (under `backfill`) and `libraryBackfillStatus` report aggregate counts (`imported`, `pending`, `unavailable`, `denied`, `deleted`) and waiting storage hosts without logging file names, messages or bodies.
+Each updated Seszat host waits for `GET /files/deliveries?history=1` to return both `enabled: true` and `history: true`. It processes up to 32 conversations per batch, including archived and settled ones. It sends `history=1`, the original `attachmentId` and the message ID when available. Retries reuse the same operation as a live delivery. A returning host resumes automatically. Earlier hosts can keep serving messages until updated.
+
+- Read the home’s counts in `spaceStorageStatus.backfill` or `libraryBackfillStatus` as the owner. `counts` covers the home’s sources, `waitingHosts` names storage hosts with pending work and `deliveries` counts all delivery operations, including live ones.
+- Check **File history coverage** in each Seszat host log for imported, pending, unavailable and excluded files and the number of unchecked conversations. Counts overlap when Tet has a copy of a worker’s result. An absent host has unknown coverage.
+- The import follows explicit version links and keeps unrelated files separate even when names match. Original messages, saved statements and existing links stay in place. It never follows ordinary links, scans `~/keep` or reads backup folders.
 
 To stop, remove `library` and keep `libraryRoots`. New files are refused and waiting ones stay on their computers. Confirmed versions stay in the catalog, but opening them needs the setting again.
 

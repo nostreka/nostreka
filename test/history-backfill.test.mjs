@@ -527,6 +527,8 @@ test("createHome keeps backfill off when library is unconfigured, enforces Tet c
   const dir = fs.mkdtempSync(join(tempRoot, "home-"));
   for (const name of ["Library", "tet-off", "tet-on"]) fs.mkdirSync(join(dir, name));
   rows.home = [{ id: "tet-thread", title: "Tet", createdAt: "2026-12-01T10:00:00Z", updatedAt: "2026-12-01T10:00:00Z", modelSelection: {}, lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: "tet-thread" } }];
+  rows.home.push({ ...rows.home[0], id: "archive", archivedAt: rows.home[0].createdAt },
+    { ...rows.home[0], id: "foreign", ownerSubject: "someone-else" });
   const hostSpec = { environmentId: "home", name: "home", url: "http://127.0.0.1:1", auth: { type: "bearer", token: "x" } };
 
   // 1. Disabled by default without config.library.
@@ -554,7 +556,7 @@ test("createHome keeps backfill off when library is unconfigured, enforces Tet c
   // Delivery on Tet contact thread WITHOUT messageId must be refused (never widen to Personal).
   const body = Buffer.from("contact-secret");
   const deniedNoMsg = await homeOn.call("spaceFilesDelivery", "personal", {
-    op: "begin", environmentId: "home", threadId: "tet-thread", operationId: "op-contact-1",
+    op: "begin", environmentId: "home", threadId: "tet-thread", operationId: "op-contact-1", historyId: "old-id", attachmentId: "old-id",
     name: "note.pdf", mime: "application/pdf", size: body.length, sha256: sha(body),
   }, t.signal, true);
   assert.equal(deniedNoMsg.state, "failed");
@@ -582,6 +584,19 @@ test("createHome keeps backfill off when library is unconfigured, enforces Tet c
   }, t.signal, true);
   assert.equal(okCommit.state, "confirmed");
   assert.equal(okCommit.fileRef.spaceId, secret.id);
+
+  // Backfill requires an owned source, even if a stale Space assignment exists.
+  const source = { environmentId: "home", messageId: "old", attachmentId: "old-id", historyId: "old-id",
+    name: "photo.jpg", mime: "image/jpeg", size: body.length, sha256: sha(body) };
+  const upload = (threadId, op, extra = {}) => homeOn.call("spaceFilesDelivery", "personal", {
+    ...source, op, threadId, operationId: "history-" + threadId, ...extra,
+  }, t.signal, true);
+  assert.equal((await upload("foreign", "begin")).reason, "access");
+  assert.equal((await upload("archive", "begin")).state, "pending");
+  await upload("archive", "chunk", { offset: 0, base64: body.toString("base64") });
+  const removed = { source: "seszat", environmentId: "home", threadId: "archive", messageId: "old", fileId: "old-id" };
+  homeOn.db.prepare("INSERT INTO lib_removed VALUES (?)").run(JSON.stringify(removed));
+  assert.equal((await upload("archive", "commit")).reason, "access");
 
   // Owner status works; non-owner is refused.
   const status = await homeOn.call("libraryBackfillStatus", "personal", {}, t.signal, true);

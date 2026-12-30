@@ -328,10 +328,19 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
     resolve(caller, space) {
       const { environmentId, threadId, parentThreadId, messageId } = caller;
       // Tet's single contact thread spans Spaces. Require its reserved post or event so hidden-Space posts never widen to Personal.
-      if (threadId && conversation?.isContact({ source: "seszat", environmentId, threadId })) {
+      if (threadId && (caller.historyId || messageId) && conversation.isContact(liveRef(environmentId, threadId))) {
+        if (caller.historyId && messageId && !lib.spaceOf({ ...liveRef(environmentId, threadId), messageId, fileId: caller.historyId })) return null;
         const own = contactPostSpace(threadId, messageId);
         if (!own || (space && space !== own.id)) return null;
         return own;
+      }
+      // A historical upload has no interactive choice of destination. Resolve the
+      // current source again inside commit, including any removed ancestor.
+      if (caller.historyId) {
+        const ref = liveRef(environmentId, threadId);
+        if (!sourceThread(readers, ref)) return null;
+        const id = lib.spaceOf(messageId ? { ...ref, messageId, fileId: caller.historyId } : ref);
+        return id && (!space || space === id) ? lib.spaces().find(row => row.id === id) : null;
       }
       const from = deliverySpace(caller);
       if (!from) return null;
@@ -778,17 +787,17 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
     const ref = liveRef(environmentId, threadId);
     if (!lib.spaceOf(ref, { requireAssignment: true })) await loadThreads(readers, [ref]).catch(() => {});
   }
-  // The Space a file handed over in a conversation belongs to. A deleted conversation keeps the Space the person last
-  // gave it, or the one it had when the file was handed over. One that nobody ever moved is in Personal, but for a
-  // subagent whose main conversation is unknown nothing says who may see the file.
   function contactPostSpace(threadId, messageId) {
     if (typeof messageId !== "string" || !messageId) return null;
     const post = db.prepare("SELECT spaceId FROM tet_posts WHERE kind IN ('tet','notice') AND threadId=? AND messageId=?").get(threadId, messageId)
       ?? db.prepare("SELECT spaceId FROM tet_events WHERE threadId=? AND eventId=?").get(threadId, messageId);
     return post ? lib.spaces().find(row => row.id === post.spaceId) ?? null : null;
   }
+  // The Space a file handed over in a conversation belongs to. A deleted conversation keeps the Space the person last
+  // gave it, or the one it had when the file was handed over. One that nobody ever moved is in Personal, but for a
+  // subagent whose main conversation is unknown nothing says who may see the file.
   function deliverySpace({ environmentId, threadId, parentThreadId, spaceId, messageId }) {
-    if (threadId && conversation?.isContact({ source: "seszat", environmentId, threadId })) {
+    if (threadId && messageId && conversation.isContact(liveRef(environmentId, threadId))) {
       return contactPostSpace(threadId, messageId);
     }
     const own = id => id && sourceThread(readers, liveRef(environmentId, id)) ? agentSpace(environmentId, id) : null;
@@ -1297,6 +1306,13 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
         if (deliveries && ["support", "begin", "read"].includes(p.op)) await meetThread(p);
         if (p.op === "support") return { enabled: !!deliveries, ...(deliveries && p.threadId && { spaceId: deliverySpace(p)?.id }) };
         if (!deliveries) fail(503, "Files from conversations are not kept here yet.");
+        if (p.historyId && ["begin", "commit", "reuse"].includes(p.op)) {
+          const ref = liveRef(p.environmentId, p.threadId);
+          if (!conversation.isContact(ref)) {
+            await loadThreads(readers, [ref]);
+            if (sourceThread(readers, ref) === undefined) fail(503, "Waiting for the source computer.");
+          }
+        }
         return deliveries.call(p);
       }
       if (method === "placeThread") {

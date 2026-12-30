@@ -52,7 +52,7 @@ export function createHistoryBackfill(db, {
     const items = [];
 
     const archiveRows = sql.all`
-      SELECT t.rowid AS tRow, t.key AS threadKey, m.seq, m.id AS messageId, m.position,
+      SELECT t.key AS threadKey, m.seq, m.id AS messageId,
         m.body->>'$.post.spaceId' AS postSpaceId,
         file.value AS fileJson, (f.bytes IS NOT NULL) AS hasBytes
       FROM lib_threads t
@@ -66,9 +66,9 @@ export function createHistoryBackfill(db, {
       const ref = JSON.parse(row.threadKey);
       const file = JSON.parse(row.fileJson);
       if (!file?.id) continue;
-      const sourceKey = sha256Hex(`archive:${row.threadKey}:${row.messageId}:${file.id}`);
+      const sourceKey = sha256Hex(JSON.stringify(["archive", row.threadKey, row.messageId, file.id]));
       const environmentId = `${ref.source}:${ref.environmentId}`;
-      const attachmentId = `${ref.threadId}:${row.messageId}:${file.id}`;
+      const attachmentId = sourceKey;
       const msgRef = { ...ref, messageId: row.messageId };
       const fileRef = { ...msgRef, fileId: file.id };
       const hasChain = typeof file.fileId === "string" && file.fileId.length > 0 && Number.isSafeInteger(file.version) && file.version >= 1;
@@ -89,6 +89,9 @@ export function createHistoryBackfill(db, {
         resolveAccess() {
           const threadSpace = lib.spaceOf(fileRef);
           if (!threadSpace || lib.fileHidden(environmentId, attachmentId)) return { deleted: true };
+          const message = sql.get`SELECT body->>'$.post.spaceId' post FROM lib_messages WHERE seq=${row.seq} AND thread=${row.threadKey} AND id=${row.messageId}`;
+          if (!message) return { deleted: true };
+          if (message.post !== row.postSpaceId) return { denied: "access" };
           if (row.postSpaceId) return spaceRow(row.postSpaceId) ? { spaceId: row.postSpaceId } : { denied: "access" };
           if (!lib.canReadRestored(threadSpace, msgRef)) return { denied: "access" };
           return spaceRow(threadSpace) ? { spaceId: threadSpace } : { denied: "access" };
@@ -101,106 +104,51 @@ export function createHistoryBackfill(db, {
       });
     }
 
-    if (hasTable("tet_job_files")) {
-      const hasMatters = hasTable("tet_matters");
-      const hasPosts = hasTable("tet_posts");
-      const jobRows = sql.all`
-        SELECT rowid, threadId, eventId, id, name, mime, (bytes IS NOT NULL) AS hasBytes
-        FROM tet_job_files
-        ORDER BY rowid ASC`;
-
-      for (const row of jobRows) {
-        const isNotice = typeof row.eventId === "string" && row.eventId.startsWith("integration/");
-        const isMatter = typeof row.eventId === "string" && row.eventId.startsWith("matter/");
-        const sourceKind = isNotice ? "notice" : "job";
-        const sourceKey = sha256Hex(`tet-job:${row.threadId}:${row.eventId}:${row.id}`);
-        const rawId = row.id.startsWith("job-") ? row.id.slice(4) : row.id;
-        const contactRef = liveRef(homeEnvironmentId, row.threadId);
-        const readRowBytes = () => {
-          const found = sql.get`SELECT bytes FROM tet_job_files WHERE rowid=${row.rowid}`;
-          return found?.bytes ? Buffer.from(found.bytes) : null;
-        };
-
-        if (isNotice) {
-          const attachmentId = `${row.eventId}:${rawId}`;
-          items.push({
-            sourceKey,
-            sourceKind: "notice",
-            operationId: "backfill-" + sourceKey.slice(0, 40),
-            environmentId: homeEnvironmentId,
-            threadId: row.threadId,
-            root: null,
-            attachmentId,
-            name: safeName(row.name),
-            mime: safeMime(row.mime),
-            missing: !row.hasBytes,
-            chainKey: null,
-            chainVersion: 0,
-            resolveAccess() {
-              if (!lib.spaceOf(contactRef) || lib.fileHidden(homeEnvironmentId, attachmentId) ||
-                  (row.id.startsWith("job-") && lib.fileHidden(null, rawId))) return { deleted: true };
-              if (!hasPosts) return { denied: "access" };
-              const post = sql.get`SELECT spaceId FROM tet_posts WHERE kind='notice' AND threadId=${row.threadId} AND messageId=${row.eventId}`;
-              return post && spaceRow(post.spaceId) ? { spaceId: post.spaceId } : { denied: "access" };
-            },
-            readBytes: readRowBytes,
-          });
-        } else if (isMatter && hasMatters) {
-          const matterId = row.eventId.slice("matter/".length).split("/")[0];
-          const matter = sql.get`SELECT data FROM tet_matters WHERE id=${matterId}`;
-          let workRef = null;
-          try { workRef = matter ? JSON.parse(matter.data)?.work?.ref ?? null : null; } catch { workRef = null; }
-          const environmentId = workRef?.environmentId ?? homeEnvironmentId;
-          const workerThreadId = workRef?.threadId ?? row.threadId;
-          const root = workRef?.environmentId && workRef?.threadId ? JSON.stringify(liveRef(workRef.environmentId, workRef.threadId)) : null;
-
-          items.push({
-            sourceKey,
-            sourceKind: "job",
-            operationId: "backfill-" + sourceKey.slice(0, 40),
-            environmentId,
-            threadId: workerThreadId,
-            root,
-            attachmentId: rawId,
-            name: safeName(row.name),
-            mime: safeMime(row.mime),
-            missing: !row.hasBytes,
-            chainKey: null,
-            chainVersion: 0,
-            resolveAccess() {
-              if (!lib.spaceOf(contactRef) || lib.fileHidden(environmentId, rawId) ||
-                  (row.id.startsWith("job-") && lib.fileHidden(null, rawId))) return { deleted: true };
-              const fresh = sql.get`SELECT spaceId, data FROM tet_matters WHERE id=${matterId}`;
-              if (!fresh) return { deleted: true };
-              let ref = null;
-              try { ref = JSON.parse(fresh.data)?.work?.ref ?? null; } catch { ref = null; }
-              if (!ref?.environmentId || !ref?.threadId) return { denied: "access" };
-              const jobThread = liveRef(ref.environmentId, ref.threadId);
-              if (!lib.spaceOf(jobThread)) return { deleted: true };
-              if (!spaceRow(fresh.spaceId) || !lib.canRead(fresh.spaceId, jobThread)) return { denied: "access" };
-              return { spaceId: fresh.spaceId };
-            },
-            readBytes: readRowBytes,
-          });
-        } else {
-          items.push({
-            sourceKey,
-            sourceKind,
-            operationId: "backfill-" + sourceKey.slice(0, 40),
-            environmentId: homeEnvironmentId,
-            threadId: row.threadId,
-            root: null,
-            attachmentId: null,
-            name: safeName(row.name),
-            mime: safeMime(row.mime),
-            missing: !row.hasBytes,
-            chainKey: null,
-            chainVersion: 0,
-            resolveAccess: () => ({ denied: "access" }),
-            readBytes: () => null,
-          });
-        }
-      }
+    // A worker copy keeps its original attachment identity. An integration can reuse
+    // an image ID on every notice, so only the notice plus ID identifies that copy.
+    const publications = hasTable("tet_job_publications");
+    for (const row of sql.all`SELECT threadId,eventId,id,name,mime,bytes IS NOT NULL hasBytes FROM tet_job_files ORDER BY rowid`) {
+      const { threadId, eventId, id } = row;
+      const publication = publications && sql.get`SELECT publication FROM tet_job_publications
+        WHERE threadId=${threadId} AND eventId=${eventId} AND id=${id}`;
+      const meta = publication && JSON.parse(publication.publication);
+      if (meta?.delivery || meta?.fileRef?.delivery === "confirmed") continue;
+      const notice = eventId.startsWith("integration/");
+      const matterId = /^matter\/([^/]+)\//.exec(eventId)?.[1];
+      const matter = () => matterId && sql.get`SELECT spaceId, data->>'$.work.ref.environmentId' environmentId,
+        data->>'$.work.ref.threadId' threadId FROM tet_matters WHERE id=${matterId}`;
+      const work = matter();
+      const rawId = id.replace(/^job-/, "");
+      const contact = liveRef(homeEnvironmentId, threadId);
+      const environmentId = work?.environmentId ?? homeEnvironmentId;
+      const sourceKey = sha256Hex(JSON.stringify(["job", threadId, eventId, id]));
+      const attachmentId = notice ? sourceKey : rawId;
+      const root = work?.threadId && work.environmentId ? liveRef(work.environmentId, work.threadId) : null;
+      const exists = () => sql.get`SELECT 1 FROM tet_job_files WHERE threadId=${threadId} AND eventId=${eventId} AND id=${id}`;
+      items.push({
+        sourceKey, sourceKind: notice ? "notice" : "job", environmentId, attachmentId,
+        operationId: "backfill-" + sourceKey.slice(0, 40),
+        threadId: work?.threadId ?? threadId, root: root && JSON.stringify(root),
+        name: safeName(row.name), mime: safeMime(row.mime), missing: !row.hasBytes,
+        chainKey: root && meta?.documentId && meta.version ? JSON.stringify([root, meta.documentId]) : null,
+        chainVersion: meta?.version,
+        resolveAccess() {
+          if (!exists() || lib.fileHidden(environmentId, attachmentId) || lib.fileHidden(null, rawId)) return { deleted: true };
+          if (!lib.spaceOf(contact)) return { denied: "access" };
+          if (notice) {
+            const post = sql.get`SELECT spaceId FROM tet_posts WHERE kind='notice' AND threadId=${threadId} AND messageId=${eventId}`;
+            return post && spaceRow(post.spaceId) ? { spaceId: post.spaceId } : { denied: "access" };
+          }
+          const fresh = matter();
+          if (!root || fresh?.environmentId !== environmentId || fresh.threadId !== root.threadId ||
+              !spaceRow(fresh.spaceId) || !lib.canRead(fresh.spaceId, root)) return { denied: "access" };
+          return { spaceId: fresh.spaceId };
+        },
+        readBytes() {
+          const found = sql.get`SELECT bytes FROM tet_job_files WHERE threadId=${threadId} AND eventId=${eventId} AND id=${id}`;
+          return found?.bytes && Buffer.from(found.bytes);
+        },
+      });
     }
 
     // Order explicit HTML version chains by ascending version without guessing by name.
@@ -252,7 +200,7 @@ export function createHistoryBackfill(db, {
       // If bytes are absent locally (e.g. already delivered by Seszat), check if a confirmed twin exists.
       const twin = item.attachmentId && sql.get`SELECT itemId, revisionId, spaceId FROM lib_deliveries
         WHERE attachmentId=${item.attachmentId} AND key->>0=${item.environmentId} AND state='confirmed' LIMIT 1`;
-      if (twin && lib.versions("*", twin.itemId).some(v => v.revisionId === twin.revisionId)) {
+      if (twin && twin.spaceId === spaceId && lib.versions("*", twin.itemId).some(v => v.revisionId === twin.revisionId)) {
         if (item.chainKey) chainHeads.set(item.chainKey, { itemId: twin.itemId, revisionId: twin.revisionId, spaceId: twin.spaceId });
         recordItem({ sourceKey: item.sourceKey, sourceKind: item.sourceKind, spaceId: twin.spaceId, state: "imported", itemId: twin.itemId, revisionId: twin.revisionId });
         return "imported";
@@ -336,9 +284,12 @@ export function createHistoryBackfill(db, {
   async function runOnce({ signal, maxItems = Infinity } = {}) {
     if (closed) return status("*");
     const candidates = scanMetadata();
-    if (candidates.length) {
+    // A source removed between passes cannot leave a permanent pending count.
+    if (candidates.length || sql.get`SELECT 1 FROM lib_backfill_items WHERE state='pending' LIMIT 1`) {
       const stamp = iso();
       lib.atomic(() => {
+        sql.run`UPDATE lib_backfill_items SET state='deleted',reason='deleted',updatedAt=${stamp}
+          WHERE state='pending' AND sourceKey NOT IN (SELECT value FROM json_each(${JSON.stringify(candidates.map(item => item.sourceKey))}))`;
         for (const item of candidates) {
           sql.run`INSERT OR IGNORE INTO lib_backfill_items(sourceKey, sourceKind, spaceId, storageHostId, state, reason, itemId, revisionId, updatedAt)
             VALUES (${item.sourceKey}, ${item.sourceKind}, NULL, NULL, 'pending', 'queued', NULL, NULL, ${stamp})`;
@@ -347,6 +298,7 @@ export function createHistoryBackfill(db, {
     }
 
     const chainHeads = new Map();
+    const waiting = new Set();
     let processed = 0;
     let hasPending = false;
 
@@ -364,7 +316,9 @@ export function createHistoryBackfill(db, {
         continue;
       }
 
+      if (item.chainKey && waiting.has(item.chainKey)) continue;
       const result = await processItem(item, chainHeads, signal);
+      if (item.chainKey && result === "pending") waiting.add(item.chainKey);
       processed++;
       if (result === "pending") hasPending = true;
       if (processed % batchSize === 0 && processed < maxItems) await new Promise(resolve => setImmediate(resolve));

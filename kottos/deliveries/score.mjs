@@ -48,7 +48,7 @@ export function problem(scenario, turns) {
 /**
  * `turns` holds, for every turn of the scenario, the files in the order they appeared:
  * `{ kind: "page" | "file" | "link", name, text, document }`. `document` is the identity
- * the product gave a delivery. Files handed over as attachments have one each.
+ * the product gave a delivery. Legacy attachments without a fileId have one each.
  */
 export function score(scenario, turns) {
   const counts = Object.fromEntries(COUNTS.map(name => [name, 0]));

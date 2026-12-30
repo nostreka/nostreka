@@ -1109,7 +1109,7 @@ test("Tet starts a helper on the model the person named", async t => {
   using db = new DatabaseSync(":memory:");
   const signal = AbortSignal.timeout(5000), starts = [], asked = [];
   const worker = { source: "seszat", environmentId: "work", threadId: "server" };
-  const model = { complexity: "complex", pin: { instanceId: "codex", model: "astra" }, name: "Astra" };
+  const model = { complexity: "complex", fixed: true, pin: { instanceId: "codex", model: "astra" }, name: "Astra" };
   const h = makeHarness(db, {
     work: { list: () => [{ environmentId: "work", ready: true, result: true }], async call(environmentId, action, fields) {
       if (action !== "modelChoices") return { status: "working", runId: "run" };

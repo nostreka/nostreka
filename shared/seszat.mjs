@@ -436,6 +436,7 @@ export async function modelChoices(host, complexity, signal) {
 }
 
 // A family the level does not offer or that is out of quota is an error, never another model.
+// `fixed` marks a family the person named. A choice by level alone stays on Auto, which may change the model at a usage limit.
 export function chooseModel(choices, complexity, family) {
   const pick = choices.find(row => row.available && (!family || row.family === family));
   if (!pick) {
@@ -443,7 +444,7 @@ export function chooseModel(choices, complexity, family) {
     fail(409, `No ${family ? family + " " : ""}model is available for ${complexity} work on this computer now.` +
       (free.length ? ` Available families: ${free.join(", ")}.` : ""));
   }
-  return { complexity, pin: pick.pin, name: pick.name };
+  return { complexity, ...(family && { fixed: true }), pin: pick.pin, name: pick.name };
 }
 
 // A launch and the initial message are one command. Retries reuse both IDs.

@@ -21,7 +21,7 @@ The change is everything that differs from the point where your branch left `--b
   - `full_package` builds `kottos/.test/nostreka-ai` when the change reaches further or `main` has moved on since the release. The next check of a web change can then use that package. `check.mjs` compares the built test package with the running copy and fails if another check replaced it.
   - `package` runs a finished package as it is, when only files in `kottos/` changed and the package has the same sources.
 - **Coverage**: `covered_partial`, `uncovered` or `not_needed`, with the areas that no scenario reaches. Fixed scenarios only check basic flows and do not verify the change itself, so the report never claims full coverage. The files can't show whether a change of the web UI also belongs on the phone. Add `--uncovered mobile` when it does.
-- **Another machine**: `--host user@host` starts the copy on a machine with Kottos and leaves only the browser and the build here. When that machine cannot be reached, has another Kottos version or no free place, the check runs here and the report says so. When the connection is lost in the middle, the check ends as `error` and the unfinished scenarios as `not_run`.
+- **Another machine**: `--host user@host` builds a full package and starts the copy on a machine with Kottos, and leaves only the browser here. The build needs the tools from [BUILDING.md](../BUILDING.md#nostreka-ai-service) and `flock` there. Without them the package is built here and sent. When that machine cannot be reached, has another Kottos version or no free place, the check runs here and the report says so. When the connection is lost in the middle, the check ends as `error` and the unfinished scenarios as `not_run`.
 - **Report**: `report.md`, ready to paste into the pull request, and `report.json`, next to the traces and screenshots of every scenario. One failed scenario doesn't stop the others. After an error or Ctrl+C the report says which ones did not finish, and the copy and its data are gone. When the changed files can't be read, for example without the base commit, `coverage` is `null`.
 - **Exit code**: `0` when every chosen scenario passed or the product did not change, `2` when no scenario covers the change, otherwise `1`.
 
@@ -201,6 +201,12 @@ NOSTREKA_AI_PACKAGE="$PWD/kottos/.release/nostreka-ai" node --test \
 Set `KOTTOS_BIN` (or have `kottos` in `PATH`) to also run the Kottos integration test in `test/kottos-conversation.test.mjs`. Browser tests in `test/kottos-conversation.test.mjs`, `test/kottos-spaces.test.mjs` and `test/kottos-check.test.mjs` skip cleanly when Playwright or Chromium is not installed. `test/kottos-spaces.test.mjs` also breaks the product source on purpose, once for each scenario, and checks that the scenario fails. It needs `client/node_modules`, like `--overlay`.
 
 Set `NOSTREKA_AI_PACKAGE` to `kottos/.test/nostreka-ai` to run them on a test package. In CI, the `linux-x64` job runs the non-browser `node --test` suites in these files against the package it has just built (skipping the Playwright tests in those files because Chromium is not installed there), while the separate `ui-tests` job runs all five browser scenarios (`S1`–`S5`) through [`kottos/ci-ui.mjs`](#running-ui-scenarios-in-github-actions-kottosci-uimjs).
+
+### Building on another machine (`kottos/host-build.mjs`)
+
+`check.mjs --host` and `openHostSession({ host, build: "/path/to/worktree" })` build the package on the machine that runs it. The worktree travels as a Git commit with its uncommitted and new files, but without anything that Git ignores, and later builds send only the difference. The same sources are built once. The compiled host and the downloads stay in `~/.cache/nostreka-build` of the account there.
+
+The build runs code from the worktree with the rights of that account, outside the Kottos sandbox. Use an account that holds nothing else. When the connection is lost or you press Ctrl+C, the build there stops and removes its files.
 
 ## Keeping the last two working releases (`kottos/promote.mjs`)
 

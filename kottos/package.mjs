@@ -30,7 +30,7 @@ function assertReplaceable(out) {
 
 // Records the worktree as a commit that no branch points to. Its ID names exactly these
 // sources, `git show` can still open it, and the index and branches stay as they are.
-async function snapshot(source, index, signal) {
+export async function snapshot(source, index, signal) {
   const git = async (args, env = {}) => {
     const { stdout } = await execFileAsync("git", ["-C", source, ...args],
       { env: { ...process.env, ...env }, signal, maxBuffer: 64 * 1024 * 1024 });
@@ -49,6 +49,14 @@ async function snapshot(source, index, signal) {
   const revision = (await git(["commit-tree", tree, "-p", base, "-m", "Nostreka test package"], identity)).trim();
   const changed = (await git(["diff", "--name-only", "--no-renames", "-z", base, revision])).split("\0").filter(Boolean);
   return { revision, base_commit: base, changed_files: changed };
+}
+
+// The identity of a commit that snapshot() made, also in another repository.
+async function identify(source, revision, signal) {
+  const git = async (...args) => (await execFileAsync("git", ["-C", source, ...args], { signal, maxBuffer: 64 * 1024 * 1024 })).stdout;
+  const base = (await git("rev-parse", "--verify", `${revision}^`)).trim();
+  return { revision, base_commit: base,
+    changed_files: (await git("diff", "--name-only", "--no-renames", "-z", base, revision)).split("\0").filter(Boolean) };
 }
 
 // Runs in its own process group, so an interruption also ends cargo, pnpm and the rest.
@@ -77,8 +85,8 @@ async function command(file, args, { cwd, env, signal }) {
   }
 }
 
-/** Builds `source` into `out` and returns the identity of the package. */
-export async function buildTestPackage({ source, out, signal }) {
+/** Builds `source`, or a snapshot in it, into `out` and returns the identity of the package. */
+export async function buildTestPackage({ source, revision, out, signal }) {
   const { stdout } = await execFileAsync("git", ["-C", source, "rev-parse", "--show-toplevel"], { signal });
   const root = realpathSync(stdout.trim());
   out = resolve(out);
@@ -94,12 +102,11 @@ export async function buildTestPackage({ source, out, signal }) {
 
   const work = mkdtempSync(join(dirname(out), ".kottos-package-"));
   try {
-    const identity = await snapshot(root, join(work, "index"), signal);
+    const identity = revision ? await identify(root, revision, signal) : await snapshot(root, join(work, "index"), signal);
     const tree = join(work, "source");
     mkdirSync(tree);
     const archive = join(work, "source.tar");
     await command("git", ["-C", root, "archive", "--format=tar", "-o", archive, identity.revision], { signal });
-    // Cargo compares file times. With the date of the commit it could reuse an older build.
     await command("tar", ["-xmf", archive, "-C", tree], { signal });
 
     const target = join(root, "build/kottos/host-target");
@@ -110,8 +117,10 @@ export async function buildTestPackage({ source, out, signal }) {
     for (const name of ["NOSTREKA_AI_BUILD", "NOSTREKA_AI_UPDATE_KEY", "NOSTREKA_AI_COMMIT", "NOSTREKA_HOST_BIN_DIR", "SESZAT_TARGET"])
       delete env[name];
     await command("./build-seszat.sh", ["--upstream"], { cwd: tree, env, signal });
-    // Builds of one worktree share the compiled host, so they take turns.
-    await command("flock", [join(target, ".kottos-package.lock"), "./build-seszat.sh"], { cwd: tree, env, signal });
+    // Builds that share the compiled host take turns. Cargo compares file times, so the sources have to be newer
+    // than the build before this one. Otherwise Cargo would take the host of other sources for this one.
+    await command("flock", [join(target, ".kottos-package.lock"), "sh", "-c",
+      "find . -type f -exec touch {} + && exec ./build-seszat.sh"], { cwd: tree, env, signal });
 
     const built = join(tree, "build/seszat");
     if (JSON.parse(readFileSync(join(built, "release.json"), "utf8")) !== null)

@@ -1,0 +1,54 @@
+// SPDX-License-Identifier: MPL-2.0
+// Read metadata only. Authority and the byte locator stay with the original record.
+export const fileRefVersion = 1;
+const id = value => typeof value === "string" && value.length > 0;
+
+export function readFileRef(value) {
+  if (value?.version !== fileRefVersion) return;
+  const { version, spaceId, itemId, revisionId, currentRevisionId, origin, delivery, projectId } = value;
+  if (![spaceId, itemId, revisionId, currentRevisionId].every(id) ||
+      !["attachment", "html", "saved", "file"].includes(origin) ||
+      !["unknown", "pending", "confirmed", "failed"].includes(delivery) ||
+      (projectId !== undefined && !id(projectId))) return;
+  return { version, spaceId, itemId, revisionId, currentRevisionId, origin, delivery,
+    ...(projectId !== undefined && { projectId }) };
+}
+
+export function legacyRef(spaceId, origin, itemId, revisionId, currentRevisionId = revisionId) {
+  if (!id(itemId)) return {};
+  if (origin === "attachment" || origin === "html") itemId = "legacy:" + JSON.stringify([spaceId, origin, itemId]);
+  const fileRef = readFileRef({ version: fileRefVersion, spaceId, origin, itemId, revisionId,
+    currentRevisionId, delivery: "unknown" });
+  return fileRef ? { fileRef } : {};
+}
+
+export function wireRef(value) {
+  const fileRef = readFileRef(value);
+  return fileRef ? { fileRef } : {};
+}
+
+export function attachmentRef(spaceId, file) {
+  const fileRef = readFileRef(file.fileRef);
+  if (fileRef && fileRef.spaceId === spaceId) return { fileRef };
+  return file.version && file.fileId
+    ? legacyRef(spaceId, "html", file.fileId, file.id, file.latestAttachmentId)
+    : legacyRef(spaceId, "attachment", file.id, file.id);
+}
+
+export function messageFile(spaceId, file) {
+  const { fileRef, latestAttachmentId, ...entry } = file;
+  return { ...entry, ...attachmentRef(spaceId, file) };
+}
+
+// Tet prefixes a worker's ID when caching a copy. Integration image IDs repeat per notice.
+export function jobRef(spaceId, eventId, file) {
+  if (!file.id.startsWith("job-")) return {};
+  const source = file.id.slice(4);
+  const key = eventId.startsWith("integration/") ? JSON.stringify([eventId, source]) : source;
+  return legacyRef(spaceId, file.publishedHeight ? "html" : "attachment", key, source);
+}
+
+// A stored proof's internal fileRef is its original message locator, even after a rename.
+export function catalogRef(row, currentRevisionId) {
+  return legacyRef(row.spaceId, row.fileRef?.fileId ? "saved" : "file", row.id, row.revisionId, currentRevisionId);
+}

@@ -1,0 +1,7 @@
+[
+  {"version":1,"spaceId":"s1","itemId":"doc1","revisionId":"r1","currentRevisionId":"r2","origin":"attachment","delivery":"confirmed"},
+  {"version":1,"spaceId":"s1","projectId":"p1","itemId":"doc1","revisionId":"r2","currentRevisionId":"r2","origin":"attachment","delivery":"confirmed"},
+  {"version":1,"spaceId":"s1","itemId":"doc2","revisionId":"r3","currentRevisionId":"r3","origin":"html","delivery":"pending"},
+  {"version":1,"spaceId":"s1","itemId":"doc3","revisionId":"r4","currentRevisionId":"r4","origin":"saved","delivery":"unknown"},
+  {"version":1,"spaceId":"s1","itemId":"doc4","revisionId":"r5","currentRevisionId":"r5","origin":"file","delivery":"failed"}
+]

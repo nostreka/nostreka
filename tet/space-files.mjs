@@ -7,6 +7,7 @@ import { hostname } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, resolve, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { pipeline } from "node:stream/promises";
+import { legacyRef } from "../shared/file-ref.mjs";
 import { createFileLinks } from "./file-links.mjs";
 import { moveToSystemTrash } from "./system-trash.mjs";
 
@@ -1858,7 +1859,7 @@ export function createSpaceFiles(db, options = {}) {
           dataless,
           canUndoDelete: canPreserveText(relPath, st.size, dataless),
           revisionId,
-          ...(row?.itemId ? { itemId: row.itemId } : {}),
+          ...(row?.itemId ? { itemId: row.itemId, ...legacyRef(space.id, "file", row.itemId, revisionId) } : {}),
         });
       }
     }
@@ -1920,7 +1921,7 @@ export function createSpaceFiles(db, options = {}) {
       dataless,
       conflict,
       revisionId,
-      ...(row?.itemId ? { itemId: row.itemId } : {}),
+      ...(row?.itemId ? { itemId: row.itemId, ...legacyRef(space.id, "file", row.itemId, revisionId) } : {}),
     };
   }
 
@@ -1972,6 +1973,7 @@ export function createSpaceFiles(db, options = {}) {
             path: relPath,
             name: liveName,
             ...(docItemId ? { itemId: docItemId } : {}),
+            ...legacyRef(space.id, "file", docItemId, revisionId, liveCurrentRevisionId),
             revisionId: undo.revisionId,
             ...versionMeta,
             mime,
@@ -1995,6 +1997,7 @@ export function createSpaceFiles(db, options = {}) {
             path: relPath,
             name: liveName,
             ...(docItemId ? { itemId: docItemId } : {}),
+            ...legacyRef(space.id, "file", docItemId, revisionId, liveCurrentRevisionId),
             revisionId,
             ...versionMeta,
             mime: archived.mime,
@@ -2032,6 +2035,7 @@ export function createSpaceFiles(db, options = {}) {
       path: relPath,
       name,
       ...(currentItemId ? { itemId: currentItemId } : {}),
+      ...legacyRef(space.id, "file", currentItemId, currentRevisionId),
       revisionId: currentRevisionId,
       ...(revisionId ? { currentRevisionId, isCurrent: true } : {}),
       mime,

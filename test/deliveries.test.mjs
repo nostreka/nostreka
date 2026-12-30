@@ -124,6 +124,26 @@ function world(t, { fs: fsImpl, local = false } = {}) {
 
 const bytesOf = async (w, { fileRef }) => w.deliveries.bytes(w.lib.item("personal", fileRef.itemId, fileRef.revisionId));
 
+test("history keeps the source on restart and checks again after storage accepts the bytes", async t => {
+  const w = world(t);
+  const input = { history: "1", attachmentId: "old-pdf", messageId: "async-answer:question" };
+  const id = "history-1";
+  w.storageAway = true;
+  await w.capture(id, Buffer.from("data"), input);
+  await w.outbox.close();
+  w.startOutbox();
+  w.storageAway = false;
+  const checks = [];
+  w.before = p => { if (p.op === "commit") checks.push([p.historyId, p.messageId]); };
+  await w.settled(id);
+  await w.outbox.status(id, me);
+  assert.ok(checks.length >= 2);
+  for (const pair of checks) assert.deepEqual(pair, [input.attachmentId, input.messageId]);
+  assert.equal(w.rows().length, 1);
+  w.hidden = true;
+  assert.equal((await w.outbox.status(id, me)).reason, "access");
+});
+
 test("a confirmed version is readable after its computer is gone, and old versions stay as they were", async t => {
   const w = world(t);
   const first = randomBytes(5 * 1024 * 1024 + 7), second = randomBytes(1000);

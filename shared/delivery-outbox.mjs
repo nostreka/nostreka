@@ -103,7 +103,7 @@ export function createDeliveryOutbox({ dir, home, storage, firstRetryMs = FIRST_
   async function present(record, caller, signal) {
     if (record.result?.state !== "confirmed") return about(record);
     const { threadId = null, parentThreadId = null } = caller ?? {};
-    return about({ ...record, result: await home({ op: "commit", threadId, parentThreadId, operationId: record.operationId }, signal) });
+    return about({ ...record, result: await home({ op: "commit", threadId, parentThreadId, messageId: record.caller.messageId, historyId: record.caller.historyId, operationId: record.operationId }, signal) });
   }
 
   // Only the conversation that handed a file over sees or steers its delivery.
@@ -122,7 +122,13 @@ export function createDeliveryOutbox({ dir, home, storage, firstRetryMs = FIRST_
   // Resolves once the bytes and the request are on this computer's disk. That is still only `pending`.
   async function capture(id, input, caller, stream, { size: declared = null, signal } = {}) {
     if (typeof id !== "string" || !/^[\w-]{8,128}$/.test(id)) fail(400, "Invalid operation ID.");
-    const sender = { threadId: caller?.threadId ?? null, parentThreadId: caller?.parentThreadId ?? null };
+    const sender = { threadId: caller?.threadId ?? null, parentThreadId: caller?.parentThreadId ?? null, messageId: input.messageId ?? null };
+    // Persist the source together with the bytes. A retry or a status read must pass
+    // the same history checks even when it happens on a later version of the bridge.
+    if (input.history === "1") {
+      if (!input.attachmentId) fail(400, "A historical file needs its attachment ID.");
+      sender.historyId = input.attachmentId;
+    }
     if (!await support(signal, sender)) fail(404, "Files from conversations are not kept here yet.");
     const wanted = Object.fromEntries(INPUT.map(key => [key, input[key] ?? null]));
     if (!wanted.name || !wanted.mime) fail(400, "Give the file's name and type.");

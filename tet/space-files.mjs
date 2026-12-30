@@ -21,6 +21,8 @@ export const UNDO_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 const STALE_UPLOAD_MS = 24 * 60 * 60 * 1000;
 const SF_DATALESS = 0x40000000n;
 const MAX_DATALESS_CACHE = 20_000;
+const MAX_NESTED_FOLDERS = 500;
+const MAX_NESTED_FILES = 3000;
 
 function fail(status, message, extra) {
   return Object.assign(new Error(message), { status, ...extra });
@@ -1871,12 +1873,7 @@ export function createSpaceFiles(db, options = {}) {
     return !!undoDir && !dataless && size <= MAX_TEXT_BYTES && isTextMime(mimeForPath(relPath)) && writablePath(relPath);
   }
 
-  function list(space, rawDir = "") {
-    const normDir = normalizeRelPath(rawDir, { allowEmpty: true, forWrite: false });
-    const { binding, spaceDir } = resolveSpaceDir(space, { requireWritable: false });
-    const { fullPath, stat: dirStat } = resolveTargetPath(spaceDir, normDir, { mustExist: true, allowDirectory: true });
-    check(dirStat && dirStat.isDirectory(), 400, "Target path is not a directory.");
-
+  function readFolder(space, normDir, fullPath) {
     const entries = [];
     const conflicts = [];
     const seenCanonical = new Set();
@@ -1921,6 +1918,36 @@ export function createSpaceFiles(db, options = {}) {
         });
       }
     }
+    return { entries, conflicts };
+  }
+
+  // `recursive` adds the files of all subfolders as `nested`. An older host leaves that out.
+  function list(space, rawDir = "", { recursive = false } = {}) {
+    const normDir = normalizeRelPath(rawDir, { allowEmpty: true, forWrite: false });
+    const { binding, spaceDir } = resolveSpaceDir(space, { requireWritable: false });
+    const { fullPath, stat: dirStat } = resolveTargetPath(spaceDir, normDir, { mustExist: true, allowDirectory: true });
+    check(dirStat && dirStat.isDirectory(), 400, "Target path is not a directory.");
+    const { entries, conflicts } = readFolder(space, normDir, fullPath);
+    const nested = [];
+    let nestedTruncated = false;
+    if (recursive) {
+      const folders = entries.filter(entry => entry.kind === "directory").map(entry => entry.path);
+      for (let read = 0; folders.length; read++) {
+        if (read === MAX_NESTED_FOLDERS || nested.length >= MAX_NESTED_FILES) {
+          nestedTruncated = true;
+          break;
+        }
+        const path = folders.shift();
+        let inside;
+        // A folder can disappear or lose its permissions while the others are read.
+        try { inside = readFolder(space, path, resolveTargetPath(spaceDir, path, { mustExist: true, allowDirectory: true }).fullPath); }
+        catch { nestedTruncated = true; continue; }
+        for (const entry of inside.entries) {
+          if (entry.kind === "directory") folders.push(entry.path);
+          else nested.push(entry);
+        }
+      }
+    }
     return {
       path: normDir,
       folderName: space.folderName,
@@ -1932,6 +1959,7 @@ export function createSpaceFiles(db, options = {}) {
       nameHistory: true,
       entries,
       conflicts,
+      ...(recursive && { nested, ...(nestedTruncated && { nestedTruncated }) }),
     };
   }
 

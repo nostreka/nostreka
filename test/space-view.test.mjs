@@ -101,7 +101,7 @@ function openPages(answers = {}) {
     Option: class { constructor(label, value) { return Object.assign(el("option", "", label), { value }); } },
     locale: "en", noConfirmation: () => "No confirmation", t: en => en, icon: () => el("svg"), reset() {}, report: error => page.failures.push(error.message),
     submitOnEnter: event => event.key === "Enter",
-    storageView: () => ({ bar: el("div", "storage-bar"), refresh() {}, update() {}, dispose() {} }), spaceFiles: () => () => {},
+    storageView: () => ({ bar: el("div", "storage-bar"), refresh() {}, update() {}, dispose() {} }), spaceFiles: () => ({ load() {}, close() {}, dispose() {} }),
     stageMark: ({ stage }) => el("span", "", stage),
     caretaker: () => ({ node: Object.assign(el("section"), { hidden: true }), on: false, load() {}, show() {}, place() {}, reset() {} }),
     clearReplyDrafts() {},

@@ -2808,6 +2808,12 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       await transfer.write(bytes);
       return metadata;
     }
+    if (method === "library") {
+      // Agents here can reach other Spaces too. The page is about this one and its projects.
+      const held = new Set([spaceId, ...catalog.spaces.filter(s => s.parentId === spaceId).map(s => s.id)]);
+      return (await library(method, spaceId, {}, v.cancel.signal)).filter(item => held.has(item.spaceId));
+    }
+    if (method === "previewSaved") return library("openSaved", spaceId, { id: params.id, versionId: params.versionId }, v.cancel.signal);
     if (method === "resolveTask") return library(method, spaceId, { uid: params.uid, paused: params.paused }, v.cancel.signal);
     if (method === "spaceStorageBindings") return library(method, spaceId, {}, v.cancel.signal);
     if (method === "spaceStorageStatus" || method === "recreateSpaceFolder") return storageCall(v, method, {});

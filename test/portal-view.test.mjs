@@ -80,8 +80,9 @@ test("Space links allow siblings, parents and anchors but reject encoded travers
 // A sync copy must offer Compare and Delete without showing up as an ordinary file or causing a content read.
 test("Space conflict banner keeps cloud placeholders and backup copies unopened", async t => {
   function node() {
-    return { className: "", children: [], isConnected: true, setAttribute() {}, addEventListener() {},
-      get lastChild() { return this.children.at(-1); },
+    return { className: "", children: [], dataset: {}, isConnected: true, setAttribute() {}, addEventListener() {},
+      classList: { toggle() {} }, contains: () => false, querySelectorAll: () => [],
+      get firstChild() { return this.children[0]; }, get lastChild() { return this.children.at(-1); },
       append(...items) { this.children.push(...items); },
       replaceChildren(...items) { this.children = items; },
       toString() { return this.children.join(" "); } };
@@ -93,22 +94,22 @@ test("Space conflict banner keeps cloud placeholders and backup copies unopened"
   window.addEventListener("WebChannelMessageToChrome", event => {
     const { message: { requestId, method } } = JSON.parse(event.detail);
     calls.push(method);
-    const value = { conflicts: [{ name: "note-safeBackup-1.md" }],
-      entries: [{ kind: "file", name: "note.md", dataless: true, size: 10, mtimeMs: 1 }] };
+    const value = method === "library" ? [] : method === "spaceDocuments" ? { documents: [] } : { conflicts: [{ name: "note-safeBackup-1.md" }],
+      entries: [{ kind: "file", name: "note.md", path: "note.md", dataless: true, size: 10, mtimeMs: 1 }] };
     window.dispatchEvent(new CustomEvent("WebChannelMessageToContent", {
       detail: { id: "nostreka", message: { requestId, value } },
     }));
   });
   const { spaceFiles } = await import("../client/view/space-files.js");
   const container = node();
-  await spaceFiles(container, { id: "personal", name: "Personal" })();
+  await spaceFiles(container, { id: "personal", name: "Personal" }).load();
   const children = container.children[0].children;
   const banner = children.find(child => child.className.includes("file-conflicts"));
   const list = children.find(child => child.className === "file-list");
   assert.match(String(banner), /note-safeBackup-1.md.*(Compare|Porównaj).*(Delete|Usuń)/);
   assert.doesNotMatch(String(list), /safeBackup/);
   assert.match(String(list), /note.md.*(Cloud only|Tylko w chmurze)/);
-  assert.deepEqual(calls, ["spaceFilesList"]);
+  assert.deepEqual(calls, ["spaceFilesList", "library", "spaceDocuments"]);
 });
 
 // The portal must keep large transfers binary and confined to the open Space, including when a client supplies another ID.
@@ -138,6 +139,11 @@ test("ordinary Spaces transfer large files, separate sync copies and undo extern
   await filed("spaceFilesMkdir", { path: "plans" });
   await filed("spaceFilesWrite", { path: "plans/cost.md", text: "12 000 zł" });
   assert.deepEqual((await filed("spaceFilesList")).entries.map(entry => entry.name), ["plans"]);
+  const whole = await filed("spaceFilesList", { recursive: true });
+  assert.deepEqual([whole.entries.length, whole.nested.map(entry => entry.path)], [1, ["plans/cost.md"]]);
+  const [listed] = await filed("library");
+  const kept = await filed("previewSaved", { id: listed.id, versionId: listed.revisionId });
+  assert.equal(Buffer.from(kept.base64, "base64").toString(), "12 000 zł");
   assert.equal(home.getSpace(archived.id).archived, true);
   // A stale confirmation must never delete a replacement, even when it is also a folder.
   await call("spaceFilesMkdir", { path: "swap" });

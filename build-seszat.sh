@@ -11,8 +11,8 @@ cd "$(dirname "$0")"
 root=$PWD
 release=1.2.101
 release_commit=ee967a24fc87ffc2563f17d36adef7c6efd1e68c
-tasks_release=0.2.3
-tasks_commit=fbec2b7e1e849c216faf43cd67a7ec1c1b374fb3
+tasks_release=0.2.4
+tasks_commit=add60a7e6578d064505c935f14659d08adcc5b21
 lab=$root/build/packlab
 mode=${1-}
 case "$mode" in

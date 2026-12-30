@@ -115,7 +115,7 @@ function openHarness(answers = {}) {
     reset() {}, report: error => page.failures.push(error.message),
     submitOnEnter: event => event.key === "Enter",
     storageView: () => ({ bar: el("div", "storage-bar"), refresh() {}, update() {}, dispose() {} }),
-    spaceFiles: () => () => {},
+    spaceFiles: () => ({ load() {}, close() {}, dispose() {} }),
     stageMark: ({ stage }) => el("span", "", stage),
     deliveryGrants: () => ({ node: el("div"), load() {}, reset() {} }),
     clearReplyDrafts() {},

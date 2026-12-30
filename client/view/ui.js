@@ -47,6 +47,7 @@ const paths = {
   spaces: "M12 3 2 8l10 5 10-5zM2 12l10 5 10-5M2 16l10 5 10-5",
   folder: "M2 6a2 2 0 0 1 2-2h5l3 3h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2z",
   file: "M5 3h9l5 5v13H5zM14 3v6h5M9 13h6m-6 4h4",
+  picture: "M3 5h18v14H3zM3 16l5-5 5 5 3-3 5 4M16 9h.1",
   open: "M6 18 18 6M8 6h10v10",
   smile: "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M9 10v.5m6-.5v.5M8.5 14q3.5 4 7 0",
   more: "M5 12h.2M12 12h.2M19 12h.2",

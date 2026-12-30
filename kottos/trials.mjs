@@ -127,16 +127,23 @@ export function importReports(paths, { dir = journalDir() } = {}) {
     const id = report.trial?.id ?? `report-${createHash("sha256").update(bytes).digest("hex").slice(0, 16)}`;
     if (!/^[\w-]+$/.test(id)) continue;
     const own = join(dir, "trials", id);
-    if (existsSync(join(own, "report.json"))) { known++; continue; }
-    mkdirSync(own, { recursive: true });
     const finished = statSync(file).mtime;
+    const exists = existsSync(join(own, "report.json"));
+    if (exists) {
+      known++;
+      // The oldest copy is the closest to the run.
+      const trial = readJson(join(own, "trial.json"));
+      if (trial.time_source !== "file" || finished >= new Date(trial.finished_at)) continue;
+    } else {
+      added++;
+    }
+    mkdirSync(own, { recursive: true });
     writeJson(join(own, "trial.json"), report.trial ?? { version: 1, id, computer: null, repository: null, branch: null, snapshot: null,
       source: report.source ?? null, head_commit: report.head_commit ?? null, host: report.ran_on ?? null,
       sessions: [report.change_test?.before?.session_id, report.session_id].filter(Boolean),
       // An old report has no time of its own, and a copy of the file has a later one.
       time_source: "file", started_at: new Date(finished - reportSeconds(report) * 1000).toISOString(), finished_at: finished.toISOString() });
-    writeJson(join(own, "report.json"), report);
-    added++;
+    if (!exists) writeJson(join(own, "report.json"), report);
   }
   return { added, known };
 }

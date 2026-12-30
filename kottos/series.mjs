@@ -50,7 +50,11 @@ export function listAttempts({ trials, sessions, corrections = { attempts: {} } 
     const byTime = candidates.filter(({ closed_at }) => near(time(closed_at), time(trial.finished_at), 60_000));
     const byLength = candidates.filter(({ ready_at, closed_at }) => near(time(closed_at) - time(ready_at), tests, 5_000));
     const [found] = byTime.length === 1 ? byTime : byLength.length === 1 ? byLength : [];
-    if (found) attempt.own = take([found.id]);
+    if (found) {
+      attempt.own = take([found.id]);
+      // The session has the real time, the file maybe only that of a copy.
+      attempt.trial = { ...trial, started_at: new Date(time(found.created_at) - (report.timings_sec?.build ?? 0) * 1000).toISOString(), finished_at: found.closed_at };
+    }
     else attempt.doubtful = candidates.length > 0;
   }
   const result = attempts.map(({ trial, report, own, doubtful }) => {

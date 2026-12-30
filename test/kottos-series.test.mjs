@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -57,14 +57,17 @@ test("a report, its copy and its session are one attempt", async t => {
   for (const key of ["stage", "client", "cache", "queue_sec"]) delete old[key];
   write(join(dir, "one/report.json"), old);
   cpSync(join(dir, "one"), join(dir, "two"), { recursive: true });
+  utimesSync(join(dir, "two/report.json"), new Date(at(500)), new Date(at(500)));
   write(join(dir, "ci/report.json"), { version: 1, scenarios: [] });
   const journal = join(dir, "journal");
   assert.deepEqual(importReports([dir], { dir: journal }), { added: 1, known: 1 });
+  assert.equal(readJournal(journal).trials[0].finished_at, at(500), "the oldest copy counts, in any order");
   // The files are newer than the sessions, so only the length of the run is left to tell them apart.
   await importSessions({ host: "user@host", dir: journal, run: kottos([session("ses_1", 1, 1.9, "b1", "aaa"), session("ses_2", 5, 9, "b1", "aaa")]) });
   const attempts = listAttempts(readJournal(journal));
   assert.deepEqual(attempts.map(({ kind, branch, sessions }) => [kind, branch, sessions.map(({ id }) => id)]).sort(),
     [["check", "b1", ["ses_1"]], ["session", "b1", ["ses_2"]]]);
+  assert.deepEqual([attempts[0].started_at, attempts[0].finished_at], [at(0.5), at(1.9)], "the time of the session, not of a copy");
 
   // Two equal sessions could both be it. Then the report is named, but not counted.
   await importSessions({ host: "user@host", dir: journal, run: kottos([session("ses_3", 11, 11.9, "b1", "aaa")]) });

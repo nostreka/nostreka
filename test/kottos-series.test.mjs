@@ -178,7 +178,7 @@ test("no request, an unknown and a confirmed zero stay apart, and one correction
   assert.deepEqual(before.changes[2].human.requests.map(({ reason, clients, result }) => [reason, clients, result]), [["acceptance", ["phone"], "accepted"]]);
   assert.deepEqual(before.changes.map(({ fixes }) => fixes.reviewed_with_faults), [0, 1, 0, null]);
   assert.deepEqual(before.changes.map(({ late_defects }) => late_defects), [0, 0, 1, null]);
-  assert.deepEqual(before.summary.without_manual_check, { confirmed: 0, at_most: 2 });
+  assert.deepEqual(before.summary.without_manual_check, { confirmed: 0, regression_unknown: 0, at_most: 4 });
   assert.deepEqual(before.summary.human_minutes, { known: null, missing: 4 });
   assert.doesNotMatch(JSON.stringify(before), /private words/);
   // Before the end of the 72 hours nobody can say that there were no late defects.
@@ -191,6 +191,95 @@ test("no request, an unknown and a confirmed zero stay apart, and one correction
   addCorrections({ changes: { 2: { note: "On the phone." }, 3: { rounds: null } } }, { dir });
   const after = await read();
   assert.deepEqual(after.changes.map(({ human }) => [human.rounds_state, human.time.minutes]), [["confirmed_zero", 0], ["counted", 8], ["unknown", null], ["unknown", null]]);
-  assert.deepEqual(after.summary.without_manual_check, { confirmed: 1, at_most: 1 });
+  assert.deepEqual(after.summary.without_manual_check, { confirmed: 1, regression_unknown: 0, at_most: 3 });
   assert.deepEqual(after.summary.human_minutes, { known: 8, missing: 2 });
+});
+
+const release = (number, minutes, more = {}) => ({ ref: `p#${number}`, uid: `t${number}`, faults: new Map(), requests: [], returns: [],
+  pulls: new Map([[`https://github.com/o/r/pull/${number}`, { places: ["web"], releasedAt: at(minutes), version: "v1" }]]), ...more });
+const HOUR = 60;
+
+test("a confirmed zero counts only when a regression is ruled out too", async () => {
+  const pulls = [1, 2, 3, 4].map(number => pull(number, { merged_at: at(20), closed_at: at(20) }));
+  const back = [{ at: at(2 * HOUR), kind: "regression", clients: [] }];
+  const tasks = [release(1, HOUR), release(2, HOUR, { returns: back }), release(4, HOUR)]; // #3 was never released.
+  const changes = { 1: { rounds: 0 }, 2: { rounds: 0 }, 3: { rounds: 0 }, 4: { rounds: 0, escaped_regression: 1 } };
+  const { summary, changes: rows } = await series({ pulls, tasks, corrections: { changes } });
+  assert.deepEqual(rows.map(({ escaped_regression }) => escaped_regression), [0, null, null, 1]);
+  assert.deepEqual(summary.without_manual_check, { confirmed: 1, regression_unknown: 2, at_most: 3 });
+});
+
+test("only a defect inside the 72 hours after the release is a late one", async () => {
+  const pulls = [pull(1, { merged_at: at(20), closed_at: at(20) }),
+    pull(2, { body: "Reverts o/r#1", closed_at: at(3 * HOUR) }), // Rejected, so nothing was reverted.
+    pull(3, { body: "Reverts #1", merged_at: at(5 * HOUR), closed_at: at(5 * HOUR) })];
+  const read = async (returns, own = pulls) => (await series({ pulls: own, tasks: [release(1, HOUR, { returns: returns.map(minutes => ({ at: at(minutes), kind: "regression", clients: [] })) })] })).changes[0];
+  const all = await read([30, 2 * HOUR, 100 * HOUR]);
+  assert.equal(all.late_defects, 2);
+  assert.deepEqual(all.late_defect_signals.map(({ late }) => late), [false, true, false, true]);
+  const afterwards = await read([100 * HOUR], pulls.slice(0, 2));
+  assert.deepEqual([afterwards.late_defects, afterwards.escaped_regression, afterwards.late_defect_signals.length], [0, 0, 1]);
+  // Found between the merge and the release: not late, but nobody has said yet whether the tests missed it.
+  const early = await read([30], pulls.slice(0, 2));
+  assert.deepEqual([early.late_defects, early.escaped_regression], [0, null]);
+});
+
+test("both copies of a fix have their own build, wait and start, and are one attempt", async () => {
+  const copy = (build, build_lock, start, image, cache) => ({ build_mode: "full_package", ran_on: "user@host", stage: "finished",
+    timings_sec: { build, start, cleanup: 1 }, queue_sec: { build_lock, session_slot: 0 }, cache: { image, build: cache } });
+  const fix = before => report("final1", { ...copy(50, 20, 11, "hit", "warm"), change_test: { result: "verified", before: { result: "failed", seconds: 2, ...before }, after: { result: "passed", seconds: 3 } } });
+  const read = async before => series({ pulls: [pull(1)], attempts: listAttempts({ sessions: [], trials: [trial("t1", 1, 5, "b1", fix(before))] }) });
+  const { changes: [row], summary } = await read(copy(40, 10, 13, "miss", "cold"));
+  assert.equal(row.attempts.length, 1);
+  assert.deepEqual(row.agent_sec.build, { known: 60, missing: 0 });
+  assert.deepEqual(row.waiting_sec, { build_lock: { known: 30, missing: 0 }, session_slot: { known: 0, missing: 0 } });
+  assert.deepEqual(row.agent_sec.start, { known: 24, missing: 0 });
+  assert.deepEqual([summary.start_sec.cached.count, summary.start_sec.other.count, summary.builds.warm, summary.builds.cold], [1, 1, 1, 1]);
+  // Without the wait of one copy, its build time stays whole and the gap is visible.
+  const { changes: [partly] } = await read({ ...copy(40, null, 13, "hit", null) });
+  assert.deepEqual([partly.agent_sec.build, partly.waiting_sec.build_lock], [{ known: 70, missing: 0 }, { known: 20, missing: 1 }]);
+  // A build that failed has no start that could be missing.
+  const { changes: [broken] } = await read({ build_mode: "full_package", stage: "build", timings_sec: {}, queue_sec: { build_lock: null, session_slot: null }, cache: { image: null, build: null } });
+  assert.deepEqual([broken.agent_sec.build, broken.agent_sec.start], [{ known: 30, missing: 1 }, { known: 11, missing: 0 }]);
+});
+
+test("a planned test checks no client, and a change without a started copy was not tried", async () => {
+  const planned = { scenarios: [{ id: "S1", result: "not_run" }], timings_sec: {}, client: undefined, ran_on: undefined };
+  const trials = [
+    trial("t1", 1, 2, "b1", report("a", { ...planned, result: "error", stage: undefined, build_mode: null, package: null })), // No browser.
+    trial("t2", 2, 3, "b2", report("b", { ...planned, result: "error", stage: "build" })),
+    trial("t3", 3, 4, "b3", report("c", { ...planned, result: "uncovered", build_mode: null, package: null, scenarios: [] })),
+    trial("t4", 4, 5, "b4", report("d", { ...planned, result: "error", stage: "tests", timings_sec: { start: 11 }, client: "web (Chromium)" })),
+    trial("t5", 5, 6, "b5", report("e")),
+    { ...trial("t6", 6, null, "b6"), sessions: ["ses_1"] }, // Killed after its copy had started.
+  ];
+  const { changes, summary } = await series({ pulls: [1, 2, 3, 4, 5, 6].map(number => pull(number)), attempts: listAttempts({ sessions: [], trials }) });
+  assert.deepEqual(changes.map(({ clients }) => clients.checked.join()), ["", "", "", "", "web", ""]);
+  assert.deepEqual(changes.map(({ results }) => Object.keys(results).join()), ["error", "error", "uncovered", "error", "passed", "unfinished"]);
+  assert.equal(summary.tried, 3);
+});
+
+test("a trial that nobody asked for keeps its client, reason and result", async t => {
+  const dir = tempDir(t);
+  addCorrections({ changes: { 1: { rounds: 1, minutes: 4, minutes_kind: "measured", client: "phone", reason: "the phone was not tested", result: "failed" } } }, { dir });
+  assert.throws(() => addCorrections({ changes: { 1: { result: "fine" } } }, { dir }), /wrong result/);
+  const result = await series({ pulls: [pull(1)], tasks: [], corrections: readJournal(dir).corrections });
+  const { requests, rounds_state, client, reason, result: outcome } = result.changes[0].human;
+  assert.deepEqual([requests, rounds_state, client, reason, outcome], [[], "counted", "phone", "the phone was not tested", "failed"]);
+  assert.match(formatSeries(result), /\| 1 \(4 min, phone, failed\) \|/);
+});
+
+test("an attempt goes to the pull request of its branch and repository, and a doubtful one to nobody", async () => {
+  const shared = { sha: "c0ffee1234", at: at(0) };
+  const pulls = [pull(1, { commits: [shared] }), pull(2, { commits: [shared, { sha: "beef567890", at: at(1) }] })];
+  const own = (id, branch, head, repository) => ({ ...trial(id, 5, 6, branch, report(head)), repository });
+  const trials = [own("t1", "b2", shared.sha, "O/R"), own("t2", null, shared.sha, "o/r"), own("t3", null, "beef567890"), own("t4", "b1", "x", "o/other")];
+  const read = async corrections => {
+    const { changes, attempts_outside } = await series({ pulls, attempts: listAttempts({ sessions: [], trials, corrections }) });
+    return [changes.map(({ attempts }) => attempts.map(({ id }) => id).join()), attempts_outside.map(({ id, reason }) => `${id} ${reason}`)];
+  };
+  const [assigned, outside] = await read();
+  assert.deepEqual(assigned, ["", "t1,t3"]);
+  assert.deepEqual(outside, ["t2 fits #1 and #2, so a correction has to name one", "t4 ran in o/other"]);
+  assert.deepEqual((await read({ attempts: { t2: { pull: 1 } } }))[0], ["t2", "t1,t3"]);
 });

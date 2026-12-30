@@ -86,10 +86,13 @@ node kottos/series.mjs correct corrections.json
 - **Which changes**: the first `--limit` pull requests opened since `--since` that change a product file in `client/`, `web/`, `tet/`, `host/` or `shared/`, also rejected and untested ones. The report lists the skipped pull requests and the attempts that belong to none of the changes.
 - **Import**: `import` can run again at any time. A report counts once wherever its copies are, and a check and its sessions are one attempt. An older report without a session ID is matched by package and time. When two sessions fit, the report is listed and not counted. Use `--reports` for reports from another computer.
 - **Final revision**: `exact` when the product files are those of the last commit, `equivalent` when only product files outside the pull request differ, `older` when its own files changed later, and `none` when the revision is unknown. Only a test of the change that is `verified` on an `exact` or `equivalent` revision shows that the change works.
+- **Attempts**: an attempt goes to the pull request of its branch, or of its commit when only one fits. When several fit, it is listed and waits for a correction with `pull`. A change counts as tried only when a copy started, and a client as checked only when a test ran.
+- **Times**: a fix has two copies in one attempt, and each has its own build, wait and start. The build time in the series leaves out the wait for another build. Where that wait was not measured, it is still included and `waiting_sec` shows the gap.
 - **Repeats**: each repeated attempt has one reason, from new product files (`agent`) to the same files after a failure (`flake_candidates`). A candidate becomes a false alarm only when somebody names the cause in a correction. Different kinds are never added up.
 - **People**: with `--tasks` the report finds in the history of the tasks who was asked to accept or to do something, on which client and what came of it. It keeps a link, never the text. Name every Tasks project whose tasks deliver to the repository. Requests made only in a conversation are not seen.
 - **Three different answers**: `no_request` means that no request was found, `unknown` that somebody was asked or the sources are missing, and `confirmed_zero` that the person said they tried nothing. Accepting a task does not prove a trial. Sums name the number of missing values.
-- **Late defects**: returns marked as a regression and reverts, for 72 hours after the release. Until that time is over the number is `null`.
+- **Without a manual check**: `confirmed` needs a confirmed zero and `escaped_regression: 0`. `regression_unknown` counts the confirmed zeros where the second is not known. `at_most` adds every change that could still turn out that way.
+- **Late defects**: returns marked as a regression and merged reverts within 72 hours after the release. Until that time is over the number is `null`. `late_defect_signals` also lists earlier and later ones with `late: false`. A regression found between the merge and the release leaves `escaped_regression` unknown until a correction settles it.
 
 People answer once for the whole series instead of after each pull request. Put what they said in one file. `null` takes a value back, and nothing is saved when one entry is wrong.
 
@@ -97,13 +100,13 @@ People answer once for the whole series instead of after each pull request. Put 
 {
   "changes": {
     "861": { "rounds": 0 },
-    "867": { "rounds": 1, "minutes": 4, "minutes_kind": "measured", "client": "phone", "source": "link to the answer" }
+    "867": { "rounds": 1, "minutes": 4, "minutes_kind": "measured", "client": "phone", "reason": "The phone was not tested.", "result": "passed", "source": "link to the answer" }
   },
   "attempts": { "ses_3990060976be": { "cause": "infra", "note": "The runner was restarted." } }
 }
 ```
 
-A change also takes `why_not_needed` (`change_test`, `other_evidence`, `nobody_checked`), `late_defects`, `escaped_regression`, `maintenance_human_min`, `maintenance_agent_min` and `note`. An attempt takes `cause` (`product`, `test`, `flake`, `infra`), `pull` with the number of its pull request, and `note`.
+`reason` says why the person tried it and `result` (`passed`, `failed`) how the last round ended, also when nobody had asked. A change also takes `why_not_needed` (`change_test`, `other_evidence`, `nobody_checked`), `late_defects`, `escaped_regression`, `maintenance_human_min`, `maintenance_agent_min` and `note`. An attempt takes `cause` (`product`, `test`, `flake`, `infra`), `pull` with the number of its pull request, and `note`.
 
 ## Running UI scenarios in GitHub Actions (`kottos/ci-ui.mjs`)
 

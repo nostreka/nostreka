@@ -152,7 +152,7 @@ const count = value => Number.isInteger(value) && value >= 0;
 const amount = value => Number.isFinite(value) && value >= 0;
 const oneOf = (...values) => value => values.includes(value);
 const text = value => typeof value === "string";
-const CHANGE = { rounds: count, minutes: amount, minutes_kind: oneOf("measured", "upper_bound"), client: text, source: text, note: text,
+const CHANGE = { rounds: count, minutes: amount, minutes_kind: oneOf("measured", "upper_bound"), client: text, reason: text, result: oneOf("passed", "failed"), source: text, note: text,
   why_not_needed: oneOf("change_test", "other_evidence", "nobody_checked"), late_defects: count, escaped_regression: count,
   maintenance_human_min: amount, maintenance_agent_min: amount };
 export const CAUSES = ["product", "test", "flake", "infra"];

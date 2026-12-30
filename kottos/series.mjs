@@ -24,6 +24,15 @@ export function productFiles(files) {
 const packageKey = (pkg, overlay) => pkg?.inputs_sha256 || pkg?.release_commit ? `${pkg.inputs_sha256 ?? pkg.release_commit}+${overlay ?? ""}` : null;
 const near = (a, b, limit) => Math.abs(a - b) <= limit;
 
+/** What one copy of a check cost. A check of a fix has two, the other one without the change. */
+const copyCost = ({ build_mode = null, stage = null, ran_on = null, timings_sec = {}, queue_sec = {}, cache = {} }) =>
+  ({ build_mode, stage, ran_on, timings_sec, queue_sec, cache: { image: cache.image ?? null, build: cache.build ?? null } });
+/** The copies that a check at least began to prepare. A killed check leaves one that nobody measured. */
+const copiesOf = report => report ? [report, report.change_test?.before].filter(copy => copy?.build_mode).map(copyCost) : [copyCost({})];
+/** The tests that really ran, not only the planned ones. */
+const ranTest = ({ scenarios = [], change_test = {} }) =>
+  [...scenarios, ...["before", "after", "positive", "negative"].map(name => change_test[name])].some(test => test?.result && test.result !== "not_run");
+
 /**
  * One entry for every attempt to test something. A check and the copies it opened are one attempt,
  * and a copy that somebody opened without check.mjs is one of its own.
@@ -34,7 +43,7 @@ export function listAttempts({ trials, sessions, corrections = { attempts: {} } 
   const attempts = trials.map(trial => {
     const { report } = trial;
     const ids = new Set([...trial.sessions ?? [], report?.session_id, report?.change_test?.before?.session_id].filter(Boolean));
-    return { trial, report, own: take([...ids]), ids };
+    return { trial, report, own: take([...ids]), ids, opened: ids.size > 0 };
   });
   // Older reports don't name their session. The package and the time do, or its duration when the file was copied later.
   for (const attempt of attempts) {
@@ -57,24 +66,24 @@ export function listAttempts({ trials, sessions, corrections = { attempts: {} } 
     }
     else attempt.doubtful = candidates.length > 0;
   }
-  const result = attempts.map(({ trial, report, own, doubtful }) => {
+  const result = attempts.map(({ trial, report, own, opened, doubtful }) => {
     const failed = report?.change_test?.before?.stage && report.stage === "finished" && report.change_test.before.stage !== "finished"
       ? report.change_test.before : report;
     const pkg = report?.package;
     const session = own.find(({ package: ran }) => pkg?.test_revision ? ran?.test_revision === pkg.test_revision : ran?.release_commit && ran.release_commit === pkg?.release_commit);
+    const copies = copiesOf(report), tested = Boolean(report && ranTest(report));
     return {
-      id: trial.id, kind: "check", started_at: trial.started_at, finished_at: trial.finished_at, computer: trial.computer ?? own[0]?.computer ?? null,
+      id: trial.id, kind: "check", repository: trial.repository ?? null, copy_started: opened || tested || copies.some(({ timings_sec }) => Number.isFinite(timings_sec.start)), started_at: trial.started_at, finished_at: trial.finished_at, computer: trial.computer ?? own[0]?.computer ?? null,
       branch: trial.branch ?? own[0]?.branch ?? null, head: trial.head_commit ?? report?.head_commit ?? null,
       // A test package is a commit with the uncommitted files too.
       // When the files changed during the check, only the package still says what was tested.
       revision: report?.freshness?.status === "stale" ? pkg?.test_revision ?? null : report?.uncommitted === false ? report.head_commit : trial.snapshot ?? pkg?.test_revision ?? null,
       result: report?.result ?? "unfinished", stage: failed?.stage ?? null, reason: (failed?.error ?? report?.error)?.split("\n")[0] ?? null,
       cleanup: report?.cleanup_result ?? null, coverage: report?.coverage ?? null, uncovered_areas: report?.uncovered_areas ?? [],
-      build_mode: report?.build_mode ?? null, ran_on: report?.ran_on ?? null, client: report?.client ?? (report?.scenarios?.length ? "web (Chromium)" : null),
+      build_mode: report?.build_mode ?? null, ran_on: report?.ran_on ?? null, client: tested ? report.client ?? "web (Chromium)" : null,
       scenarios: Object.fromEntries((report?.scenarios ?? []).map(({ id, result }) => [id, result])),
       change_test: report?.change_test?.result ?? "not_provided", test_sha256: report?.change_test?.sha256 ?? null,
-      inputs: packageKey({ ...session?.package, ...pkg }, pkg?.overlay_sha256), cache: report?.cache ?? { image: null, build: null },
-      timings_sec: report?.timings_sec ?? {}, before_timings_sec: report?.change_test?.before?.timings_sec ?? {}, queue_sec: report?.queue_sec ?? {},
+      inputs: packageKey({ ...session?.package, ...pkg }, pkg?.overlay_sha256), copies,
       tests_sec: report ? round(testSeconds(report).reduce((a, b) => a + b, 0)) : null,
       sessions: own.map(({ id, outcome }) => ({ id, outcome })), ...(doubtful ? { possible_duplicate: true } : {}),
     };
@@ -82,13 +91,13 @@ export function listAttempts({ trials, sessions, corrections = { attempts: {} } 
   for (const session of free.values()) {
     const pkg = session.package;
     result.push({
-      id: session.id, kind: "session", started_at: session.created_at, finished_at: session.closed_at, computer: session.computer,
+      id: session.id, kind: "session", repository: null, copy_started: Boolean(session.ready_at), started_at: session.created_at, finished_at: session.closed_at, computer: session.computer,
       branch: session.branch, head: pkg?.base_commit ?? null,
       revision: pkg?.test_revision ? pkg.changed_files.length ? pkg.test_revision : pkg.base_commit : null,
       result: { passed: "passed", failed: "failed", canceled: "interrupted" }[session.outcome] ?? "unknown", stage: null, reason: null, cleanup: null,
       coverage: null, uncovered_areas: [], build_mode: pkg?.test_revision ? "full_package" : session.overlay_sha256 ? "overlay" : "package",
       ran_on: session.host, client: null, scenarios: {}, change_test: "not_provided", test_sha256: null, inputs: packageKey(pkg, session.overlay_sha256),
-      cache: { image: null, build: null }, timings_sec: {}, before_timings_sec: {}, queue_sec: {}, tests_sec: null,
+      copies: [copyCost({ build_mode: pkg?.test_revision ? "full_package" : session.overlay_sha256 ? "overlay" : "package", ran_on: session.host })], tests_sec: null,
       host_start_sec: session.ready_at ? round((time(session.ready_at) - time(session.created_at)) / 1000) : null,
       open_sec: session.closed_at ? round((time(session.closed_at) - time(session.created_at)) / 1000) : null,
       sessions: [{ id: session.id, outcome: session.outcome }],
@@ -149,7 +158,7 @@ export function readTasks(events, until = Infinity) {
     if (!isObject(now) || !now.state) continue;
     const { state, reason, back } = now;
     const from = payload.diff["nostreka.now"].from;
-    if (back && !(isObject(from) && from.back === back && from.state !== "check")) task.returns.push({ at, kind: back });
+    if (back && !(isObject(from) && from.back === back && from.state !== "check")) task.returns.push({ at, kind: back, clients: clientsIn(now) });
     const asks = state === "accept" ? "acceptance" : state === "decide" && reason === "hands" ? "hands" : null;
     if (asks) {
       if (!task.open) task.requests.push(task.open = { at, source: `nostreka://task/${uid}`, event: id, reason: asks, clients: clientsIn(now), result: "waiting", answered_at: null });
@@ -167,6 +176,13 @@ const partial = values => {
   const known = values.filter(Number.isFinite);
   return { known: known.length ? round(sum(known)) : null, missing: values.length - known.length };
 };
+
+/** The seconds of one step in all copies that got that far. Older reports don't say how far they got. */
+const stepTime = (copies, name) => partial(copies.filter(({ build_mode, stage, timings_sec }) => name in timings_sec || (name === "build"
+  ? stage !== "package" && !["overlay", "package"].includes(build_mode)
+  : !["package", "build", ...(name === "cleanup" ? ["start"] : [])].includes(stage)))
+  // The wait for another build has its own sum. Where it was not measured, it is still in here.
+  .map(({ timings_sec, queue_sec }) => name === "build" && Number.isFinite(timings_sec.build) ? Math.max(0, timings_sec.build - (queue_sec.build_lock ?? 0)) : timings_sec[name]));
 
 /** The commit of a change that counts at `until`: the last one of its branch by then. */
 const finalRevision = ({ head, commits, closed_at }, until) =>
@@ -192,12 +208,20 @@ export async function buildSeries({ pulls, attempts, tasks = null, corrections =
   for (const attempt of attempts) {
     if (time(attempt.started_at) > until) continue;
     const started = time(attempt.started_at);
-    const own = ordered.filter(({ number, branch, commits }) => attempt.pull ? attempt.pull === number : (attempt.branch && attempt.branch === branch)
-      || (attempt.head && commits.some(({ sha }) => sha === attempt.head)) || (/^[0-9a-f]{7,40}$/.test(attempt.branch ?? "") && commits.some(({ sha }) => sha.startsWith(attempt.branch))));
-    const pull = attempt.pull ? own[0] : own.find(({ closed_at }) => !closed_at || time(closed_at) >= started);
+    const elsewhere = ({ repository }) => attempt.repository && repository.toLowerCase() !== attempt.repository.toLowerCase();
+    const same = attempt.pull ? ordered.filter(({ number }) => number === attempt.pull) : ordered.filter(pull => !elsewhere(pull));
+    const isOpen = ({ closed_at }) => attempt.pull || !closed_at || time(closed_at) >= started;
+    const onBranch = attempt.pull ? same : same.filter(({ branch }) => attempt.branch && attempt.branch === branch);
+    // Pull requests that build on each other share commits, so only the branch can tell them apart.
+    const onCommit = same.filter(({ commits }) => commits.some(({ sha }) => sha === attempt.head
+      || (/^[0-9a-f]{7,40}$/.test(attempt.branch ?? "") && sha.startsWith(attempt.branch))));
+    const branchPull = onBranch.find(isOpen), fitting = branchPull ? [branchPull] : onCommit.filter(isOpen);
+    const pull = fitting.length === 1 ? fitting[0] : null;
+    const closed = onBranch[0] ?? onCommit[0];
     if (pull && assigned.has(pull.number)) assigned.get(pull.number).push(attempt);
-    else if (started >= since) others.push({ id: attempt.id, kind: attempt.kind, started_at: attempt.started_at, branch: attempt.branch, result: attempt.result,
-      reason: pull ? `#${pull.number} is not in the series` : own.length ? `#${own[0].number} was closed before` : "no pull request in this period" });
+    else if (started >= since || fitting.length > 1) others.push({ id: attempt.id, kind: attempt.kind, started_at: attempt.started_at, branch: attempt.branch, result: attempt.result,
+      reason: pull ? `#${pull.number} is not in the series` : fitting.length ? `fits ${fitting.map(({ number }) => `#${number}`).join(" and ")}, so a correction has to name one`
+        : closed ? `#${closed.number} was closed before` : ordered.length && ordered.every(elsewhere) ? `ran in ${attempt.repository}` : "no pull request in this period" });
   }
 
   const urls = new Map(ordered.map(({ url, number, created_at }) => [url, { number, created_at }]));
@@ -232,11 +256,18 @@ export async function buildSeries({ pulls, attempts, tasks = null, corrections =
     const fix = corrections.changes[number] ?? {};
 
     const signals = [
-      ...returns.filter(({ kind, at }) => kind === "regression" && time(at) >= time(merged_at)).map(({ at }) => ({ at, kind: "returned as a regression" })),
-      ...pulls.filter(later => later.number !== number && time(later.created_at) <= until && new RegExp(`\\bReverts (${pull.repository})?#${number}\\b`).test(later.body ?? ""))
-        .map(later => ({ at: later.created_at, kind: `reverted by #${later.number}` })),
-    ];
+      ...returns.filter(({ kind, at }) => kind === "regression" && time(at) >= time(merged_at)).map(({ at, clients }) => ({ at, clients, kind: "returned as a regression" })),
+      ...pulls.filter(later => later.number !== number && time(later.merged_at) <= until && new RegExp(`\\bReverts (${pull.repository})?#${number}\\b`).test(later.body ?? ""))
+        .map(later => ({ at: later.merged_at, clients: [], kind: `reverted by #${later.number}` })),
+    ].map(signal => {
+      const named = releases.filter(({ client }) => signal.clients.includes(client));
+      const late = (named.length ? named : releases).some(({ at, observed_until }) => time(signal.at) >= time(at) && time(signal.at) <= time(observed_until));
+      return { ...signal, late };
+    });
     const observed = releases.length > 0 && releases.every(({ observed_until }) => time(observed_until) <= until);
+    const late = fix.late_defects ?? (observed ? signals.filter(signal => signal.late).length : null);
+    // A defect found before the release is not late, but the tests may have missed it as well.
+    const open = signals.some(({ at }) => !releases.length || releases.some(({ observed_until }) => time(at) <= time(observed_until)));
     const rounds = fix.rounds ?? null;
     const human = {
       requests: requests.map(({ event: _, ...request }) => request),
@@ -245,12 +276,12 @@ export async function buildSeries({ pulls, attempts, tasks = null, corrections =
       rounds,
       time: rounds === 0 ? { minutes: 0, kind: "measured", source: fix.source ?? null }
         : { minutes: fix.minutes ?? null, kind: fix.minutes == null ? "unknown" : fix.minutes_kind, source: fix.source ?? null },
+      client: fix.client ?? null, reason: fix.reason ?? null, result: fix.result ?? null,
       why_not_needed: rounds ? null : fix.why_not_needed ?? (verified ? "change_test" : null),
       maintenance_minutes: fix.maintenance_human_min ?? null,
     };
     const checks = mine.filter(({ kind }) => kind === "check");
-    // A copy without a report has its time only as a whole.
-    const timing = name => partial(mine.filter(({ build_mode }) => name !== "build" || !["overlay", "package"].includes(build_mode)).flatMap(({ timings_sec, before_timings_sec }) => [timings_sec[name], ...(name in before_timings_sec ? [before_timings_sec[name]] : [])]));
+    const copies = mine.flatMap(attempt => attempt.copies);
     rows.push({
       number: index + 1, pr: url, title, branch, tasks: own.map(({ ref, uid }) => ({ ref, uid })), created_at,
       state: time(merged_at) <= until ? "merged" : time(closed_at) <= until ? "rejected" : "open",
@@ -263,22 +294,23 @@ export async function buildSeries({ pulls, attempts, tasks = null, corrections =
         .map(result => [result, mine.filter(attempt => attempt.result === result).length]).filter(([, value]) => value)),
       clients: { affected: [...new Set([...(delivery?.places ?? []), ...checks.flatMap(({ uncovered_areas }) => uncovered_areas.flatMap(area => ({ mobile: "phone", "desktop browser": "computer" })[area] ?? []))])].sort(),
         checked: mine.some(({ client }) => client) ? ["web"] : [] },
-      agent_sec: { build: timing("build"), start: timing("start"), tests: partial(mine.map(({ tests_sec }) => tests_sec)), cleanup: timing("cleanup"),
+      agent_sec: { build: stepTime(copies, "build"), start: stepTime(copies, "start"), tests: partial(mine.filter(({ copy_started }) => copy_started).map(({ tests_sec }) => tests_sec)), cleanup: stepTime(copies, "cleanup"),
         open_sessions: partial(mine.filter(({ kind }) => kind === "session").map(({ open_sec }) => open_sec)) },
-      waiting_sec: { build_lock: partial(mine.filter(({ build_mode }) => build_mode === "full_package").map(({ queue_sec }) => queue_sec.build_lock)),
-        session_slot: partial(checks.filter(({ ran_on }) => ran_on).map(({ queue_sec }) => queue_sec.session_slot)) },
+      waiting_sec: { build_lock: partial(copies.filter(({ build_mode }) => build_mode === "full_package").map(({ queue_sec }) => queue_sec.build_lock)),
+        session_slot: partial(checks.flatMap(attempt => attempt.copies).filter(({ ran_on }) => ran_on).map(({ queue_sec }) => queue_sec.session_slot)) },
       maintenance_agent_minutes: fix.maintenance_agent_min ?? null,
-      reruns: countReruns(mine), human,
+      reruns: countReruns(mine.filter(({ result }) => !["uncovered", "not_needed"].includes(result))), human,
       fixes: { reviewed_with_faults: tasks && own.length ? new Set(own.flatMap(task => [...task.faults.get(url) ?? []])).size : null,
         returns: Object.fromEntries(Object.entries(Object.groupBy(returns, ({ kind }) => kind)).map(([kind, items]) => [kind, items.length])) },
-      releases, late_defects: fix.late_defects ?? (observed ? signals.length : null), late_defect_signals: signals,
-      escaped_regression: fix.escaped_regression ?? (observed && !signals.length && fix.late_defects == null ? 0 : null),
+      releases, late_defects: late, late_defect_signals: signals,
+      escaped_regression: fix.escaped_regression ?? (late === 0 && !open ? 0 : null),
       note: fix.note ?? null,
     });
   }
 
-  const zero = rows.filter(({ human, escaped_regression }) => human.rounds_state === "confirmed_zero" && !escaped_regression).length;
-  const starts = rows.flatMap(row => row.attempts).filter(({ timings_sec }) => Number.isFinite(timings_sec.start));
+  const zero = rows.filter(({ human }) => human.rounds_state === "confirmed_zero");
+  const checkCopies = rows.flatMap(row => row.attempts).filter(({ kind }) => kind === "check").flatMap(({ copies }) => copies);
+  const starts = checkCopies.filter(({ timings_sec }) => Number.isFinite(timings_sec.start));
   const stats = values => {
     const sorted = values.toSorted((a, b) => a - b), n = sorted.length;
     const middle = n % 2 ? sorted[(n - 1) / 2] : (sorted[n / 2 - 1] + sorted[n / 2]) / 2;
@@ -289,9 +321,12 @@ export async function buildSeries({ pulls, attempts, tasks = null, corrections =
     tasks_read: tasks !== null, changes: rows, skipped, attempts_outside: others,
     possible_duplicates: attempts.filter(({ possible_duplicate }) => possible_duplicate).map(({ id }) => id),
     summary: {
-      tried: rows.filter(({ attempts: own }) => own.length).length,
+      tried: rows.filter(({ attempts: own }) => own.some(({ copy_started }) => copy_started)).length,
       change_test_on_final: rows.filter(({ change_test }) => change_test.result === "verified" && ["exact", "equivalent"].includes(change_test.revision_state)).length,
-      without_manual_check: { confirmed: zero, at_most: zero + rows.filter(({ human, escaped_regression }) => human.rounds_state === "no_request" && !escaped_regression).length },
+      without_manual_check: { confirmed: zero.filter(({ escaped_regression }) => escaped_regression === 0).length,
+        regression_unknown: zero.filter(({ escaped_regression }) => escaped_regression === null).length,
+        // Whatever is not known could still turn out to be zero.
+        at_most: rows.filter(({ human, escaped_regression }) => human.rounds_state !== "counted" && !escaped_regression).length },
       human_minutes: partial(rows.map(({ human }) => human.time.kind === "measured" ? human.time.minutes : null)),
       human_minutes_upper_bound: partial(rows.filter(({ human }) => human.time.kind === "upper_bound").map(({ human }) => human.time.minutes)).known,
       human_maintenance_minutes: partial(rows.map(({ human }) => human.maintenance_minutes)),
@@ -299,7 +334,7 @@ export async function buildSeries({ pulls, attempts, tasks = null, corrections =
         other: stats(starts.filter(({ cache }) => cache.image !== "hit").map(({ timings_sec }) => timings_sec.start)),
         on_host: stats(rows.flatMap(row => row.attempts).map(({ host_start_sec }) => host_start_sec).filter(Number.isFinite)) },
       builds: Object.fromEntries(["reused", "warm", "cold", null].map(kind => [kind ?? "unknown",
-        rows.flatMap(row => row.attempts).filter(({ kind: type, build_mode, cache }) => type === "check" && build_mode === "full_package" && cache.build === kind).length])),
+        checkCopies.filter(({ build_mode, cache }) => build_mode === "full_package" && cache.build === kind).length])),
       reruns: Object.fromEntries(Object.keys(countReruns([])).map(name => [name, sum(rows.map(({ reruns }) => reruns[name]))])),
     },
   };
@@ -315,7 +350,7 @@ export function formatSeries(series) {
     `From ${series.since}, observed until ${series.until}.${series.complete ? "" : ` The series is not full yet (${series.changes.length} of ${series.limit}).`}`
       + `${series.tasks_read ? "" : " Tasks were not read, so requests, reviews and releases are unknown."}`, "",
     `- Tried: ${summary.tried} of ${series.changes.length}. Own test passed on the final revision: ${summary.change_test_on_final}.`,
-    `- Without a manual check: ${summary.without_manual_check.confirmed} confirmed, at most ${summary.without_manual_check.at_most}.`,
+    `- Without a manual check: ${summary.without_manual_check.confirmed} confirmed, ${summary.without_manual_check.regression_unknown} more with an unknown regression, at most ${summary.without_manual_check.at_most}.`,
     `- Minutes of a person: ${part(summary.human_minutes)}. Their maintenance: ${part(summary.human_maintenance_minutes)}.`,
     `- Start with the image in place: ${starts(summary.start_sec.cached)}. Other or unknown: ${starts(summary.start_sec.other)}. Measured on the host only: ${starts(summary.start_sec.on_host)}.`,
     `- Builds: ${Object.entries(summary.builds).map(([name, value]) => `${name} ${value}`).join(", ")}.`,
@@ -327,7 +362,7 @@ export function formatSeries(series) {
     lines.push(`| ${[row.number, `[#${row.pr.split("/").at(-1)}](${row.pr}) ${row.tasks.map(({ ref }) => ref).join(", ")}`, row.state,
       Object.entries(row.results).map(([name, value]) => `${value} ${name}`).join(", ") || "none", `${row.last_attempt.result}, ${row.last_attempt.revision_state}`,
       `${row.change_test.result}, ${row.change_test.revision_state}`,
-      { confirmed_zero: "0 confirmed", counted: `${human.rounds} (${human.time.minutes ?? "?"} min)`, no_request: "no request", unknown: "unknown" }[human.rounds_state],
+      { confirmed_zero: "0 confirmed", counted: `${human.rounds} (${[`${human.time.minutes ?? "?"} min`, human.client, human.result].filter(Boolean).join(", ")})`, no_request: "no request", unknown: "unknown" }[human.rounds_state],
       human.requests.map(({ reason, clients, result }) => `${reason}${clients.length ? ` (${clients.join(", ")})` : ""}: ${result}`).join("; ") || "none found",
       row.fixes.reviewed_with_faults ?? "unknown", `${part(row.agent_sec.build)} / ${part(row.agent_sec.start)} / ${part(row.agent_sec.tests)}`,
       part(row.waiting_sec.build_lock), row.late_defects ?? "not known yet"].map(cell).join(" | ")} |`);

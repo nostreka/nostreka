@@ -4,14 +4,17 @@
 import { createHash, randomBytes } from "node:crypto";
 import { fail } from "../shared/seszat.mjs";
 import { EMPTY_SHA256 } from "./library-files.mjs";
+import { createLibraryTrash } from "./library-trash.mjs";
 import { MAX_INLINE_READ_BYTES } from "./space-files.mjs";
 
 const MAX_CHUNK_BYTES = 4 * 1024 * 1024;
 const text = (value, max) => typeof value === "string" && value.trim() && value.length <= max && !/\p{Cc}/u.test(value);
 const optional = value => value === undefined || value === null || text(value, 128);
 
-// `resolve(caller, space)` finds the Space the calling conversation means, by ID or name, among those it may use.
-export function createDeliveries(db, { rootId, lib, storage, resolve, changed }) {
+// `resolve(caller, space)` finds the Space the calling conversation means, by ID or name, among those it may use. It
+// also answers for a deleted conversation, whose files stay. `rootOf(caller)` names the main conversation, if known,
+// and `gone(caller)` tells that the conversation was deleted.
+export function createDeliveries(db, { rootId, lib, storage, resolve, rootOf = () => null, gone = () => false, changed }) {
   db.exec(`CREATE TABLE IF NOT EXISTS lib_deliveries (
     key TEXT PRIMARY KEY, threadId TEXT, uploadId TEXT UNIQUE NOT NULL, digest TEXT NOT NULL, input TEXT NOT NULL,
     spaceId TEXT NOT NULL, hostId TEXT NOT NULL, rootId TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'pending',
@@ -19,6 +22,10 @@ export function createDeliveries(db, { rootId, lib, storage, resolve, changed })
     CREATE TABLE IF NOT EXISTS lib_delivery_failures (
       key TEXT PRIMARY KEY, threadId TEXT NOT NULL, spaceId TEXT NOT NULL, reason TEXT NOT NULL);
     CREATE INDEX IF NOT EXISTS lib_delivery_items ON lib_deliveries(itemId) WHERE itemId IS NOT NULL`);
+  const columns = new Set(db.prepare("PRAGMA table_info(lib_deliveries)").all().map(column => column.name));
+  for (const name of ["root", "attachmentId"]) if (!columns.has(name)) db.exec(`ALTER TABLE lib_deliveries ADD COLUMN ${name} TEXT`);
+  db.exec(`CREATE INDEX IF NOT EXISTS lib_delivery_roots ON lib_deliveries(root) WHERE root IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS lib_delivery_attachments ON lib_deliveries(attachmentId) WHERE attachmentId IS NOT NULL`);
   const sql = db.createTagStore();
   const local = hostId => lib.spaceFiles.isLocalHost(hostId);
 
@@ -27,9 +34,11 @@ export function createDeliveries(db, { rootId, lib, storage, resolve, changed })
     const { library } = lib.spaceFiles;
     if (!local(hostId)) return storage.call(hostId, run);
     if (!library) fail(503, "The files library is not configured on this computer.");
-    return run({ libraryExpect: library.expect, libraryStore: library.store, libraryForget: library.forget, libraryTicket: library.ticket,
+    return run({ libraryExpect: library.expect, libraryStore: library.store, libraryForget: library.forget, libraryRemove: library.remove, libraryTicket: library.ticket,
       libraryRead: (ticket, range) => library.open(ticket, range) });
   }
+
+  const trash = createLibraryTrash(db, { lib, onStorage });
 
   // A storage host that needs an update or lost the upload is an outage. The computer keeps its copy and asks again.
   // A full disk is an answer, because the way back to the computer carries no error codes.
@@ -63,6 +72,8 @@ export function createDeliveries(db, { rootId, lib, storage, resolve, changed })
   function target(caller, { itemId, baseRevisionId }, spaceId) {
     if (!itemId) return reach(caller, spaceId) ? { spaceId } : { refused: noAccess() };
     const [current] = lib.versions("*", itemId);
+    // Nobody is left to decide about a change that a deleted conversation made to a deleted document.
+    if (!current && trash.find(itemId) && gone(caller)) return { refused: failed("deleted", "This document was deleted.") };
     if (!current || !reach(caller, current.spaceId)) return { refused: failed("missing", "This document is not available here.") };
     if (!current.stored) return { refused: failed("unsupported", "Save this as a new document.") };
     if (current.revisionId !== baseRevisionId) {
@@ -85,11 +96,16 @@ export function createDeliveries(db, { rootId, lib, storage, resolve, changed })
     if (row.state !== "pending") return failed("cancelled", "This delivery was cancelled.");
   }
 
+  const otherDelivery = (environmentId, attachmentId, key) =>
+    sql.get`SELECT * FROM lib_deliveries WHERE attachmentId=${attachmentId} AND key->>0=${environmentId} AND key<>${key}
+      AND state IN ('pending','confirmed') ORDER BY state LIMIT 1`;
+
   // A selected revision may no longer be the head. Bind the operation to it only after
   // checking both access and the bytes the conversation actually sent.
   function reuse(caller, p) {
     const key = keyOf(p);
-    const { reuseItemId: id, reuseRevisionId: revisionId, sha256, size } = p;
+    const { reuseItemId: id, reuseRevisionId: revisionId, sha256, size, attachmentId = null } = p;
+    if (attachmentId !== null && !text(attachmentId, 255)) fail(400, "Invalid attachment.");
     if (!text(id, 128) || !text(revisionId, 128) || p.itemId || p.baseRevisionId) fail(400, "Invalid revision.");
     const digest = createHash("sha256").update(JSON.stringify(["reuse", id, revisionId, sha256, size])).digest("hex");
     const row = find(key);
@@ -98,23 +114,34 @@ export function createDeliveries(db, { rootId, lib, storage, resolve, changed })
         return failed("reused", "This operation ID was already used for something else.");
       return settled(row, caller);
     }
+    if (attachmentId && lib.fileHidden(caller.environmentId, attachmentId)) return failed("deleted", "This file was deleted.");
+    const twin = attachmentId && otherDelivery(caller.environmentId, attachmentId, key);
+    if (twin && (twin.itemId !== id || twin.revisionId !== revisionId))
+      return failed("reused", "This attachment is already bound to another delivery.");
     const space = choose(caller, p.space);
     if (!space) return noAccess();
     const entry = lib.versions(space.id, id).find(v => v.revisionId === revisionId && v.spaceId === space.id);
     if (!entry?.stored || entry.sha256 !== sha256 || entry.size !== size)
       return failed("missing", "This file does not match an available version here.");
+    return recordVersion(caller, key, digest, attachmentId, entry);
+  }
+
+  // An existing version still needs a receipt for this operation. The attachment and
+  // its source conversation count when the person later chooses what to delete.
+  function recordVersion(caller, key, digest, attachmentId, entry) {
     const { hostId, rootId } = entry.stored;
-    sql.run`INSERT INTO lib_deliveries(key, threadId, uploadId, digest, input, spaceId, hostId, rootId, state, createdAt, itemId, revisionId, version)
-      VALUES (${key}, ${caller.threadId}, ${randomBytes(32).toString("base64url")}, ${digest}, '{}', ${space.id}, ${hostId}, ${rootId},
-        'confirmed', ${new Date().toISOString()}, ${id}, ${revisionId}, ${entry.version})`;
+    const input = JSON.stringify({ sha256: entry.sha256, size: entry.size });
+    sql.run`INSERT INTO lib_deliveries(key, root, attachmentId, threadId, uploadId, digest, input, spaceId, hostId, rootId, state, createdAt, itemId, revisionId, version)
+      VALUES (${key}, ${rootOf(caller)}, ${attachmentId}, ${caller.threadId}, ${randomBytes(32).toString("base64url")}, ${digest}, ${input},
+        ${entry.spaceId}, ${hostId}, ${rootId}, 'confirmed', ${new Date().toISOString()}, ${entry.id}, ${entry.revisionId}, ${entry.version})`;
     return confirmed(find(key), caller);
   }
 
   async function begin(caller, p) {
     const key = keyOf(p);
-    const { space, name, mime, size, sha256, itemId = null, baseRevisionId = null } = p;
+    const { space, name, mime, size, sha256, itemId = null, baseRevisionId = null, attachmentId = null } = p;
     if (!text(name, 255) || /[/\\]/.test(name) || !text(mime, 255) || !Number.isSafeInteger(size) || size < 0 ||
-        typeof sha256 !== "string" || !/^[a-f0-9]{64}$/.test(sha256) || (size === 0 && sha256 !== EMPTY_SHA256) || ![itemId, baseRevisionId].every(optional) ||
+        typeof sha256 !== "string" || !/^[a-f0-9]{64}$/.test(sha256) || (size === 0 && sha256 !== EMPTY_SHA256) || ![itemId, baseRevisionId].every(optional) || !(attachmentId === null || text(attachmentId, 255)) ||
         (space !== undefined && space !== null && !text(space, 255))) fail(400, "Invalid delivery.");
     if (!itemId !== !baseRevisionId) fail(400, "Name both the document and the version you changed, or neither for a new document.");
     const input = { name, mime, size, sha256, itemId, baseRevisionId };
@@ -125,14 +152,26 @@ export function createDeliveries(db, { rootId, lib, storage, resolve, changed })
     }
     const done = row && settled(row, caller);
     if (done) return done;
+    if (attachmentId !== null) {
+      if (lib.fileHidden(p.environmentId, attachmentId)) return failed("deleted", "This file was deleted.");
+      // One attachment is one document, whichever way it was handed over first.
+      const twin = otherDelivery(caller.environmentId, attachmentId, key);
+      if (twin?.state === "confirmed") {
+        const receipt = confirmed(twin, caller);
+        if (receipt.state !== "confirmed") return receipt;
+        if (receipt.sha256 !== sha256 || receipt.size !== size) return failed("reused", "This attachment has different content.");
+        return recordVersion(caller, key, digest, attachmentId, lib.item(receipt.fileRef.spaceId, twin.itemId, twin.revisionId));
+      }
+      if (twin) fail(503, "This file is already on its way.");
+    }
     const chosen = row ? { id: row.spaceId } : choose(caller, space);
     if (!chosen) return noAccess();
     const { refused, spaceId } = target(caller, input, chosen.id);
     if (refused) return refused;
     if (!row) {
       const { storageHostId } = lib.spaceFiles.effectiveBinding(lib.space(spaceId));
-      sql.run`INSERT INTO lib_deliveries(key, threadId, uploadId, digest, input, spaceId, hostId, rootId, createdAt)
-        VALUES (${key}, ${caller.threadId}, ${randomBytes(32).toString("base64url")}, ${digest}, ${JSON.stringify(input)}, ${spaceId}, ${storageHostId}, ${rootId}, ${new Date().toISOString()})`;
+      sql.run`INSERT INTO lib_deliveries(key, root, attachmentId, threadId, uploadId, digest, input, spaceId, hostId, rootId, createdAt)
+        VALUES (${key}, ${rootOf(caller)}, ${attachmentId}, ${caller.threadId}, ${randomBytes(32).toString("base64url")}, ${digest}, ${JSON.stringify(input)}, ${spaceId}, ${storageHostId}, ${rootId}, ${new Date().toISOString()})`;
       row = find(key);
     }
     const { uploadId, hostId } = row;
@@ -161,6 +200,7 @@ export function createDeliveries(db, { rootId, lib, storage, resolve, changed })
   async function commit(caller, p) {
     const row = mine(caller, p);
     const input = JSON.parse(row.input);
+    const root = row.root ?? rootOf(caller);
     const early = settled(row, caller) ?? target(caller, input, row.spaceId).refused;
     if (early) return early;
     const { stored, offset, damaged, full } = await delivered(row.hostId, client => client.libraryStore(row.uploadId));
@@ -181,7 +221,7 @@ export function createDeliveries(db, { rootId, lib, storage, resolve, changed })
         entry = lib.deliver(spaceId, { ...(current && { id: current.id, baseRevisionId: current.revisionId }), saveKey: "delivery:" + row.key,
           name: input.name, mime: input.mime, sha256: input.sha256, size: input.size, version: last + 1, stored: { hostId: row.hostId, rootId: row.rootId } });
       }
-      sql.run`UPDATE lib_deliveries SET state='confirmed', itemId=${entry.id}, revisionId=${entry.revisionId}, version=${entry.version} WHERE key=${row.key}`;
+      sql.run`UPDATE lib_deliveries SET state='confirmed', root=${root}, itemId=${entry.id}, revisionId=${entry.revisionId}, version=${entry.version} WHERE key=${row.key}`;
       return confirmed(find(row.key), caller);
     });
     if (result.state === "confirmed") changed?.();
@@ -220,6 +260,8 @@ export function createDeliveries(db, { rootId, lib, storage, resolve, changed })
   async function read(caller, p) {
     const { name, mime, size, sha256, stored: { hostId, rootId } } = version(caller, p);
     const about = { name, mime, size, sha256 };
+    // Another conversation that opened this version may rely on it.
+    trash.used(p.itemId, rootOf(caller) ?? JSON.stringify([caller.environmentId, caller.threadId]));
     if (local(hostId)) return { ...about, home: true };
     const { ticket } = await onStorage(hostId, client => client.libraryTicket(rootId, sha256));
     version(caller, p);
@@ -269,7 +311,8 @@ export function createDeliveries(db, { rootId, lib, storage, resolve, changed })
 
   const operations = { reuse, begin, chunk, commit, cancel, read, readChunk };
   return {
-    bytes, sweep,
+    bytes, trash,
+    sweep: () => Promise.all([sweep(), trash.sweep()]),
     // Refresh a worker receipt after Tet cached its report while the upload was still pending.
     receipt(worker, spaceId, file) {
       const operationId = file.delivery?.operationId;
@@ -288,7 +331,7 @@ export function createDeliveries(db, { rootId, lib, storage, resolve, changed })
     async call(p) {
       if (!Object.hasOwn(operations, p.op)) fail(400, "Unknown delivery operation.");
       const caller = { environmentId: p.environmentId, threadId: p.threadId ?? null,
-        parentThreadId: p.parentThreadId ?? null, messageId: p.messageId ?? null };
+        parentThreadId: p.parentThreadId ?? null, messageId: p.messageId ?? null, spaceId: p.spaceId ?? null };
       const answer = await operations[p.op](caller, p);
       if (["begin", "commit", "reuse", "cancel"].includes(p.op)) rememberFailure(caller, p, answer);
       return answer;

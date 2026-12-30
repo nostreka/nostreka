@@ -523,6 +523,29 @@ test("unused backup files are removed only when neither home snapshot nor export
   assert.equal((await run()).error, null);
   assert.deepEqual(storedFiles(), [keepSha, threadOnlySha].sort());
 
+  // A file deleted from the library leaves the export although its conversation did not change, and returns with it.
+  const deletedFile = { environmentId: "work", attachmentId: "att-thread", sha256: threadOnlySha };
+  const filesOf = () => JSON.parse(fs.readFileSync(join(root, "threads", fs.readdirSync(join(root, "threads"))[0]), "utf8")).messages[0].files.map(file => [file.id, file.missing, file.sha256]);
+  lib.hideFile(deletedFile);
+  assert.equal((await run()).error, null);
+  assert.deepEqual(filesOf(), [["att-keep", undefined, keepSha], ["att-thread", true, undefined]]);
+  assert.deepEqual(storedFiles(), [keepSha]);
+  lib.showFile(deletedFile);
+  assert.equal((await run()).error, null);
+  assert.deepEqual(filesOf(), [["att-keep", undefined, keepSha], ["att-thread", undefined, threadOnlySha]]);
+  // While a delivered version with this content is kept, also in the trash, removing its last conversation leaves it.
+  const version = lib.deliver("personal", { saveKey: "delivery:1", name: "thread.bin", mime: "a/b", sha256: threadOnlySha, size: threadOnlyBytes.length, version: 1, stored: { hostId: "nas", rootId: "library" } });
+  db.prepare("UPDATE lib_revisions SET spaceId=NULL WHERE id=?").run(version.id);
+  nextDay();
+  lib.hideFile(deletedFile);
+  assert.equal((await run()).error, null);
+  assert.deepEqual(filesOf()[1], ["att-thread", true, undefined]);
+  assert.deepEqual(storedFiles(), [keepSha, threadOnlySha].sort());
+  db.prepare("DELETE FROM lib_revisions WHERE id=?").run(version.id);
+  lib.showFile(deletedFile);
+  nextDay();
+  assert.equal((await run()).error, null);
+
   // Older storage hosts without `pruneBackup` do not break backups.
   threadUpdatedAt = "2026-12-01T13:00:00.000Z";
   threadMessages = [

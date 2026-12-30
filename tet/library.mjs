@@ -463,6 +463,16 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
 
   const removed = ref => sql.get`SELECT 1 FROM lib_removed WHERE key=${json(ref)}`;
   const rememberRemoval = ref => sql.run`INSERT OR IGNORE INTO lib_removed VALUES (${json(ref)})`;
+  // A file deleted from the library by its attachment ID, in every message and fork that shows it. The content hash lets
+  // the backup find the conversations it is in.
+  const hiddenKey = ({ environmentId, attachmentId, sha256 }) => json({ source: 'seszat', environmentId, fileId: attachmentId, sha256 });
+  const hideFile = file => sql.run`INSERT OR IGNORE INTO lib_removed VALUES (${hiddenKey(file)})`;
+  const showFile = file => sql.run`DELETE FROM lib_removed WHERE key=${hiddenKey(file)}`;
+  // Without a computer it asks for a copy that Tet keeps, which has only the ID.
+  const fileHidden = (environmentId, fileId) => Boolean(sql.get`SELECT 1 FROM lib_removed WHERE key->>'fileId'=${fileId}
+    AND key->>'threadId' IS NULL AND (${environmentId} IS NULL OR key->>'environmentId'=${environmentId})`);
+  const hiddenFiles = () => sql.all`SELECT key FROM lib_removed WHERE key->>'fileId' IS NOT NULL AND key->>'threadId' IS NULL`
+    .map(row => JSON.parse(row.key));
   const allowed = (s, target) => Boolean(valid(s) && target &&
     sql.get`SELECT 1 FROM lib_access WHERE reader=${s} AND source=${target}`);
 
@@ -470,7 +480,7 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
     const thread = threadRef(ref);
     const at = original(ref);
     if (removed(thread) || (at.messageId && removed({ ...thread, messageId: at.messageId }))
-      || (at.fileId && removed(at))) return null;
+      || (at.fileId && (removed(at) || (thread.source === 'seszat' && fileHidden(thread.environmentId, at.fileId))))) return null;
     const source = sourceThread(thread, removed);
     // A reserved ID may not be listed yet. Only a verified root can
     // inherit Personal, and a known foreign thread cannot use an old binding.
@@ -483,6 +493,8 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
     }
     return row?.spaceId ?? (thread.source === 'seszat' ? 'personal' : null);
   }
+  // Where the person last kept a conversation, also after it was deleted.
+  const savedSpaceOf = ref => sql.get`SELECT spaceId FROM lib_threads WHERE key=${json(threadRef(ref))}`?.spaceId ?? null;
   const canRead = (s, ref) => allowed(s, spaceOf(ref));
   // The computer of a thread that names only itself, when exactly one has it.
   function environmentOf(threadId) {
@@ -1486,7 +1498,7 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
     return { space: space(id), status: storageStatus(id, { all: true }) };
   }
 
-  return { spaces, space, allSpaces, assignments, lookupOff, setLookupOff, lookupsOff, reserveHandoff, finishHandoff, moveContinuation, handoffs, linkProjects, renameProject, createSpace, updateSpace, spaceDeletePreview, deleteSpace, move, assign, keep, unplaced, place, spaceOf, environmentOf, canRead, canReadRestored, page,
+  return { spaces, space, allSpaces, assignments, lookupOff, setLookupOff, lookupsOff, reserveHandoff, finishHandoff, moveContinuation, handoffs, linkProjects, renameProject, createSpace, updateSpace, spaceDeletePreview, deleteSpace, move, assign, keep, unplaced, place, spaceOf, savedSpaceOf, hideFile, showFile, fileHidden, hiddenFiles, environmentOf, canRead, canReadRestored, page,
     continuation, linkContinuation, importConversation, inventory, remove, threads, open, file, fileSize,
     search, readHit, items, item, reference, documents, versions, versionHistory, note, save, deliver, undo, atomic,
     spaceFiles, reconcileSpaceFiles, storageBindings, storageStatus, setDefaultStorage, setSpaceStorage, recreateSpaceFolder, uncreatedSpaces, markSpaceFolderCreated };

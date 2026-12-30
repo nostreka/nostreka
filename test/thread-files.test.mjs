@@ -1,0 +1,146 @@
+// SPDX-License-Identifier: MPL-2.0
+// Deleting conversations on the real Tet home, with a stand-in for the computers that hold them.
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { once } from "node:events";
+import fs from "node:fs";
+import { createServer } from "node:http";
+import { registerHooks } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
+
+const rows = globalThis.threadFilesRows = {};
+registerHooks({ resolve: (name, context, next) => name === "@seszat/sdk" && context.parentURL.endsWith("/shared/seszat.mjs")
+  ? { shortCircuit: true, url: "data:text/javascript," + encodeURIComponent(`
+    export function createSeszatClient({ expectedEnvironmentId: environmentId }) {
+      const state = { phase: "connected", environmentId, generation: 1, serverConfig: { environment: { capabilities: {} }, providers: [], settings: {} } };
+      return { async connect() {}, async reconnect() {}, async close() {}, async getState() { return state; },
+        async *subscribeState(signal) { yield state; await new Promise(resolve => signal.addEventListener("abort", resolve)); },
+        async rpc() { throw new Error("Not in this test."); },
+        threads: { async list() { return structuredClone(globalThis.threadFilesRows[environmentId]); }, async *subscribeList() {}, async *subscribe() {} } };
+    }`) } : next(name, context) });
+const { createHome } = await import("../build/seszat/tet/service.mjs");
+const { createAgentFilesBackend, handleAgentFilesHttp } = await import("../build/seszat/shared/agent-files.mjs");
+const { createDeliveryOutbox } = await import("../build/seszat/shared/delivery-outbox.mjs");
+
+const thread = (id, lineage = {}) => ({ id, title: id, createdAt: "2026-12-01T10:00:00Z", updatedAt: "2026-12-01T10:00:00Z", modelSelection: {},
+  lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: id, ...lineage } });
+const until = async check => { for (let i = 0; i < 800; i++) { const value = await check(); if (value) return value; await delay(10); } assert.fail("Timed out."); };
+
+async function world(t) {
+  const dir = fs.mkdtempSync(join(tmpdir(), "nostreka-thread-files-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  for (const name of ["Library", "tet"]) fs.mkdirSync(join(dir, name));
+  rows.home = [];
+  rows.laptop = [thread("talk"), thread("child", { parentThreadId: "talk", relationshipToParent: "subagent", rootThreadId: "talk" }),
+    thread("grandchild", { parentThreadId: "child", relationshipToParent: "subagent", rootThreadId: "talk" }), thread("other")];
+  const host = environmentId => ({ environmentId, name: environmentId, url: "http://127.0.0.1:1", auth: { type: "bearer", token: "x" } });
+  const home = createHome(join(dir, "tet/tet.sqlite"), { owner: "local:home", homeEnvironmentId: "home", library: { rootId: "library" },
+    libraryRoots: [{ id: "library", path: join(dir, "Library"), stagingDir: join(dir, "staging") }], hosts: [host("home"), host("laptop")] }, () => {});
+  t.after(() => home.close());
+  const call = (method, params = {}, space = "personal") => home.call(method, space, params, t.signal, true);
+  const link = { away: false };
+  const outbox = createDeliveryOutbox({ dir: join(dir, "outbox"), storage: async () => assert.fail("The home stores these files."), firstRetryMs: 5,
+    home: (params, signal) => { if (link.away) throw Object.assign(new Error("Offline."), { status: 503 }); return home.call("spaceFilesDelivery", "personal", { ...params, environmentId: "laptop" }, signal ?? t.signal, true); } });
+  t.after(() => outbox.close());
+  const deliver = async (id, threadId, body, input = {}, parentThreadId) => {
+    const caller = { threadId, parentThreadId };
+    await outbox.capture("operation-" + id, { name: id + ".pdf", mime: "application/pdf", ...input }, caller, [Buffer.from(body)]);
+    return until(async () => { const status = await outbox.status("operation-" + id, caller); return status.state !== "pending" && status; });
+  };
+  const ref = threadId => ({ source: "seszat", environmentId: "laptop", threadId });
+  await until(() => call("threadFiles", { ref: ref("talk") }).then(() => true, error => { if (error.status !== 503) throw error; }));
+  const remove = (...ids) => { rows.laptop = rows.laptop.filter(row => !ids.includes(row.id)); };
+  const names = async (space = "personal") => (await call("library", {}, space)).map(row => row.title).sort();
+  return { dir, home, call, link, outbox, deliver, ref, remove, names };
+}
+const secret = async w => {
+  const space = await w.call("createSpace", { name: "Secret" });
+  await w.call("editSpace", { ...space, seesOthers: false, visibleToOthers: false }, space.id);
+  w.home.db.prepare("INSERT OR REPLACE INTO lib_threads(key, spaceId, placedBy) VALUES (?, ?, 'person')").run(JSON.stringify(w.ref("talk")), space.id);
+  return space.id;
+};
+
+test("the person reviews a conversation's files, deletes it and takes along only those files", async t => {
+  const w = await world(t);
+  await w.deliver("one", "talk", "1");
+  await w.deliver("sub", "child", "2", {}, "talk");
+  await w.deliver("elsewhere", "other", "3");
+  const review = await w.call("threadFiles", { ref: w.ref("talk") });
+  assert.deepEqual([review.files.map(file => file.name).sort(), review.kept], [["one.pdf", "sub.pdf"], 0]);
+  // Nothing goes while the conversation is there, and a subagent is no conversation of its own.
+  await assert.rejects(w.call("deleteThreadFiles", { ref: w.ref("talk"), ...review }), { status: 409 });
+  await assert.rejects(w.call("threadFiles", { ref: w.ref("child") }), { status: 404 });
+  await assert.rejects(w.home.call("threadFiles", "personal", { ref: w.ref("talk") }, t.signal, false), { status: 403 });
+  // A client without this step only deletes the conversation.
+  w.remove("talk", "child", "grandchild");
+  assert.deepEqual(await w.names(), ["elsewhere.pdf", "one.pdf", "sub.pdf"]);
+  assert.deepEqual(await w.call("deleteThreadFiles", { ref: w.ref("talk"), ...review }), { deleted: 2, kept: 0 });
+  assert.deepEqual(await w.names(), ["elsewhere.pdf"]);
+  const trash = await w.call("deletedFiles");
+  assert.deepEqual(trash.map(file => file.name).sort(), ["one.pdf", "sub.pdf"]);
+  await w.call("restoreFile", { id: trash.find(file => file.name === "one.pdf").id });
+  await w.call("purgeFile", { id: trash.find(file => file.name === "sub.pdf").id });
+  assert.deepEqual(await w.names(), ["elsewhere.pdf", "one.pdf"]);
+  await until(() => fs.readdirSync(join(w.dir, "Library/files")).length === 2);
+});
+
+test("a live fork, also of a deleted fork, keeps the files of the conversation it came from", async t => {
+  const w = await world(t);
+  await w.deliver("one", "talk", "1");
+  const fork = (id, parentThreadId) => thread(id, { parentThreadId, relationshipToParent: "fork", rootThreadId: "talk" });
+  const review = await w.call("threadFiles", { ref: w.ref("talk") });
+  rows.laptop.push(fork("fork", "talk"), fork("fork-2", "fork"));
+  assert.deepEqual(await w.call("threadFiles", { ref: w.ref("talk") }), { files: [], pending: [], kept: 1 });
+  w.remove("talk", "child", "grandchild", "fork");
+  assert.deepEqual(await w.call("deleteThreadFiles", { ref: w.ref("talk"), ...review }), { deleted: 0, kept: 1 });
+  w.remove("fork-2");
+  assert.deepEqual(await w.call("deleteThreadFiles", { ref: w.ref("talk"), ...review }), { deleted: 1, kept: 0 });
+});
+
+test("files of a conversation deleted before they arrived stay in its Space and out of the others", async t => {
+  const w = await world(t), space = await secret(w);
+  // Handed over while the home could still tell the Space, and once more while it could not.
+  await w.deliver("first", "talk", "1");
+  const review = await w.call("threadFiles", { ref: w.ref("talk") });
+  w.link.away = true;
+  await w.outbox.capture("operation-late", { name: "late.pdf", mime: "a/b" }, { threadId: "talk" }, [Buffer.from("2")]);
+  await w.outbox.capture("operation-nested", { name: "nested.pdf", mime: "a/b" }, { threadId: "grandchild", parentThreadId: "child" }, [Buffer.from("3")]);
+  w.remove("talk", "child", "grandchild");
+  await w.call("threadFiles", { ref: w.ref("other") });
+  w.link.away = false;
+  await w.outbox.wake();
+  await until(async () => (await w.names(space)).length === 2);
+  assert.deepEqual([await w.names(space), await w.names()], [["first.pdf", "late.pdf"], []]);
+  assert.deepEqual(await w.call("deleteThreadFiles", { ref: w.ref("talk"), ...review }), { deleted: 1, kept: 0 });
+  assert.deepEqual(await w.names(space), ["late.pdf"]);
+  // Nothing says any more which conversation the nested subagent worked for, so its file waits instead of leaking.
+  const nested = await until(async () => { const [entry] = await w.outbox.list({ threadId: "grandchild" }); return !entry || entry.state !== "pending" ? { entry } : null; });
+  assert.ok(!nested.entry || nested.entry.reason === "access", JSON.stringify(nested));
+  assert.deepEqual(await w.names(), []);
+});
+
+test("Seszat hands over an attachment before deleting it and learns which ones the person deleted", async t => {
+  const w = await world(t);
+  const backend = createAgentFilesBackend({ deliveries: w.outbox, storage: async () => {}, callHome: async () => {} });
+  const server = createServer((request, response) => void handleAgentFilesHttp(request, response, backend, {})).listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => server.close());
+  const ask = (path, init) => fetch(`http://127.0.0.1:${server.address().port}/v1/attachments${path}`, { ...init, headers: { "x-seszat-thread-id": "talk" } });
+  const query = new URLSearchParams({ name: "Zażółć.pdf", mime: "application/pdf" });
+  const put = () => ask(`/talk-1-pdf?${query}`, { method: "PUT", body: "photo" });
+  w.link.away = true;
+  assert.equal((await put()).status, 404);
+  w.link.away = false;
+  w.remove("talk", "child", "grandchild");
+  for (let i = 0; i < 2; i++) assert.deepEqual(await (await put()).json(), { kept: true });
+  await until(async () => (await w.names()).length);
+  const [{ id, revisionId }] = await w.call("library");
+  assert.deepEqual(await (await ask("")).json(), { removed: [] });
+  await w.call("deleteFile", { id, revisionId });
+  assert.deepEqual(await (await ask("")).json(), { removed: ["talk-1-pdf"] });
+  assert.equal((await ask("", { method: "PUT", body: "x" })).status, 405);
+  assert.equal(createHash("sha256").update("photo").digest("hex"), fs.readdirSync(join(w.dir, "Library/files"))[0]);
+});

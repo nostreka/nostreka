@@ -77,6 +77,8 @@ test("MCP lookup_context forwards trusted caller metadata, refuses non-owner tur
   const handleGuidance = guidanceGrant({
     homeEnvironmentId: "home-env",
     async guidance({ method, spaceId, params }) {
+      // The bridge asks once by itself whether the home keeps files.
+      if (method === "spaceFilesDelivery") return { status: 200, data: { value: { enabled: false } } };
       received.push({ method, spaceId, params });
       if (method !== "agentLookupContext") return { status: 403, data: { error: "Unexpected method." } };
       return {

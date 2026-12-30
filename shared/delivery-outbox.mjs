@@ -11,7 +11,7 @@ const CHUNK_BYTES = 2 * 1024 * 1024;
 const PARALLEL = 3;
 const FIRST_RETRY_MS = 5_000;
 const LAST_RETRY_MS = 5 * 60_000;
-const INPUT = ["space", "name", "mime", "itemId", "baseRevisionId", "reuseItemId", "reuseRevisionId"];
+const INPUT = ["space", "name", "mime", "itemId", "baseRevisionId", "reuseItemId", "reuseRevisionId", "attachmentId"];
 
 async function digestFile(path) {
   const hash = createHash("sha256");
@@ -78,11 +78,13 @@ export function createDeliveryOutbox({ dir, home, storage, firstRetryMs = FIRST_
     }
   }
 
-  // Remembered on disk, so that a file can also be handed over while the home is away.
-  async function support(signal) {
+  // Remembered on disk, so that a file can also be handed over while the home is away. The home also tells the
+  // conversation's Space, which counts if the conversation is deleted before the file arrives there.
+  async function support(signal, caller) {
     await (ready ??= load());
     try {
-      const { enabled } = await home({ op: "support" }, signal);
+      const { enabled, spaceId } = await home({ op: "support", ...caller }, signal);
+      if (caller) caller.spaceId = spaceId ?? null;
       if (enabled === supported) return supported;
       supported = enabled === true;
       if (supported) {
@@ -120,7 +122,8 @@ export function createDeliveryOutbox({ dir, home, storage, firstRetryMs = FIRST_
   // Resolves once the bytes and the request are on this computer's disk. That is still only `pending`.
   async function capture(id, input, caller, stream, { size: declared = null, signal } = {}) {
     if (typeof id !== "string" || !/^[\w-]{8,128}$/.test(id)) fail(400, "Invalid operation ID.");
-    if (!await support(signal)) fail(404, "Files from conversations are not kept here yet.");
+    const sender = { threadId: caller?.threadId ?? null, parentThreadId: caller?.parentThreadId ?? null, messageId: input.messageId ?? null };
+    if (!await support(signal, sender)) fail(404, "Files from conversations are not kept here yet.");
     const wanted = Object.fromEntries(INPUT.map(key => [key, input[key] ?? null]));
     if (!wanted.reuseItemId !== !wanted.reuseRevisionId || (wanted.reuseItemId && wanted.itemId))
       fail(400, "Choose an existing version or publish a change.");
@@ -144,11 +147,11 @@ export function createDeliveryOutbox({ dir, home, storage, firstRetryMs = FIRST_
           if (declared !== null && declared !== size) fail(400, "The file did not arrive whole.");
           await file.sync();
         } finally { await file.close(); }
-        const record = { operationId: id, input: wanted, caller: { threadId: caller?.threadId ?? null, parentThreadId: caller?.parentThreadId ?? null, messageId: input.messageId ?? null },
+        const record = { operationId: id, input: wanted, caller: sender,
           sha256: hash.digest("hex"), size };
         const earlier = entries.get(id)?.record ?? await readRecord(join(doneDir, id + ".json"));
         if (earlier) {
-          const same = ({ input, caller: { threadId }, sha256 }) => JSON.stringify([INPUT.map(key => input[key]), threadId, sha256]);
+          const same = ({ input, caller: { threadId }, sha256 }) => JSON.stringify([INPUT.map(key => input[key] ?? null), threadId, sha256]);
           if (same(earlier) !== same(record)) fail(409, "This operation ID was already used for something else.");
           return await present(earlier, caller, signal);
         }
@@ -159,6 +162,17 @@ export function createDeliveryOutbox({ dir, home, storage, firstRetryMs = FIRST_
         return about(record);
       } finally { await drop(temp); }
     }));
+  }
+
+  // Seszat hands over an attachment before it deletes it with its conversation. One that is already here, or was
+  // delivered from here before, needs nothing.
+  async function keep(attachmentId, { name, mime }, caller, stream, options) {
+    if (typeof attachmentId !== "string" || !/^[\w-]{1,255}$/.test(attachmentId)) fail(400, "Invalid attachment.");
+    await (ready ??= load());
+    const id = "attachment-" + createHash("sha256").update(attachmentId).digest("hex").slice(0, 40);
+    const waiting = [...entries.values()].some(({ record }) => record.input.attachmentId === attachmentId);
+    if (!waiting && !await readRecord(join(doneDir, id + ".json"))) await capture(id, { name, mime, attachmentId }, caller, stream, options);
+    return { kept: true };
   }
 
   // The home tells in its answer that a disk is full. A storage host tells it with an error code.
@@ -251,7 +265,8 @@ export function createDeliveryOutbox({ dir, home, storage, firstRetryMs = FIRST_
 
   // Call it when the home or a storage host comes back.
   async function wake() {
-    await (ready ??= load());
+    // Seszat reads the remembered answer before it deletes attachments, also when nothing was handed over yet.
+    await support();
     if (stop.signal.aborted) return;
     for (const entry of entries.values()) {
       clearTimeout(entry.timer);
@@ -291,7 +306,12 @@ export function createDeliveryOutbox({ dir, home, storage, firstRetryMs = FIRST_
   }
 
   return {
-    support, capture, status, retry, cancel, wake,
+    support, capture, keep, status, retry, cancel, wake,
+    // Attachments that the person deleted from the library since, under the IDs they have on this computer.
+    async removed(signal) {
+      if (!await support(signal)) return [];
+      return (await home({ op: "removed" }, signal)).attachmentIds;
+    },
     async list(caller) {
       await (ready ??= load());
       return [...entries.values()].filter(({ record }) => owns(record, caller)).map(({ record }) => about(record));

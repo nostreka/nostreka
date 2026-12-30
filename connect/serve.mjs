@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
+import { existsSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { run } from "@seszat/server/dist/bin.mjs";
 
 // Only the optional extension is fallible here. Never retry server startup.
@@ -17,6 +19,10 @@ try {
     import("./dev-links.mjs"), import("../shared/bridge.mjs")]);
   const bridge = process.env.NOSTREKA_LOCAL_TASKS_FILE;
   const deliveries = file ? bridge : home + "/userdata/secrets/tet/deliveries-local.json";
+  const service = () => {
+    const { origin: url, preferencesToken: token } = deliveries && readPrivateBridgeFile(deliveries) || {};
+    return url && token ? { url, token } : undefined;
+  };
   host = {
     ...(file && { ...peerHost(home, "http://127.0.0.1:" + arg("--port"), file),
       devLinks: context => devLinks(file, context) }),
@@ -25,10 +31,9 @@ try {
       const { origin: url, token } = deliveries && readPrivateBridgeFile(deliveries) || {};
       return url && token && { url, token };
     },
-    settingsService() {
-      const { origin: url, preferencesToken: token } = bridge && readPrivateBridgeFile(bridge) || {};
-      return url && token && { url, token };
-    } };
+    ...(bridge && { settingsService: service }),
+    // Set beside the bridge's file while the home keeps files from conversations.
+    attachmentKeeper: () => deliveries && existsSync(join(dirname(deliveries), "deliveries/enabled")) ? { service: service() } : undefined };
 } catch {
   console.error("Starting Seszat without Connect links.");
 }

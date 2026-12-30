@@ -423,7 +423,7 @@ export function taskBoard({ keyed, openTask, newTask, place }) {
     const update = () => {
       const { length } = changesFor(rows, set).changes;
       save.disabled = !length;
-      count.textContent = length ? t(`Changes ${length} of ${countOf(rows.length)}`, `Zmiany w ${length} z ${rows.length} zadań`) : "";
+      count.textContent = length ? t(`Changes ${length} of ${countOf(rows.length)}`, `Zmiany w ${length} z ${rows.length} ${rows.length === 1 ? "zadania" : "zadań"}`) : "";
     };
     const names = el("details", "", el("summary", "", countOf(rows.length)), ...rows.map(task => el("small", "", task.title)));
     const box = dialog(t("Edit tasks", "Edytuj zadania"), names, settingsForm(before, (key, value) => { set[key] = value; update(); }),

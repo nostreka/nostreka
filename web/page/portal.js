@@ -4,7 +4,7 @@ import { browserName, device, leaveDevice } from "./device.js";
 import { browserSlot, choices, claimTemporaryTab, defaultHost, forgetDevice, loadDevice, markTemporaryTabHidden, replaceDevice, saveChoice, saveDefaultHost, saveDevice, saveThreadView, signInSlot, threadViews } from "./profile.js";
 import { connectRoute, joinParts, readHosts, reconcileHandoffs, refusals, storageRoute } from "./transport.mjs";
 import { attachControl } from "./control.mjs";
-import { binaryExchange, continuationDeleted, excludesPersonalGuidance, guidanceSpace, dictationHosts, portalNavigation, remoteTabPlace, searchResults, storageExchange } from "./exchange.js";
+import { binaryExchange, continuationDeleted, excludesPersonalGuidance, guidanceSpace, dictationHosts, messageFileResults, portalNavigation, remoteTabPlace, searchResults, storageExchange } from "./exchange.js";
 import { guidanceSession } from "./channel.mjs";
 import { button, date, notice, t, withdraw } from "./ui.js";
 import { phraseReason } from "./integration.js";
@@ -290,6 +290,23 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     signal?.throwIfAborted();
     const current = navigation();
     return searchResults(results, current, !!grants("tet").length);
+  }
+
+  // The home never searches the threads of other computers, so each one looks through its own messages.
+  async function messageFiles({ query, thread }, signal) {
+    const results = await readHosts(grants("host"), async (host, deadline) => {
+      const request = host.request;
+      if (!request || !host.nav) throw offline();
+      try {
+        const { session, value } = await limited(() => request("search", { query, thread, files: true }, deadline));
+        return { host, request, session, value };
+      } catch (error) {
+        if (error.status === 401 && host.request === request) revoke(host);
+        throw error;
+      }
+    }, signal, 12000, 2500);
+    signal?.throwIfAborted();
+    return messageFileResults(results, navigation());
   }
 
   const keepSpace = () => failure(503, t("Tet must be online to keep this thread in its Space.",
@@ -983,6 +1000,12 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       if (!view || !threadIds.every(id => threads.some(t => t.environmentId === environmentId && t.threadId === id && !t.unplaced && (!home || shown.has(t.spaceId))))) throw ended();
       return { value: await executor(environmentId).request("peekThreads", { threadIds }, signal) };
     }
+    if (action === "call" && body.method === "messageFiles") {
+      if (!view) throw ended();
+      const value = await messageFiles(body.params, signal);
+      if (views.get(data.id) !== view) throw ended();
+      return { value };
+    }
     if (action === "search" || action === "resolve") {
       if (!view) throw ended();
       let value;
@@ -1071,9 +1094,10 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     // A work host has no library grant. Only the page can read the selected bytes
     // from the home and hand them to the host alongside the person's other uploads.
     if (action === "call" && host.route.service === "host" &&
-        (body.method === "library" || (body.method === "send" && body.params.revisions?.length))) {
+        (["library", "fileSearch"].includes(body.method) || (body.method === "send" && body.params.revisions?.length))) {
       const [home, other] = grants("tet");
-      if (other || !home?.request || home.nav?.fileDeliveryVersion !== 1 || view.readOnly) throw ended();
+      if (other || !home?.request || view.readOnly ||
+          home.nav?.[body.method === "fileSearch" ? "fileSearchVersion" : "fileDeliveryVersion"] !== 1) throw ended();
       const placement = () => {
         const placed = view.threadId ? lastSpace(view) : undefined;
         return placed === null ? null : placed?.parentId ?? placed?.id ?? spaceId;
@@ -1085,7 +1109,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
         if (views.get(data.id) !== view || host.request !== request || placement() !== target) throw ended();
         return file;
       };
-      if (body.method === "library") return { value: await read("library", {}) };
+      if (body.method !== "send") return { value: await read(body.method, body.params ?? {}) };
       const { revisions, ...params } = body.params;
       const files = [...params.files];
       for (const { itemId, revisionId, spaceId } of revisions) {

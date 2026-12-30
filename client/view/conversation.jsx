@@ -19,7 +19,7 @@ import { connectProvider, menu, providers, work } from "./actions.js";
 import { withAnswerLabels } from "./history.js";
 import { arrive, askedCard, askedRequest, firstFocus, followPage, hear, keyOf, look, pageTab } from "./pages.js";
 import { conversationContent, foldWork, followTab, helperAuthors, switchView, withHandBacks, withWorkLog } from "./details.js";
-import { forgetLost, inLibrary, linkedFile, withCurrentVersions } from "./file-links.js";
+import { forgetLost, inLibrary, linkedFile, threadFiles, withCurrentVersions } from "./file-links.js";
 import { openReference, PartialJobs, Record, Tool, useGrace } from "./controls.jsx";
 import { MessagesTimeline, keyExtractor as rowKey } from "../t3/MessagesTimeline.jsx";
 import { TimelineMinimap } from "../t3/TimelineMinimap.jsx";
@@ -117,7 +117,7 @@ function Header({ state, details, select, canDetail, preview, toggle, focus, pan
         </button>}
         {!lost && (space || (tet && state.libraryAvailable)) && !tetPopover && <button className="thread-files" title={t("Files of this Space", "Pliki tego Space")}
           aria-label={t("Files", "Pliki")} disabled={offline || state.homeOffline}
-          onClick={e => run(e.currentTarget, () => request("openSpace", { spaceId: tet ? state.spaceId : space.id, show: { tab: "files" } }))}>
+          onClick={e => run(e.currentTarget, () => request("openSpace", { spaceId: tet ? state.spaceId : space.id, show: { tab: "files", thread: threadFiles(state) } }))}>
           <Files /><span>{t("Files", "Pliki")}</span>
         </button>}
         {!lost && !tet && details && !recordKind && (!web || state.threadId || state.projectId) && (!state.readOnly || state.projectId) &&

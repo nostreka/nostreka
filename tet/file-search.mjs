@@ -145,13 +145,17 @@ export function createFileSearch(db, { lib, readers, storage, contact, deliverie
     }), row => row.item.id);
   }
 
-  return async function search(scope, { query = "", path, thread, offset = 0, limit = 30 }, signal) {
+  return async function search(scope, { query = "", path, thread, revisionIds, offset = 0, limit = 30 }, signal) {
     if (typeof query !== "string" || query.length > 200 || query.includes("\0") ||
         !Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > 100 ||
         (path !== undefined && typeof path !== "string") ||
-        (thread !== undefined && (!thread?.source || !thread.threadId || !thread.environmentId))) fail(400, "Invalid file search.");
+        (thread !== undefined && (!thread?.source || !thread.threadId || !thread.environmentId)) ||
+        (revisionIds !== undefined && (path !== undefined || thread !== undefined || !Array.isArray(revisionIds) ||
+          revisionIds.length > 100 || !revisionIds.every(id => typeof id === "string")))) fail(400, "Invalid file search.");
     const q = fold(query.trim());
     const results = [], gaps = [];
+    // A device finds words in the messages of its computers by itself. Here it only learns which of those versions it may see.
+    const wanted = revisionIds && new Set(revisionIds);
     const initial = scope();
     const { spaces } = initial;
     const collections = [];
@@ -167,7 +171,7 @@ export function createFileSearch(db, { lib, readers, storage, contact, deliverie
         fold(name).includes(q) ? { kind: "name", text: name } :
         path && fold(path).includes(q) ? { kind: "path", text: path } : null;
       let entries = [];
-      if (!thread) {
+      if (!thread && !wanted) {
         // A Space and its projects rarely share a folder, so only a search in one place requires it.
         const found = await searchFolders(lib, storage, space, path ?? "", signal, { optional: spaces.length > 1 });
         if (found.incomplete) gaps.push({ spaceId, source: "folder" });
@@ -227,11 +231,12 @@ export function createFileSearch(db, { lib, readers, storage, contact, deliverie
         const head = versions[0].item;
         let added = false;
         for (const { item, sources } of versions) {
+          if (wanted && !wanted.has(item.revisionId)) continue;
           const refs = thread ? sources.filter(inThread) : sources;
           if (thread && !refs.length) continue;
           const { name, id: itemId, revisionId, mime, size, version } = item;
           const found = inText(spaceId, revisionId, revisionId, item);
-          if (added) continue;
+          if (added && (q || !wanted)) continue;
           let match = reason(name);
           if (match && item !== head && q) match.kind = "previousName";
           if (!match && item.statement?.text && fold(item.statement.text).includes(q)) {

@@ -10,8 +10,9 @@ import { busy, checkReplyModel, contextMessage, continuationDeleted, fail, grant
 import { findFile, forkableRuns, rewindTargets, readAsset, readAttachment, outgoing, pendingRequests, replySelection, validPoint } from "./transcript.mjs";
 import { answerError } from "../shared/answer.mjs";
 import { maxRecording } from "../shared/dictation.mjs";
-import { messageFile, readFileRef, retryable, supportsRetry } from "../shared/file-ref.mjs";
+import { messageFile, readFileRef, retryable, selectedFiles, supportsRetry } from "../shared/file-ref.mjs";
 import { parallel } from "../shared/parallel.mjs";
+import { fromSelected } from "./chosen-files.mjs";
 import { isOpen, sees } from "../shared/spaces.mjs";
 import { handoffStatus, refused, viewer } from "./hosts.mjs";
 import { answerCard, cardChoices, cardReads } from "./cards.mjs";
@@ -322,10 +323,12 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     if (method === "search" || method === "fileSearch" || method === "askMemory" || method === "sendTet" || params.askMemory) {
       params = { ...params, visibleThreads: homeConfig.remote ? [] : visibleThreads() };
     }
+    // Over a remote grant the home never searches a thread that the device names. The view asks for its files by version.
+    if (method === "fileSearch" && homeConfig.remote && params.thread) return { items: [], nextOffset: null, incomplete: false, gaps: [] };
     const result = await home.call(method, space, params, signal);
     signal?.throwIfAborted();
     if (!permitted()) fail(403, "Access to this computer is unavailable.");
-    if (method === "fileSearch" && result.items.some(item => !readable(item.match.ref))) fail(403, "File access changed.");
+    if (method === "fileSearch" && result.items.some(({ match: { ref } }) => !readable(ref) && !contactRef(ref))) fail(403, "File access changed.");
     if (method === "search") return { ...result, hits: result.hits.filter(visible) };
     if (method === "askMemory" && !result.citations.every(visible)) fail(403, "Memory access changed.");
     return result;
@@ -359,7 +362,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
 
   // A first search shows what is ready. With `wait`, a repeat gives sleeping computers time to wake up.
   // Without a Space the owner searches all of them, whichever conversation is open.
-  async function searchConversations({ spaceId, query, wait }, cancel, useHost = (host, run) => run(host)) {
+  async function searchConversations({ spaceId, query, wait, own }, cancel, useHost = (host, run) => run(host)) {
     query = searchQuery(query);
     const signal = AbortSignal.any([access.signal, AbortSignal.timeout(12000), ...(cancel ? [cancel] : [])]);
     const currentHome = homeConfig;
@@ -375,7 +378,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
         return snippet ? [{ ref, text: snippet, title, contact }] : [];
       }) };
     }
-    if (connected && !homeConfig.remote && !catalog.tetOnly) {
+    if (connected && !own && !homeConfig.remote && !catalog.tetOnly) {
       const { partial, missed, hits } = await searchHome(signal);
       return { partial, ...(missed.length && { missed }), hits: threadsFirst(hits) };
     }
@@ -384,9 +387,10 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     const miss = name => { if (name) missed.add(name); };
     let partial = !!currentHome && !connected;
     let truncated = false;
+    if (own) partial = false;
     if (partial) miss("Tet");
     const sources = [...hosts.values()].filter(granted).sort((a, b) => Number(b.ready) - Number(a.ready));
-    const contact = connected ? home : null;
+    const contact = connected && !own ? home : null;
     if (contact) sources.unshift(contact);
     const answered = new Set();
     const groups = await readHosts(sources, async (source, stop) => {
@@ -442,6 +446,38 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     });
     return { partial: partial || groups.partial, ...(truncated && { truncated: true }), ...(missed.size && { missed: [...missed] }),
       hits: threadsFirst(hits.filter(hit => hit.contact ? hit.ref.source === "tet" || contactRef(hit.ref) : visible(hit))) };
+  }
+  // The home finds files by words in messages only where it can read them itself. On a computer that this device reaches with
+  // its own grant, the device looks and then asks the home which of the versions it may see.
+  async function findMessageFiles({ query, thread }, cancel) {
+    const signal = AbortSignal.any([access.signal, ...(cancel ? [cancel] : [])]);
+    const { hits, partial, missed = [] } = await searchConversations({ query, own: true }, signal, useHost);
+    const found = [], gaps = new Set(missed), counts = new Map();
+    let incomplete = partial;
+    for (const { ref } of hits) counts.set(ref.environmentId, (counts.get(ref.environmentId) ?? 0) + 1);
+    // Seszat stops at 50 messages, so more of them can hold a file.
+    for (const [environmentId, count] of counts) if (count >= 50) gaps.add(hosts.get(environmentId)?.name);
+    await parallel(hits.filter(({ ref }) => !thread || same(ref, thread)), 4, async ({ ref, text }) => {
+      signal.throwIfAborted();
+      const host = hosts.get(ref.environmentId);
+      if (!granted(host) || !host.ready || !readable(ref)) return void gaps.add(host?.name);
+      const { generation } = host;
+      try {
+        const include = host.config?.environment?.capabilities?.questionAnswerSearch === true;
+        const { thread: row, target } = await host.client.threads.readMessageContext({ threadId: ref.threadId, messageId: ref.messageId,
+          before: 0, after: 0, ...(include && { includeQuestionAnswers: true }) });
+        if (hosts.get(ref.environmentId) !== host || host.generation !== generation || !granted(host) || !readable(ref)) return void gaps.add(host.name);
+        if (row?.id !== ref.threadId || row.deletedAt || target?.messageId !== ref.messageId) return;
+        const revisionIds = (target.attachments ?? []).map(file => readFileRef(file.fileRef))
+          .filter(file => file?.delivery === "confirmed").map(file => file.revisionId);
+        if (revisionIds.length) found.push({ ref: { source: "seszat", environmentId: ref.environmentId, threadId: ref.threadId, messageId: ref.messageId }, text, revisionIds });
+      } catch (error) {
+        if (error._tag !== "SeszatMessageNotFoundError") gaps.add(host.name);
+      }
+    });
+    signal.throwIfAborted();
+    gaps.delete(undefined);
+    return { hits: found, partial: incomplete || gaps.size > 0, missed: [...gaps] };
   }
   // Tet names the threads closest in meaning only by ID. The list shows those it can already open.
   async function similarThreads({ spaceId, query }, cancel) {
@@ -888,7 +924,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       threadTasks: Array.isArray(v.section?.threads) ? threadTasks(spaceId, v.section.threads) : undefined,
       all: v.all, show: v.show, environmentId: v.environmentId, spaceId, spaces: catalog?.spaces ?? [], activeProjects: activeProjects(),
       accessRevision, offline: !catalog || homeOffline, readOnly: readOnly(v), messages: [],
-      keepsDeliveries: catalog?.fileDeliveryVersion === 1 || undefined,
+      keepsDeliveries: catalog?.fileDeliveryVersion === 1 || undefined, searchesFiles: catalog?.fileSearchVersion === 1 || undefined,
       canManageStorage: canManageStorage(v), storageTransport: homeOffline ? home?.transport() : undefined,
       localFiles: !!homeConfig?.socket && localOwner(hosts.get(catalog?.homeEnvironmentId), true) &&
         (catalog?.spaces.find(s => s.id === spaceId)?.storageHostId ?? catalog?.defaultStorageHostId ?? catalog?.homeEnvironmentId) === catalog?.homeEnvironmentId,
@@ -948,6 +984,9 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       canAttachRevision: catalog?.fileDeliveryVersion === 1 && !homeOffline &&
         (v.mode === "tet" || deliveryHost) &&
         catalog.files?.some(f => f.spaceId === spaceId && f.fileRef?.delivery === "confirmed"),
+      canChooseFiles: catalog?.fileSearchVersion === 1 && !homeOffline || undefined,
+      // An older engine drops the list of chosen files without a word, so the composer asks for this first.
+      canReferenceFiles: v.mode !== "tet" || catalog?.fileSearchVersion === 1,
       readRevision: threadRead(v)?.revision, fileSearch: canSearchFiles(v) || undefined, dictation: v.lastDictation || undefined,
       matters,
       helper: direct(v) && !homeOffline ? catalog?.assignments.find(a => a.spaceId === spaceId && same(a.ref, v.ref))?.helper : undefined,
@@ -2089,6 +2128,8 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
           !catalog.files.some(f => f.id === itemId && f.spaceId === spaceId && f.fileRef?.delivery === "confirmed"))
         fail(409, "This version is no longer available here.");
     }
+    const selected = selectedFiles(input.selected);
+    if (selected && catalog && input.selected.some(({ space }) => !catalog.spaces.some(s => s.id === space))) fail(409, "This version is no longer available here.");
     const reply = replySelection(input.reply);
     if (input.reply != null && (!v.ref || !reply)) fail(400, "Select a message to reply to.");
     const steering = targetRunId !== undefined;
@@ -2102,11 +2143,11 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       }
     }
     const preview = feedback(v, input.point);
-    if (typeof text !== "string" || !(text.trim() || quote || reply || source || files.length)) fail(400, "Write a message first.");
+    if (typeof text !== "string" || !(text.trim() || quote || reply || source || files.length || selected)) fail(400, "Write a message first.");
     const spaceId = currentSpace(v);
-    const special = prepared?.method !== "retryMessage" && !steering && !queue && !freshContext && !files.length && !quote && !reply && !source && !preview && !asking && reactions.has(text.trim());
+    const special = prepared?.method !== "retryMessage" && !steering && !queue && !freshContext && !files.length && !selected && !quote && !reply && !source && !preview && !asking && reactions.has(text.trim());
     const last = special && v.live.messages.findLast(row => row.canReact);
-    const message = canWait(v) && !asking && !prepared && !last && { text, quote, reply, source, point: input.point, preview, freshContext,
+    const message = canWait(v) && !asking && !prepared && !last && { text, quote, reply, source, point: input.point, preview, freshContext, selected: input.selected,
       excludePersonalGuidance: input.excludePersonalGuidance === true,
       files: files.map(entry => entry.ref ? { ...entry, ref: visibleFile(v, entry.ref).ref } : entry) };
     if (special && view.offline) fail(503, (v.contactOnly ? "Tet" : view.host) + " is offline. Your draft is still here.");
@@ -2121,7 +2162,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     const modelSelection = chosen.selection;
     const routedComplexity = !steering && !v.ref ? chosen.routedComplexity : undefined;
     const runtimeMode = view.permissions?.mode;
-    const fingerprint = !prepared && hash({ text, quote, reply, source, preview, files, spaceId, asking, modelSelection, routedComplexity, runtimeMode, targetRunId, queue, freshContext: freshContext || undefined, excludePersonalGuidance: input.excludePersonalGuidance === true });
+    const fingerprint = !prepared && hash({ text, quote, reply, source, preview, files, selected: input.selected, spaceId, asking, modelSelection, routedComplexity, runtimeMode, targetRunId, queue, freshContext: freshContext || undefined, excludePersonalGuidance: input.excludePersonalGuidance === true });
     const previous = v.outbox.pending;
     const pending = prepared ?? (previous?.fingerprint === fingerprint &&
       (!previous.account || (previous.account === account(v) && previous.projectId === v.projectId)) ? previous :
@@ -2209,7 +2250,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       if (contact || archive) {
         posted = true;
         const result = await answer(library(contact ? "sendTet" : "continueArchive", spaceId, {
-          text, quote, reply, source, preview, modelSelection, targetRunId, queue, files: attachments, origin: v.originRef,
+          text, quote, reply, source, preview, modelSelection, targetRunId, queue, files: attachments, selected: input.selected, origin: v.originRef,
           commandId: pending.commandId, askMemory: asking,
         }, signal)).catch(async error => ({ ref: await settle(error) }));
         ref = result.ref;
@@ -2218,7 +2259,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
         const context = [];
         const history = prepared?.archive ? v.preparedArchive : pairedArchive(v) && v.prefix.context;
         if (pending.create && history) context.push(["archive", "Historical reference only", history]);
-        context.push(...selections({ reply, quote, source, preview }));
+        context.push(...selections({ reply, quote, source, preview, selected: input.selected }));
         if (asking || attachments.length) {
           // A thread about to start can't be read yet, and the one it replaces no longer can.
           await checkReplyModel(host, { threadId: pending.create ? undefined : v.ref?.threadId, projectId: view.projectId, modelSelection, runtimeMode, signal });
@@ -2290,10 +2331,11 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     }
   }
 
-  const selections = ({ reply, quote, source, preview }) => [
+  const selections = ({ reply, quote, source, preview, selected }) => [
     ...(reply ? [["selection", "Reply", reply]] : []),
     ...(quote || source ? [["selection", "Shared selection", { text: quote || "", ...(source && { source }) }]] : []),
     ...(preview ? [["selection", "Preview feedback", preview]] : []),
+    ...(selected?.length ? [selectedFiles(selected)] : []),
   ];
   function compose(text, context, spaceId, excludePersonalGuidance) {
     const message = contextMessage(text, context);
@@ -2320,8 +2362,8 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       (v.mode === "tet" ? !!catalog : hasThread(v) && !!v.live.modelSelection && !v.live.error);
   }
   function waitingFor(v) {
-    const rows = saved && waitingIn(shownConversation(v)).map(({ id, text, quote, reply, files, tried, stopped, error }) =>
-      ({ id, text, quote, reply, files: files.map(({ name }) => ({ name })), tried, stopped, error }));
+    const rows = saved && waitingIn(shownConversation(v)).map(({ id, text, quote, reply, files, selected, tried, stopped, error }) =>
+      ({ id, text, quote, reply, files: [...files, ...fromSelected(selected)].map(({ name }) => ({ name })), tried, stopped, error }));
     return rows?.length ? rows : undefined;
   }
   function showWaiting(entry) {
@@ -2434,10 +2476,10 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     return uploads;
   }
   async function sendToTet(entry, posting, signal) {
-    const { id, spaceId, text, quote, reply, source, preview } = entry;
+    const { id, spaceId, text, quote, reply, source, preview, selected } = entry;
     const files = await waitingUploads(entry);
     posting();
-    await library("sendTet", spaceId, { text, quote, reply, source, preview, files, commandId: id }, signal);
+    await library("sendTet", spaceId, { text, quote, reply, source, preview, files, selected, commandId: id }, signal);
   }
   // An open conversation follows its thread, so it needs no other look before a message leaves.
   function liveThread(ref) {
@@ -2474,7 +2516,8 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     entry.stopped = true;
     if (going?.entry === entry) going.stop.abort();
     await saved.saveMessage(entry);
-    const { text, quote, reply, source, point, files, tried } = entry;
+    const { text, quote, reply, source, point, selected, tried } = entry;
+    const files = [...entry.files, ...fromSelected(selected)];
     return { text, quote, reply, source, point, files, tried };
   }
   function restoreMessages(entries) {
@@ -2822,6 +2865,8 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
 
   const citation = ({ space, itemId, revisionId, line }) => ({ space, itemId, revisionId, line });
 
+  // The home already covers every computer unless it is reached through a grant of its own.
+  const ownMessageFiles = (params, signal) => homeConfig?.remote ? findMessageFiles(params, signal) : { hits: [], partial: false, missed: [] };
   async function spaceCall(v, spaceId, method, params, transfer) {
     const space = catalog?.spaces.find(s => s.id === spaceId);
     if (!space || homeOffline) fail(403, "Space unavailable.");
@@ -2851,6 +2896,8 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       return (await library(method, spaceId, {}, v.cancel.signal)).filter(item => held.has(item.spaceId));
     }
     if (method === "savedChunk") return library(method, spaceId, params, v.cancel.signal);
+    if (method === "fileSearch") return library(method, spaceId, params, v.cancel.signal);
+    if (method === "messageFiles") return ownMessageFiles(params, v.cancel.signal);
     if (deliveredFileMethods.includes(method)) {
       if (readOnly(v) && !["fileHistory", "deletedFiles"].includes(method)) fail(403, "Read-only Space.");
       const value = await library(method, spaceId, params, v.cancel.signal);
@@ -2917,6 +2964,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     const { spaces } = catalog;
     const holder = id => spaces.find(s => s.id === id && s.kataProject)?.parentId ?? fail(403, "Project unavailable.");
     const ask = (spaceId, input = {}) => spaceCall(v, spaceId, method, input);
+    if (["fileSearch", "messageFiles", "previewSaved", "savedChunk"].includes(method)) return ask("personal", params);
     if (method === "taskBoard" || method === "spaceDocuments") {
       const asked = spaces.filter(s => !s.parentId && !s.archived && (method !== "taskBoard" || spaces.some(p => p.parentId === s.id)));
       const answers = await Promise.allSettled(asked.map(s => ask(s.id)));
@@ -3700,6 +3748,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
         if (ref?.source !== "seszat" || (!same(ref, v.ref) && !sender)) fail(404, "Connect to Tet to open this source.");
         return { ref, spaceId: space };
       }
+      case "messageFiles": return ownMessageFiles(params, signal);
       case "fileSearch": case "fileHistory": case "separateFile": case "mergeFiles": case "chooseFileVersion": case "restoreFileVersion": case "undoFileCorrection":
         return action(method, params);
       case "reminders": case "watches": case "library": return action(method, {});
@@ -3789,5 +3838,5 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     for (const id of editors.keys()) setGuidance(id, null);
     disconnectHome();
   }
-  return { routingSettings, setHome, restoreHome, homeInterrupted, restoreMessages, endAccess, forgetMessages, forgetRestored, setBrowserHost, browserAdmin, setStorageHost, suspendStorageHost, setStandalone, suspendHome, refresh, setGuidance, changed, warm, open, close, update, call, file, resolve, resolveConversation, searchConversations, similarThreads, stopListedThread, peekThreads, resolveIntegrationAction, deleteThreadFiles, dispose };
+  return { routingSettings, setHome, restoreHome, homeInterrupted, restoreMessages, endAccess, forgetMessages, forgetRestored, setBrowserHost, browserAdmin, setStorageHost, suspendStorageHost, setStandalone, suspendHome, refresh, setGuidance, changed, warm, open, close, update, call, file, resolve, resolveConversation, searchConversations, findMessageFiles, similarThreads, stopListedThread, peekThreads, resolveIntegrationAction, deleteThreadFiles, dispose };
 }

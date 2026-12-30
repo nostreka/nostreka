@@ -1058,13 +1058,14 @@ function publicDraft(view) {
     ({ id, name, mime, missing, version, size, revision })) };
 }
 
+const chosenRevision = ({ itemId, revisionId, spaceId, collection, path, version }) => ({ itemId, revisionId, spaceId, collection, path, version });
+
 function edited(old, params, sending = false) {
   const files = (params.files || []).map(({ id, name, revision }) => {
     const file = old.files?.find(item => item.id === id);
     // Library drafts carry only public identifiers. Resolve access and bytes at send time.
     if (!file && !sending && revision && typeof name === "string" && typeof id === "string") {
-      const { itemId, revisionId, spaceId } = revision;
-      return { id, name, mime: "application/octet-stream", revision: { itemId, revisionId, spaceId } };
+      return { id, name, mime: "application/octet-stream", revision: chosenRevision(revision) };
     }
     if (!file) throw new Error("Unrecognized attachment");
     return file;
@@ -1526,8 +1527,19 @@ async function handle(entry, method, params, current = () => valid(entry)) {
       view.taskSource = task?.source;
       return task;
     }
-    if (method.startsWith("spaceFiles") || ["library", "previewSaved", "savedChunk", "fileHistory", "separateFile", "mergeFiles", "chooseFileVersion", "restoreFileVersion", "undoFileCorrection", "deletedFiles", "deleteFile", "restoreFile", "purgeFile", "spaceTasks", "spaceDocuments", "spaceTopics", "editSpaceTopics", "spaceDecisions", "documentDecisions", "projectTasks", "projectDocuments", "resolveTaskProposal", "documentLinks", "citedSource", "taskBoard", "createTask", "changeTasks", "answerTask", "caretaker", "delivery", "frictionReports"].includes(method))
+    if (method.startsWith("spaceFiles") || ["library", "previewSaved", "savedChunk", "fileSearch", "messageFiles", "fileHistory", "separateFile", "mergeFiles", "chooseFileVersion", "restoreFileVersion", "undoFileCorrection", "deletedFiles", "deleteFile", "restoreFile", "purgeFile", "spaceTasks", "spaceDocuments", "spaceTopics", "editSpaceTopics", "spaceDecisions", "documentDecisions", "projectTasks", "projectDocuments", "resolveTaskProposal", "documentLinks", "citedSource", "taskBoard", "createTask", "changeTasks", "answerTask", "caretaker", "delivery", "frictionReports"].includes(method))
       return call(method, params);
+    if (method === "openFileSource" && view.mode === "space") {
+      const { ref } = params, contact = ref?.source === "tet" || isContactThread(ref, ref?.threadId);
+      const target = await broker("resolve", { ref, spaceId: contact ? "personal" : spaceId, contact });
+      if (current()) await openReference(win, target, separate);
+      return;
+    }
+    if (method === "askFiles" && view.mode === "space") {
+      const files = params.files.map(({ id, name, revision }) => ({ id: String(id), name: String(name), mime: "application/octet-stream",
+        revision: chosenRevision(revision) }));
+      return void await openDraft(win, "", { files }, listedSpace(params.spaceId) ? params.spaceId : spaceId);
+    }
     if (method === "openTet" && view.mode === "space") {
       const target = params.spaceId && listedSpace(params.spaceId) ? params.spaceId : spaceId;
       return openTet(win, target, params.threadId ? { threadId: params.threadId } : undefined);
@@ -1768,6 +1780,7 @@ async function handle(entry, method, params, current = () => valid(entry)) {
       message.targetRunId = params.targetRunId;
       message.queue = params.queue;
       message.freshContext = params.freshContext === true;
+      message.selected = params.selected;
       message.files = await Promise.all(message.files.map(selectedFile));
       if (!current()) throw new Error("View changed");
       entry.submitting = { draft: submitted };
@@ -1964,7 +1977,7 @@ async function handle(entry, method, params, current = () => valid(entry)) {
     case "resume": case "cancel": case "readNotification": case "helper": case "startWork":
     case "steerWork": case "stopWork": case "editSpace": case "spaceDeletePreview": case "deleteSpace": case "createSpace":
     case "conversationLookup": case "threadFiles":
-    case "previewMove": case "move": case "fileSearch": case "fileHistory": case "separateFile": case "mergeFiles": case "chooseFileVersion": case "restoreFileVersion": case "undoFileCorrection":
+    case "previewMove": case "move": case "fileSearch": case "messageFiles": case "fileHistory": case "separateFile": case "mergeFiles": case "chooseFileVersion": case "restoreFileVersion": case "undoFileCorrection":
       case "search": case "library": case "saveFile":
     case "saveNote": case "undoSave": case "moveSaved": case "askMemory":
       return call(method, params);

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { GuidanceCard } from "./guidance-cards.jsx";
 import { memo } from "react";
-import { Bell, Bookmark, GitFork, Layers, MapPin, Pencil, RotateCcw, Smile, TriangleAlert } from "lucide-react";
+import { Bell, Bookmark, FileText, GitFork, Layers, MapPin, Pencil, RotateCcw, Smile, TriangleAlert } from "lucide-react";
 import { confirm, el, locale, request, run, t } from "./ui.js";
 import { addWatch, files, note, react, result } from "./content.js";
 import { oldReactions, originalReply, records } from "./history.js";
@@ -120,7 +120,13 @@ export const Message = memo(function Message({ message, flags, links, focus }) {
         reply={active && message.role === "assistant" && message.ref?.source === "seszat" &&
           <TimelineRowTimestamp createdAt={message.createdAt} />} />)}
     </div>;
-  const after = (message.turnChanges || (memory && !historical) || citations?.length > 0) && <>
+  const pointed = message.selected?.filter(file => !file.attached);
+  const after = (pointed?.length > 0 || message.turnChanges || (memory && !historical) || citations?.length > 0) && <>
+    {pointed?.length > 0 && <div className="row wrap pointed-files" role="group" aria-label={t("Chosen files", "Wybrane pliki")}>
+      {pointed.map((file, i) => <button key={i} className="accent" title={file.name} onClick={e => run(e.currentTarget, () => request("openSpace", { spaceId: file.space,
+        show: { tab: "files", file: file.collection === "folder" ? { path: file.name } : { id: file.itemId, versionId: file.revisionId } } }))}>
+        <FileText /><span className="truncate">{file.name.split("/").at(-1)}{file.version ? " · v" + file.version : ""}</span></button>)}
+    </div>}
     {message.turnChanges && <TurnChanges changes={message.turnChanges} time={message.createdAt} links={links} />}
     {memory && !historical && <>
       {memory.answer && <details className="memory"><summary>{t("Memory answer", "Odpowiedź z pamięci")}</summary>

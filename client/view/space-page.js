@@ -4,7 +4,8 @@ import { place as tellPlace } from "./bridge.js";
 import { caretaker } from "./caretaker.js";
 import { allSpaces, heldSpaces, pageLost, pageNeed, pageSite, threadKey, threadLines } from "./integration.js";
 import { details } from "./project.js";
-import { spaceFiles } from "./space-files.js";
+import { unseenSpaces } from "./file-finder.js";
+import { forgetFilePlaces, spaceFiles } from "./space-files.js";
 import { spaceTopics } from "./space-topics.js";
 import { currentSpace } from "./spaces.js";
 import { storageView } from "./storage.js";
@@ -36,7 +37,7 @@ const answerable = question => question?.kind === "question" && !question.page &
 // Where the person left each Space: the tab and filter, and with unchanged access also what was on the page, the scroll
 // position and the row they left from. A reload starts fresh.
 const places = new Map();
-export function forgetSpacePages() { places.clear(); clearReplyDrafts(); }
+export function forgetSpacePages() { places.clear(); forgetFilePlaces(); clearReplyDrafts(); }
 
 // A row is a button itself or holds several.
 const buttonsOf = row => row.matches("button") ? [row] : [...row.querySelectorAll("button")];
@@ -95,7 +96,7 @@ export function spacePage(main) {
   // `all` is the page of every Space at once. It keeps the place and the draft of Personal.
   let state, space, all, revision, isProject, selection = 0, generation = 0, refreshing = false;
   // The empty place is Start.
-  let tab = "inProgress", filter = "", limit = 5, tasks, taskError, documents, files, topicsView, topicsPlace, board, boardPlace, showing = "", entered = "", wantedFile, parentCareMode, parentWork;
+  let tab = "inProgress", filter = "", limit = 5, tasks, taskError, documents, files, topicsView, topicsPlace, board, boardPlace, showing = "", entered = "", wantedFile, fromThread, parentCareMode, parentWork;
   // `left` is the row the person used last, `back` the place to return to, `closed` the thread whose Undo is on offer.
   let left, back, opened, closed, awaited;
   const done = new Set(), closing = new Set();
@@ -784,7 +785,10 @@ export function spacePage(main) {
     const created = isFiles && !files;
     if (created) files = spaceFiles(fileArea, space, { folder: state.folder, fileList: state.fileList, pane, refreshStorage: storage.refresh, moved: drawPath,
       projects: () => state.spaces.filter(s => s.parentId === space.id && (space.archived || !s.archived)),
-      all: all && (() => state.spaces.filter(s => !s.archived)), about: () => storage.about(), keepsDeliveries: state.keepsDeliveries });
+      all: all && (() => state.spaces.filter(s => !s.archived)), about: () => storage.about(), keepsDeliveries: state.keepsDeliveries, searches: state.searchesFiles,
+      parent: space.parentId && state.spaces.find(s => s.id === space.parentId), thread: () => fromThread, access: revision,
+      holder: id => state.spaces.find(s => s.id === id)?.parentId ?? id,
+      unseen: () => unseenSpaces(all ? "personal" : space.id, state.spaces) });
     if (!isFiles) files?.close();
     const newTopics = isTopics && !topicsView;
     if (newTopics && all) {
@@ -880,14 +884,18 @@ export function spacePage(main) {
 
   return {
     flushDraft: flushAll,
-    show({ tab, file, stage, view, category, projectFilter, query, topicId, scroll, reports: openReports } = {}) {
+    show({ tab, file, thread, stage, view, category, projectFilter, query, topicId, scroll, reports: openReports } = {}) {
       if (tab === "topics") {
         const next = { view, category, projectFilter, query, topicId };
         if (topicsView) topicsView.apply(next);
         else topicsPlace = { ...topicsPlace, ...next };
       }
       if (tab === "files" && file && files && showing === "files") void files.load(file);
-      else if (tab === "files") wantedFile = file;
+      else if (tab === "files") {
+        wantedFile = file;
+        fromThread = thread ?? fromThread;
+        files?.drawScope();
+      }
       if (tab !== undefined && areas[tab] !== undefined && tab !== showing) browse(tab, tab === "files" && !!files);
       if (tab === "topics" && typeof scroll === "number") scroller.scrollTop = scroll;
       if (stage) board?.filter({ stage });
@@ -990,6 +998,7 @@ export function spacePage(main) {
           if (state.show?.tab !== undefined) {
             showing = state.show.tab;
             wantedFile = state.show.file;
+            fromThread = state.show.thread;
             if (showing === "topics") {
               topicsPlace = {
                 ...topicsPlace,

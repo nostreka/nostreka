@@ -1005,7 +1005,16 @@ The home method `fileSearch` and the owner's agent tool `search_documents` take 
 
 - Each page has `items`, `nextOffset`, `incomplete` and `gaps` by Space and source. Repeat the filters with `offset: nextOffset` until null. The default `limit` is 30, at most 100. A short query, unavailable storage, older host or truncated conversation search can leave gaps. An empty partial page cannot establish absence.
 - An item names its `collection` (`folder`, `delivery` or `saved`), Space, optional project, name, revision, and `match`. A message match has an excerpt and a message `ref`. The home checks the live attachment and access before returning it. A separately saved statement stays with its evidence. A folder keeps earlier paths from moves made through a supporting host in that Space.
+- `revisionIds` (at most 100) restricts the answer to these library versions, without `path` or `thread`. Unknown, deleted and hidden ones are absent. A device with a grant of its own to other computers finds words in their messages itself and passes only the versions it found. The home never searches a thread that a remote device names, except Tet's own. `fileSearchVersion: 1` in the catalog says that this is supported.
 - To read the match with `read_document`, pass `collection`, `spaceId` as `space`, `itemId` and `revisionId`. For a folder file without an `itemId` use the full `path` as `name` with its revision. An earlier name or message can point to an older version. Compare `fileRef.currentRevisionId` before editing.
+
+##### Ask about chosen files
+
+In the apps, **Ask about these** in Files and **Choose from Files** in the message field put exact versions into a draft. Nothing leaves before the message is sent.
+
+- A delivered version from the Space of the conversation is attached again under its own identity, so the library gets no second document. Every other file, such as one in a folder, stays where it is and goes along as a reference.
+- The message carries a context record `selection` with the label `Selected files`. It lists for each file `name`, `space`, `collection`, `itemId`, `revisionId`, `version` and whether it is `attached`. For a folder file `name` is its full path. `selectedFiles` in `shared/file-ref.mjs` builds the record. Clients pass the same rows as `selected` of `send` and `sendTet`.
+- The agent reads references with `read_document` under its own access. All files of one message come from one Space and its projects.
 
 ##### Search the text of PDF and Word documents
 

@@ -174,7 +174,10 @@ dialog.task-details { width: min(680px, 100% - 24px); padding: clamp(18px, 4vw, 
 .file-sort { padding: 4px 8px; font-size: 13px; color: var(--muted); font-weight: 450; }
 .file-sort[aria-pressed=true] { background: none; }
 .file-picked { position: sticky; top: 0; z-index: 1; gap: 6px; padding: 8px 12px; border-radius: 11px; background: var(--tint); font-size: 14px; }
-.file-picked strong { flex: 1 0 auto; }
+.file-picked .file-picked-names { flex: 1 1 200px; min-width: 0; & small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; } }
+.file-scope { max-width: 190px; padding: 8px 10px; font-size: 13.5px; }
+.file-scope-box:empty { display: none; }
+.file-open .file-why, .picker-file .file-why { color: var(--ink); }
 .file-row { position: relative; display: flex; align-items: center; border-bottom: 1px solid var(--line); }
 .file-row:has([aria-current=true]) { background: var(--tint); }
 .file-row .tool { flex: none; }
@@ -203,7 +206,13 @@ dialog.task-details { width: min(680px, 100% - 24px); padding: clamp(18px, 4vw, 
   .file-tools input { font-size: 16px; }
   .space-page .file-group summary { padding-block: 12px; }
 }
+.file-picker { width: min(680px, calc(100vw - 32px)); }
+.file-picker .picker-list { height: min(52vh, 460px); overflow-y: auto; }
+.picker-file { min-width: 0; min-height: 48px; padding: 7px 4px; gap: 11px; cursor: pointer; & > svg { flex: none; width: 18px; height: 18px; color: var(--muted); } & small { display: block; overflow-wrap: anywhere; font-size: 12.5px; } }
+.picker-version { flex: none; max-width: 150px; font-size: 13px; }
+.picker-end { gap: 12px; }
 @container (max-width: 480px) {
+  .file-tools:has(.file-scope) { flex-wrap: wrap; & > input { flex-basis: 100%; } & .file-scope-box { flex: 1; } }
   .file-tools .primary { padding-inline: 11px; }
   .file-tools .primary span { display: none; }
 }
@@ -383,3 +392,5 @@ dialog.copy-dialog { width: min(920px, 100% - 24px); }
   .task-item > .tool, .task-check { width: 44px; min-height: 44px; }
   .task-filters select, .task-bar button { min-height: 44px; }
 }
+/* Inside the bubble of a message, whose own colors they keep. */
+.pointed-files { gap: 6px; margin-top: 6px; & button { max-width: 100%; padding: 4px 9px; border-radius: 8px; color: inherit; background: color-mix(in srgb, currentColor 14%, transparent); font-size: 13px; & svg { flex: none; width: 14px; height: 14px; } } }

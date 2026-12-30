@@ -474,6 +474,20 @@ export function serveStorage(channel, store, {
         await sendJson({ id, ok: true, value });
         return;
       }
+      if (action === "backupPoints" || action === "backupPointsRead") {
+        if (!backupWriter) fail(403, "Only the Tet home can export backups.");
+        const { points } = spaceFiles, ids = { rootId: msg.rootId, libraryRootId: msg.libraryRootId };
+        if (!points) fail(404, "Backup root not configured.");
+        if (action === "backupPointsRead") {
+          const value = await points.read(ids, msg.what, msg.name);
+          await sendJson({ id, start: {} });
+          await sendStream(id, [JSON.stringify(value)], signal);
+          return;
+        }
+        if (!["settle", "drop", "prune", "adopt"].includes(msg.op)) fail(400, "Unsupported storage action.");
+        await sendJson({ id, ok: true, value: await points[msg.op](ids, msg.value) });
+        return;
+      }
       // Only the Tet home opens, confirms or drops an upload to the library and lets somebody read from it.
       if (["libraryExpect", "libraryStore", "libraryForget", "libraryRemove", "libraryTicket"].includes(action)) {
         if (!backupWriter) fail(403, "Only the Tet home can manage the files library.");
@@ -540,7 +554,7 @@ export function serveStorage(channel, store, {
         touch();
         try {
           const appendPromise = backup
-            ? spaceFiles.writeBackup(msg.rootId, msg.path, stream.readable, { signal, size })
+            ? spaceFiles.writeBackup(msg.rootId, msg.path, stream.readable, { signal, size, libraryRootId: msg.libraryRootId })
             : library ? spaceFiles.library.append(uploadId, offset, stream.readable, { signal })
             : spaceFiles.appendUploadChunk(sp, uploadId, offset, stream.readable, { signal, maxChunkBytes: MAX_UPLOAD_CHUNK_BYTES });
           appendPromise.catch(() => {});
@@ -1077,7 +1091,17 @@ export function storageClient(channel, {
     // An older host ignores `files` and answers without a list.
     backupFiles: (rootId, signal) => call("backupRoot", { rootId, files: true }, signal),
     pruneBackup: (rootId, signal) => call("pruneBackupFiles", { rootId }, signal),
-    writeBackup: (rootId, path, chunks, { size, signal }) => upload({ action: "backup", rootId, path, size }, chunks, signal),
+    writeBackup: (rootId, path, chunks, { size, signal, libraryRootId }) =>
+      upload({ action: "backup", rootId, path, size, ...(libraryRootId !== undefined && { libraryRootId }) }, chunks, signal),
+    // The same calls as on the storage host itself.
+    points: {
+      ...Object.fromEntries(["settle", "drop", "prune", "adopt"].map(op =>
+        [op, (ids, value, signal) => call("backupPoints", { ...ids, op, value }, signal)])),
+      async read(ids, what, name, signal) {
+        const { stream } = await download({ action: "backupPointsRead", ...ids, what, name }, signal);
+        return JSON.parse(Buffer.concat(await Array.fromAsync(stream)));
+      },
+    },
     libraryExpect: (upload, signal) => call("libraryExpect", upload, signal),
     libraryChunk: (uploadId, offset, bytes, signal) => upload({ action: "libraryChunk", uploadId, offset, size: bytes.length }, [bytes], signal),
     libraryStore: (uploadId, signal) => call("libraryStore", { uploadId }, signal),

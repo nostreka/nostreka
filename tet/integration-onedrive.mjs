@@ -45,7 +45,7 @@ const entry = z.object({
   webUrl: z.string().optional(),
   lastModifiedDateTime: z.string().optional(),
   folder: z.object({ childCount: z.number().optional() }).optional(),
-  file: z.object({ mimeType: z.string().optional() }).optional(),
+  file: z.object({ mimeType: z.string().optional(), hashes: z.object({ quickXorHash: z.string().optional() }).optional() }).optional(),
   parentReference: reference.optional(),
   remoteItem: z.object({ id: z.string(), folder: z.object({}).optional(), size: z.number().optional(), parentReference: reference }).optional(),
 });
@@ -131,6 +131,7 @@ function describe(item, driveId) {
     name: item.name,
     type: folder ? "folder" : "file",
     size: item.size ?? item.remoteItem?.size,
+    quickXorHash: item.file?.hashes?.quickXorHash,
     ...(contents(item) && { contents: contents(item) }),
     modified: item.lastModifiedDateTime,
     ...(path && { path }),

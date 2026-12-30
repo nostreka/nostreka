@@ -1,19 +1,30 @@
 // SPDX-License-Identifier: MPL-2.0
-import { hash } from "node:crypto";
+import { createHash, hash } from "node:crypto";
 import { on, once } from "node:events";
 import { createReadStream, existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { Worker } from "node:worker_threads";
 import { liveRef } from "../shared/seszat.mjs";
 import { readBackup } from "./backup-read.mjs";
 
-const day = 86_400_000;
+const hour = 3_600_000, day = 24 * hour;
 const digest = value => hash("sha256", value);
 const key = (environmentId, threadId) => digest(JSON.stringify([environmentId, threadId]));
+const pointAt = name => Date.parse(name.replace(/^(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)Z-.*/, "$1-$2-$3T$4:$5:$6Z"));
 
-export function createBackup(dir, { storageHostId, rootId }, { hosts, work, lib, conversation, changed, patience = 10 * 60_000 }) {
-  const destination = JSON.stringify([storageHostId, rootId]);
+async function fileDigest(path) {
+  const sha = createHash("sha256");
+  for await (const bytes of createReadStream(path)) sha.update(bytes);
+  return sha.digest("hex");
+}
+
+// With `libraryRootId` the export writes recovery points that share the library's files, see backup-points.mjs.
+// `cloud` lists what the synchronized folder holds in OneDrive itself.
+export function createBackup(dir, { storageHostId, rootId, libraryRootId }, { cloud, hosts, work, lib, conversation, changed, patience = 10 * 60_000 }) {
+  const ids = libraryRootId && { rootId, libraryRootId };
+  const destination = JSON.stringify([storageHostId, rootId, ...(ids ? [libraryRootId] : [])]);
   const file = join(dir, "backup.json");
   let state;
   if (existsSync(file)) {
@@ -24,6 +35,8 @@ export function createBackup(dir, { storageHostId, rootId }, { hosts, work, lib,
   let sent = new Map([...state.files ?? [], ...Object.values(state.threads).flatMap(thread => thread.files)].map(sha => [sha, null]));
   const stop = new AbortController();
   // Each export has its own signal. It ends when the home closes, the storage host goes away or nothing moves.
+  // What the storage host holds is read again after a start, once a day and after an interrupted cleanup.
+  let points = [], folders, refreshed = false, forgotten = 0;
   let timer, running, error, retryAt, attempt, signal, ended, watchdog;
   function interrupt(reason = new Error("Backup interrupted.")) { attempt?.abort(reason); }
   function touch() {
@@ -40,7 +53,7 @@ export function createBackup(dir, { storageHostId, rootId }, { hosts, work, lib,
       for await (const bytes of source) { touch(); yield bytes; }
     }
     try {
-      await live(store.writeBackup(rootId, path, moving(), { size, signal }));
+      return await live(store.writeBackup(rootId, path, moving(), { size, signal, ...(ids && { libraryRootId }) }));
     } catch (e) {
       // Without its storage host the export has nowhere to write the remaining conversations.
       if (e.status === 401 || e.status === 503) interrupt(e);
@@ -71,25 +84,183 @@ export function createBackup(dir, { storageHostId, rootId }, { hosts, work, lib,
     }
   }
 
+  // Reads the storage host's own record of what it holds, once it has read back everything new.
+  async function refreshPoints(store) {
+    for (let left = 1; left;) ({ left } = await live(store.points.settle(ids, undefined, signal)));
+    const held = await live(store.points.read(ids, "state", undefined, signal));
+    ({ points, folders } = held);
+    sent = new Map(held.files);
+    const conversations = new Set(held.conversations);
+    // Export a conversation with a lost part again, if its computer still has it.
+    for (const thread of Object.values(state.threads)) {
+      if (!conversations.has(thread.name)) delete thread.sha;
+      if (!thread.sha || thread.files.some(sha => !sent.has(sha))) delete thread.stamp;
+    }
+    return held;
+  }
+
+  // A lost record comes back from the newest point. Before the first one, conversations from the earlier format move
+  // over, because their computers may be off or gone.
+  async function takeOver(store, legacy) {
+    if (state.tookOver) return;
+    const known = points.length ? (await live(store.points.read(ids, "point", points.at(-1).name, signal))).conversations : [];
+    const add = ({ name, ...row }) => { state.threads[name.slice(0, 64)] ??= { ...row, name, sha: name.slice(65, 129) }; };
+    known.forEach(add);
+    if (!points.length) for (const id of legacy) {
+      if (state.threads[id]) continue;
+      add(await live(store.points.adopt(ids, id, signal)));
+      if (Object.keys(state.threads).length % 100 === 0) await save();
+    }
+    state.tookOver = true;
+    await save();
+    await refreshPoints(store);
+  }
+
+  // A sync client can take many deletions at once for an accident and stop. The rest follows with the next run.
+  async function forget(store, id) {
+    const last = state.threads[id];
+    if (!last || ++forgotten > 200) return;
+    await live(store.points.drop(ids, "conversations/" + last.name, signal));
+    delete state.threads[id];
+  }
+
+  // A version kept on another storage host joins the others, so that this folder alone is enough.
+  async function fetchVersion(store, { sha256, size, stored }) {
+    const send = stream => write(store, "files/" + sha256, stream, size);
+    if (lib.spaceFiles.isLocalHost(stored.hostId)) await send((await lib.spaceFiles.library.openFile(stored.rootId, sha256)).stream);
+    else await work.storage.call(stored.hostId, async source => {
+      const { ticket } = await live(source.libraryTicket(stored.rootId, sha256, signal));
+      await send((await live(source.libraryRead(ticket, { signal }))).stream);
+    });
+    sent.set(sha256, size);
+  }
+
+  // What a restore must bring back, read from the very copy it will start from.
+  function catalogOf(path) {
+    using db = new DatabaseSync(path, { readOnly: true });
+    const rows = (table, query) => db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(table) ? db.prepare(query).all() : [];
+    const documents = rows("lib_revisions", `SELECT id, revisionId, spaceId, data->>'version' version, data->>'sha256' sha256,
+      data->>'size' size, data->>'$.stored.hostId' hostId, data->>'$.stored.rootId' rootId FROM lib_revisions WHERE data->'stored' IS NOT NULL ORDER BY seq`)
+      .map(({ hostId, rootId, ...row }) => ({ ...row, stored: { hostId, rootId } }));
+    const files = [...rows("lib_files", `SELECT DISTINCT file.value->>'sha256' sha256 FROM lib_files f JOIN lib_messages m USING(seq),
+        json_each(m.body,'$.files') file WHERE f.bytes IS NULL AND file.value->>'id'=f.id`),
+      ...["lib_revisions", "tet_job_files"].flatMap(table => rows(table, `SELECT DISTINCT bytes sha256 FROM ${table} WHERE typeof(bytes)='text'`))]
+      .map(row => row.sha256);
+    const spaces = rows("lib_spaces", "SELECT id, seesOthers, visibleToOthers, archived FROM lib_spaces");
+    const deleted = rows("lib_deleted_items", "SELECT id, spaceId, state, deletedAt FROM lib_deleted_items");
+    const removed = rows("lib_removed", "SELECT key FROM lib_removed").map(row => row.key);
+    return { documents, files, spaces, deleted, removed };
+  }
+
+  async function writePoint(store, stage) {
+    const { documents, files, ...access } = catalogOf(join(stage, "tet.sqlite"));
+    for (const document of documents) {
+      const { stored: { hostId, rootId: from }, sha256 } = document;
+      if (sent.has(sha256) || (hostId === storageHostId && from === libraryRootId)) continue;
+      // Without its storage host the point says what it lacks. The next one tries again.
+      try { await fetchVersion(store, document); } catch { signal.throwIfAborted(); }
+    }
+    // An interrupted attempt leaves databases that no point names.
+    for (const sha of state.databases ?? []) await live(store.points.drop(ids, "databases/" + sha, signal));
+    const databases = {};
+    for (const name of ["tasks.db", "tet.sqlite"]) {
+      const path = join(stage, name), sha = databases[name] = await fileDigest(path);
+      state.databases = Object.values(databases);
+      await save();
+      const stream = createReadStream(path);
+      try {
+        await once(stream, "open");
+        await write(store, "databases/" + sha, stream, statSync(path).size);
+      } finally { stream.destroy(); }
+    }
+    const held = await refreshPoints(store);
+    const conversations = Object.values(state.threads).filter(row => row.name).map(({ name, environmentId, threadId, spaceId, files }) =>
+      ({ name, environmentId, threadId, spaceId, files }));
+    const needed = [...new Set([...files, ...documents.map(row => row.sha256), ...conversations.flatMap(row => row.files)])].sort();
+    const here = new Set(held.conversations);
+    const missing = [...needed.filter(sha => !sent.has(sha)).map(sha => "files/" + sha),
+      ...conversations.filter(row => !here.has(row.name)).map(row => "conversations/" + row.name)];
+    const createdAt = new Date().toISOString().slice(0, 19) + "Z";
+    const bytes = Buffer.from(JSON.stringify({ version: 1, createdAt, storageHostId, libraryRootId, library: folders.library, databases,
+      conversations, documents: documents.map(({ stored, ...row }) => row), files: needed, ...access, missing }) + "\n");
+    const name = `${createdAt.replace(/[-:]/g, "")}-${digest(bytes).slice(0, 16)}.json`;
+    const { missing: lost } = await write(store, "points/" + name, [bytes], bytes.length);
+    if (lost) throw new Error("The backup changed while it was written.");
+    await refreshPoints(store);
+  }
+
+  // The host's copy says nothing about OneDrive. Compare names, sizes and hashes there, for the newest point first.
+  async function checkCloud(store) {
+    const newest = points.at(-1);
+    if (!cloud || !newest) return;
+    const last = state.cloud ?? {};
+    if (last.point === newest.name && Date.now() - last.at < day || Date.now() - last.triedAt < hour) return;
+    const next = { ...last, triedAt: Date.now(), error: undefined, missing: undefined };
+    try {
+      const there = new Map();
+      for (const path of [["backup", "points"], ["backup", "databases"], ["backup", "conversations"], ["library", "files"]]) {
+        const folder = [folders[path[0]], path[1]].join("/");
+        for (const { name, size, hash } of await cloud(folder, { signal, touch })) there.set(folder + "/" + name, { size, hash });
+      }
+      next.point = undefined;
+      for (const { name, missing } of points.toReversed()) {
+        const absent = (await live(store.points.read(ids, "hashes", name, signal))).filter(([path, size, hash]) => {
+          const found = there.get(path);
+          return found?.size !== size || (size > 0 && found.hash !== hash);
+        }).length;
+        if (name === newest.name) next.missing = absent + missing;
+        if (absent + missing) continue;
+        Object.assign(next, { point: name, at: Date.now() });
+        break;
+      }
+    } catch (error) {
+      signal.throwIfAborted();
+      next.error = error.status === 404 ? "missing" : "unavailable";
+    }
+    state.cloud = next;
+    await save();
+  }
+
+  // Keeps the last point known to be whole in OneDrive, the one after it, which may be arriving, and the newest.
+  async function prunePoints(store) {
+    if (!points.length) return;
+    const names = points.map(point => point.name);
+    const from = Math.max(0, names.indexOf(state.cloud?.point));
+    // Without a look into OneDrive nobody knows what arrived, so three days stay.
+    const keep = [...new Set(cloud ? [names[from], names[from + 1], names.at(-1)]
+      : [names[points.findLastIndex(point => !point.missing)], ...names.slice(-3)])].filter(Boolean);
+    if (keep.length === names.length && !state.needsPrune) return;
+    state.pruning = true;
+    await save();
+    const { files, more } = await live(store.points.prune(ids, keep, signal));
+    for (const sha of files) sent.delete(sha);
+    points = points.filter(point => keep.includes(point.name));
+    delete state.pruning;
+    state.needsPrune = more;
+    await save();
+  }
+
   async function snapshot(store) {
     if (state.snapshotAt && Date.now() - state.snapshotAt < day) return;
     // Include uncheckpointed commits. Sample before copying so concurrent edits
     // can trigger another export next day. Backup bookkeeping lives separately.
     const stamp = [join(dir, "tet.sqlite"), join(dir, "tasks/tasks.db")].flatMap(path =>
       [path, path + "-wal"].map(name => statSync(name, { bigint: true, throwIfNoEntry: false })?.mtimeNs?.toString()));
-    if (JSON.stringify(stamp) === JSON.stringify(state.stamp)) return;
-    await refreshFiles(store);
+    if (!ids && JSON.stringify(stamp) === JSON.stringify(state.stamp)) return;
+    if (ids) await refreshPoints(store);
+    else await refreshFiles(store);
     const stage = mkdtempSync(join(dir, "snapshot-"));
     let worker;
     try {
-      worker = new Worker(new URL("./backup-snapshot.mjs", import.meta.url), { workerData: { dir, stage, sent: [...sent] } });
+      worker = new Worker(new URL("./backup-snapshot.mjs", import.meta.url), { workerData: { dir, stage, sent: [...sent], shared: Boolean(ids) } });
       // The databases follow only after every file they refer to. Save each file, so an interrupted run continues.
       for await (const [{ sha256, bytes }] of on(worker, "message", { signal, close: ["exit"] })) {
         await sendFile(store, sha256, bytes);
         await save();
         worker.postMessage(null);
       }
-      for (const name of ["tasks.db", "tet.sqlite"]) {
+      if (ids) await writePoint(store, stage);
+      else for (const name of ["tasks.db", "tet.sqlite"]) {
         signal.throwIfAborted();
         const path = join(stage, name);
         const stream = createReadStream(path);
@@ -141,9 +312,10 @@ export function createBackup(dir, { storageHostId, rootId }, { hosts, work, lib,
     const record = { environmentId, threadId, title, createdAt, archived, space, messages };
     const bytes = Buffer.from(JSON.stringify(record, null, 2) + "\n");
     const sha = digest(bytes);
-    if (sha !== last?.sha) await write(store, "threads/" + id + ".json", [bytes], bytes.length);
+    if (sha !== last?.sha) await write(store, ids ? `conversations/${id}-${sha}.json` : `threads/${id}.json`, [bytes], bytes.length);
+    if (ids && last?.name && sha !== last.name.slice(65, 129)) await live(store.points.drop(ids, "conversations/" + last.name, signal));
     if (last?.files?.some(sha256 => !files.has(sha256))) state.needsPrune = true;
-    state.threads[id] = { stamp, sha, files: [...files] };
+    state.threads[id] = { stamp, sha, files: [...files], ...(ids && { name: `${id}-${sha}.json`, environmentId, threadId, spaceId }) };
   }
 
   // Deleting a library file, or restoring it, changes no conversation, so export those that hold it again.
@@ -210,6 +382,10 @@ export function createBackup(dir, { storageHostId, rootId }, { hosts, work, lib,
         const rows = await read("backupThreads", {});
         for (const row of rows) parents.set(key(environmentId, row.id), row.parent);
         listings.set(environmentId, { rows, read, status });
+        // An empty list more likely comes from a computer in trouble than from a person who deleted everything.
+        if (ids && rows.length) for (const [id, thread] of Object.entries(state.threads)) {
+          if (thread.environmentId === environmentId && !parents.has(id)) await forget(store, id);
+        }
       } catch (error) {
         status.failed = true;
         warn(environmentId, undefined, "backupThreads", error);
@@ -231,7 +407,10 @@ export function createBackup(dir, { storageHostId, rootId }, { hosts, work, lib,
             const parent = parents.get(id);
             if (parent === false) break;
             // Only a successful listing can establish that a parent is gone.
-            if (parent === null || (!parents.has(id) && listings.has(ref.environmentId))) continue threads;
+            if (parent === null || (!parents.has(id) && listings.has(ref.environmentId))) {
+              if (ids) await forget(store, key(environmentId, row.id));
+              continue threads;
+            }
             if (seen.has(id) || !parent) throw new Error("Parent unavailable.");
             seen.add(id);
             ref = parent;
@@ -264,14 +443,19 @@ export function createBackup(dir, { storageHostId, rootId }, { hosts, work, lib,
     signal = AbortSignal.any([stop.signal, attempt.signal]);
     ended = new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
     ended.catch(() => {});
+    forgotten = 0;
     try {
       const local = lib.spaceFiles.isLocalHost(storageHostId);
       const exportTo = async store => {
         if (local) {
-          if (!store.hasBackupRoot(rootId)) throw Object.assign(new Error(), { status: 404 });
+          if (!store.hasBackupRoot(rootId) || (ids && !store.points)) throw Object.assign(new Error(), { status: 404 });
         } else await live(store.backupRoot(rootId, signal));
         error = retryAt = null;
-        if (state.pruning) {
+        if (ids && (!refreshed || state.pruning)) {
+          await takeOver(store, (await refreshPoints(store)).legacy);
+          refreshed = true;
+          delete state.pruning;
+        } else if (state.pruning) {
           await refreshFiles(store);
           delete state.pruning;
           await save();
@@ -281,14 +465,20 @@ export function createBackup(dir, { storageHostId, rootId }, { hosts, work, lib,
         signal.throwIfAborted();
         await snapshot(store);
         signal.throwIfAborted();
-        if (!partial) await prune(store);
+        if (ids) {
+          await checkCloud(store);
+          signal.throwIfAborted();
+          await prunePoints(store);
+        } else if (!partial) await prune(store);
       };
       if (local) await exportTo(lib.spaceFiles);
       else await work.storage.call(storageHostId, exportTo);
     } catch (e) {
       const route = work.storage.list().find(host => host.hostId === storageHostId)?.transport;
       retryAt = route?.relayLimited ? route.retryAt : null;
-      error = e.status === 404 || e.status === 400 ? "Backup root not configured."
+      error = e.message === "Unsupported storage action." ? "The storage host needs an update."
+        : e.status === 409 && ids && e.message.startsWith("Keep the backup") ? e.message
+        : e.status === 404 || e.status === 400 ? "Backup root not configured."
         : retryAt ? "Transfer limit reached." : "Backup unavailable.";
     } finally { clearTimeout(watchdog); }
     if (!stop.signal.aborted) changed();
@@ -306,7 +496,11 @@ export function createBackup(dir, { storageHostId, rootId }, { hosts, work, lib,
   return {
     start,
     interrupt,
-    status: () => ({ hosts: state.hosts, snapshotAt: state.snapshotAt, error, retryAt }),
+    // Written on the storage host and whole in OneDrive are two different things.
+    status: () => ({ hosts: state.hosts, snapshotAt: state.snapshotAt, error, retryAt, ...(ids && { points: {
+      at: points.length ? pointAt(points.at(-1).name) : null, missing: points.at(-1)?.missing ?? 0,
+      ...(cloud && { cloud: { at: state.cloud?.point ? pointAt(state.cloud.point) : null, missing: state.cloud?.missing, error: state.cloud?.error } }),
+    } }) }),
     close() { stop.abort(); clearTimeout(timer); return running; },
   };
 }

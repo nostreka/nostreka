@@ -568,3 +568,17 @@ test("the storage bar asks nothing until it has a Space", async () => {
   assert.deepEqual([asked, failed], [[], []]);
   view.dispose();
 });
+
+// Catches settings that show a backup on the storage host as if OneDrive had it.
+test("storage settings tell the storage host's point from the one in OneDrive", () => {
+  const page = fakePage();
+  const { settings } = runInNewContext(source("client/view/storage.js").replace(/^import .*$/gm, "").replace(/^export /gm, "") + "\n({ settings })", {
+    ...integration, ...page, URL, Intl, JSON, Map, Set, Date, setTimeout, clearTimeout, locale: "en", t: en => en, icon: () => page.el("svg"), size: String, Option: function (text, value) { return Object.assign(page.el("option", "", text), { value }); } });
+  const text = points => settings({ hostId: "home", hostName: "Home", roots: [], spaces: [], defaults: { storageHostId: "home", storageRootId: "spaces" },
+    backup: { hosts: [], snapshotAt: 1, points } }, { canManageStorage: true, spaces: [], spaceId: "personal" }, () => {}, () => {}, () => {}).textContent;
+  const at = Date.parse("2026-12-30T12:00:00Z"), shown = new Date(at).toLocaleString("en");
+  assert.ok(text({ at, missing: 0, cloud: { at: null, missing: 3 } }).includes(`From the storage host${shown}From OneDrive aloneNever · Newest point still incomplete: 3`));
+  assert.ok(text({ at, missing: 2, cloud: { at, missing: 0 } }).includes(`From the storage host${shown} · Files missing: 2From OneDrive alone${shown}`));
+  assert.ok(!text({ at, missing: 0 }).includes("OneDrive"));
+  assert.ok(!text(undefined).includes("restored in full"));
+});

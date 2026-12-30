@@ -8,10 +8,14 @@ import { backup, DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import { parentPort, workerData } from "node:worker_threads";
 
-const { dir, stage, sent } = workerData;
+const { dir, stage, sent, shared } = workerData;
 
 // Imported files never change and can outweigh everything else, so the copy leaves their bytes out from the
 // start. Like VACUUM, fill plain tables first and register views, triggers and the search table afterwards.
+// A recovery point also leaves out the bytes of saved versions and of Tet's result copies, which the conversations
+// carry too. Their column then holds the content hash as text.
+const others = { lib_revisions: ["seq"], tet_job_files: ["threadId", "eventId", "id"] };
+
 async function copyWithoutFiles(source, target) {
   using db = new DatabaseSync(target, { timeout: 5000, enableForeignKeyConstraints: false, defensive: false });
   db.prepare("ATTACH ? AS live").run(pathToFileURL(source).href + "?mode=ro");
@@ -21,6 +25,11 @@ async function copyWithoutFiles(source, target) {
     AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' AND sql NOT LIKE 'CREATE VIRTUAL%'`).all(type);
   for (const { name, sql } of plain("table")) {
     db.exec(sql);
+    if (shared && others[name]) {
+      const columns = db.prepare(`PRAGMA live.table_info("${name}")`).all().map(column => column.name);
+      db.exec(`INSERT INTO main."${name}"(${columns}) SELECT ${columns.map(column => column === "bytes" ? "NULL" : column)} FROM live."${name}"`);
+      continue;
+    }
     db.exec(name === "lib_files" ? "INSERT INTO main.lib_files(seq,id) SELECT seq,id FROM live.lib_files"
       : `INSERT INTO main."${name}" SELECT * FROM live."${name}"`);
   }
@@ -35,6 +44,11 @@ async function copyWithoutFiles(source, target) {
   const read = db.prepare("SELECT bytes FROM live.lib_files WHERE seq=? AND id=?");
   const keep = db.prepare("UPDATE main.lib_files SET bytes=? WHERE seq=? AND id=?");
   const known = new Map(sent);
+  const hand = async (sha256, bytes) => {
+    known.set(sha256, bytes.length);
+    parentPort.postMessage({ sha256, bytes }, [bytes.buffer]);
+    await once(parentPort, "message");
+  };
   for (const { seq, id, size, sha256 } of files) {
     if ([null, size].includes(known.get(sha256))) continue;
     // Hand over one file at a time, so memory holds a single file.
@@ -44,9 +58,17 @@ async function copyWithoutFiles(source, target) {
       if (!known.has(sha256)) keep.run(bytes, seq, id);
       continue;
     }
-    known.set(sha256, size);
-    parentPort.postMessage({ sha256, bytes }, [bytes.buffer]);
-    await once(parentPort, "message");
+    await hand(sha256, bytes);
+  }
+  if (shared) for (const [table, key] of Object.entries(others)) {
+    if (!db.prepare("SELECT 1 FROM main.sqlite_schema WHERE type='table' AND name=?").get(table)) continue;
+    const where = key.map(column => column + "=?").join(" AND ");
+    const one = db.prepare(`SELECT bytes FROM live.${table} WHERE ${where}`), mark = db.prepare(`UPDATE main.${table} SET bytes=? WHERE ${where}`);
+    for (const row of db.prepare(`SELECT ${key} FROM live.${table} WHERE bytes IS NOT NULL`).all()) {
+      const { bytes } = one.get(...Object.values(row)), sha256 = hash("sha256", bytes);
+      mark.run(sha256, ...Object.values(row));
+      if (![null, bytes.length].includes(known.get(sha256))) await hand(sha256, bytes);
+    }
   }
   db.exec("COMMIT");
 }

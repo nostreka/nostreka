@@ -118,17 +118,33 @@ function settings(snapshot, state, save, restore, refresh) {
       root.online && root.totalBytes != null && el("small", "", free(root) + t(" of ", " z ") + size(root.totalBytes))));
   }
   if (owner && snapshot.backup) {
-    const { error, hosts, snapshotAt, retryAt } = snapshot.backup;
+    const { error, hosts, snapshotAt, retryAt, points } = snapshot.backup;
     list.append(el("h3", "", t("Last successful backup", "Ostatnia udana kopia zapasowa")));
     if (error) list.append(el("small", "warning", retryAt
       ? t("The daily transfer limit is reached. It resets at ", "Dzienny limit transferu jest wyczerpany. Odnowi się: ") + when(retryAt) + "."
       : error === "Backup root not configured."
-        ? t(error, "Nie skonfigurowano lokalizacji kopii zapasowej.") : t(error, "Kopia zapasowa niedostępna.")));
+        ? t(error, "Nie skonfigurowano lokalizacji kopii zapasowej.")
+      : error === "The storage host needs an update."
+        ? t(error, "Komputer z plikami wymaga aktualizacji.")
+      : error === "Keep the backup and the library side by side."
+        ? t(error, "Folder kopii i folder biblioteki muszą leżeć obok siebie.") : t(error, "Kopia zapasowa niedostępna.")));
     for (const { name, at, failed } of [{ name: t("Home databases", "Bazy danych domu"), at: snapshotAt }, ...hosts]) {
       list.append(el("div", "storage-row", el("strong", "", name), el("small", failed ? "warning" : "",
         (at ? new Date(at).toLocaleString(locale) : t("Never", "Nigdy")) +
         (failed ? t(" · Last attempt failed", " · Ostatnia próba nieudana") : ""))));
     }
+  }
+  if (owner && snapshot.backup?.points) {
+    const { at, missing, cloud } = snapshot.backup.points;
+    const row = (name, at, warning) => list.append(el("div", "storage-row", el("strong", "", name), el("small", warning ? "warning" : "",
+      (at ? new Date(at).toLocaleString(locale) : t("Never", "Nigdy")) + (warning ? " · " + warning : ""))));
+    const lacks = n => n && t(`Files missing: ${n}`, `Brakujące pliki: ${n}`);
+    list.append(el("h3", "", t("Can be restored in full", "Można odtworzyć w całości")));
+    row(t("From the storage host", "Z komputera z plikami"), at, lacks(missing));
+    if (cloud) row(t("From OneDrive alone", "Z samego OneDrive"), cloud.at, cloud.error === "missing"
+      ? t("The folder is not in this OneDrive", "Nie ma tego folderu w tym OneDrive")
+      : cloud.error ? t("OneDrive could not be checked", "Nie udało się sprawdzić OneDrive")
+      : cloud.missing ? t(`Newest point still incomplete: ${cloud.missing}`, `Najnowszy punkt jeszcze niepełny, brakuje: ${cloud.missing}`) : "");
   }
   const defaults = snapshot.defaults;
   list.append(el("div", "storage-row", el("div", "", el("h3", "", t("Default storage root", "Domyślna lokalizacja")),

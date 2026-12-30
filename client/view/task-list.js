@@ -54,7 +54,8 @@ export function common(tasks, key) {
 
 // The changes for the tasks that `set` changes in fact, with the ones that take them back.
 export function changesFor(tasks, set) {
-  const changed = tasks.map(task => [task, Object.keys(set).filter(key => read(task, key) !== set[key] && own(task, key) !== set[key] && !(key === "involve" && planOf(task) !== undefined))]).filter(([, keys]) => keys.length);
+  const changed = tasks.map(task => [task, Object.keys(set).filter(key =>
+    !(key === "paused" && task.inheritedPause) && read(task, key) !== set[key] && own(task, key) !== set[key] && !(key === "involve" && planOf(task) !== undefined))]).filter(([, keys]) => keys.length);
   const of = value => changed.map(([task, keys]) => ({ project: task.project, ref: task.ref, set: Object.fromEntries(keys.map(key => [key, value(task, key)])) }));
   return { changes: of((_, key) => set[key]), undo: of(own) };
 }

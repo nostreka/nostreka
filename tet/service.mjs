@@ -7,8 +7,8 @@ import { reconcileHandoffs, storageRoute } from "../shared/transport.mjs";
 import { chunkSize } from "../client/space-download.mjs";
 import { addonState } from "./addon-state.mjs";
 import { available, createCatalog } from "./catalog.mjs";
+import { awaitsPerson, caseWrite } from "./task-board.mjs";
 import { taskOrigin } from "./task-origin.mjs";
-import { awaitsPerson } from "./task-board.mjs";
 import { spaceReport } from "./space-report.mjs";
 import { createPullDelivery } from "./pull-delivery.mjs";
 import { createPullHandovers } from "./pull-handovers.mjs";
@@ -342,7 +342,7 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
   const memory = createMemory({ db, contact: () => conversation.contact(), lib, hosts: readers, home, embeddings });
   const conversation = createConversations(db, { lib, catalog, hosts, home, memory, changed });
   const helpers = createDynamicHelpers(db, { home, lib, projectDocumentOp, changed });
-  assistant = createAssistant(db, { home, hosts, readers, lib, helpers, catalog, conversation, memory, work, config, quietHours, setQuietHours, changed, call, control, tasks, homeDir: config.homeDir ?? dirname(path) });
+  assistant = createAssistant(db, { home, hosts, readers, lib, helpers, catalog, conversation, memory, work, config, quietHours, setQuietHours, changed, call, control, tasks, questionReasons, homeDir: config.homeDir ?? dirname(path) });
   updates = createUpdateMonitor(db, {
     home,
     work,
@@ -697,13 +697,6 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
     },
   });
   const taskHostOf = threadId => lib.environmentOf(threadId) ?? homeEnvironmentId;
-  async function checkTaskWrite(write, signal) {
-    const { environmentId, headers } = write;
-    await meetThread({ environmentId, threadId: headers["x-seszat-thread-id"] });
-    const body = await documentLinks.taskWrite(write, signal);
-    return await origin.apply({ ...write, body: body ?? write.body }, signal) ?? body;
-  }
-
   const dailyReport = caretaker && createDailyReport(db, {
     spaces: () => lib.spaces(), care: space => caretaker.read(space), settings: assistant.autonomy.settings,
     enabled: () => granted(home) && home.ready && assistant.backgroundWork.enabled, quietHours, now: config.now,
@@ -732,6 +725,26 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
     const rows = lib.spaces(), project = rows.find(row => row.id === "kata-" + projectUid.toLowerCase());
     const space = project && !project.archived && rows.find(row => row.id === project.parentId);
     if (caretaker && space && !space.archived && caretaker.read(space).mode !== "off") return assistant.autonomy.inSpace(space.id).reasons;
+  }
+
+  async function checkTaskWrite(write, signal) {
+    const threadId = write.headers["x-seszat-thread-id"];
+    const { environmentId } = write;
+    await meetThread({ environmentId, threadId });
+    const body = await documentLinks.taskWrite(write, signal);
+    // Resolve the parent first so a new part inherits the conversation of its case.
+    const grouped = await origin.apply({ ...write, body: body ?? write.body }, signal);
+    const changed = await caseWrite(tasks, { ...write, body: grouped ?? body ?? write.body }, signal, questionReasons, async (id, metadata) => {
+      if (grouped && metadata?.["nostreka.involve"] === "trust") return;
+      const host = readers.get(environmentId);
+      if (!host?.ready) return;
+      const row = (await listThreads(host).catch(() => [])).find(row => row.id === id);
+      if (!row?.latestUserAuthoredMessageAt || row.applicationAgent || row.settledAt || row.archivedAt ||
+          row.delegatedFrom || row.lineage?.relationshipToParent === "subagent" || row.lineage?.workflowStep || row.lineage?.sideChat ||
+          caretaker.owns(id)) return;
+      return { environmentId, threadId: id };
+    });
+    return changed ?? grouped ?? body;
   }
 
   // The Space of the calling conversation, or of its parent for a subagent. Archiving it changes nothing here.
@@ -1571,12 +1584,12 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
           void discoverProjects();
           void caretaker.check();
         }
-        const { stage, paused, go } = resolved.state;
+        const { stage, paused, go, inheritedPause, consulting } = resolved.state;
         return {
           spaceId: project.id,
           issue: resolved.issue,
           title: visible ? resolved.title : undefined,
-          ...(visible && { stage, ...(paused && { paused }), ...(go && { go }) }),
+          ...(visible && { stage, ...(paused && { paused }), ...(go && { go }), ...(inheritedPause && { inheritedPause }), ...(consulting && { consulting }) }),
         };
       }
       case "spaceTopics": {

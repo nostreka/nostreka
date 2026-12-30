@@ -24,7 +24,8 @@ function engine() {
         return { async connect() {}, async reconnect() {}, async close() {}, async getState() { return state; },
           async *subscribeState(signal) { yield state; await new Promise(resolve => signal.addEventListener("abort", resolve)); },
           async rpc() { throw new Error("Not in this test."); },
-          threads: { async list() {
+          threads: { async getSnapshot(id) { return { projection: { thread: { id }, runs: [], messages: [] } }; },
+            async list() {
               // As in the real SDK, a time is an object.
               const time = at => at && { toJSON: () => at };
               return JSON.parse(readFileSync(process.env.TEST_THREADS, "utf8"))[environmentId]
@@ -242,4 +243,38 @@ test("the report of a Space counts its own threads and names what it could not r
   assert.deepEqual(found.coverage.threads, { read: 2, unread: 1, linkedButNotHere: 1 });
   assert.match((await report(agent, { space: other })).error, /not visible/);
   assert.match((await report(agent, { since: "2026-01-01", until: "2026-03-01" })).error, /31 days/);
+});
+
+test("local and paired conversations start cases without launching work", { timeout: 30000 }, async t => {
+  const { call, threads, list, hosts } = await startHome(t);
+  const post = async (from, path, body) => JSON.parse((await from("POST", "/tasks/api/v1/projects" + path,
+    { type: "application/json", body: JSON.stringify({ actor: "agent", ...body }) })).text);
+  const { project } = await post(hosts.home("setup"), "", { name: "plans" });
+  const space = await call("createSpace", { name: "Cases" });
+  const id = "kata-" + project.uid.toLowerCase();
+  while (true) {
+    try { await call("editSpace", { id, parentId: space.id }); break; }
+    catch (error) { if (error.status !== 404) throw error; await delay(50); }
+  }
+  await call("caretaker", { mode: "care" }, space.id);
+  for (const [environmentId, connect] of Object.entries(hosts)) {
+    const { threadId } = await call("reserve", { environmentId }, space.id);
+    threads[environmentId].push({ id: threadId, title: "Conversation", latestUserAuthoredMessageAt: new Date().toISOString() });
+    list();
+    const { issue } = await post(connect(threadId), `/${project.id}/issues`, { title: "Plan on " + environmentId });
+    assert.deepEqual(issue.metadata?.["nostreka.caseOwner"], { threadId, environmentId });
+    const path = `/${project.id}/issues`;
+    const from = connect(threadId);
+    const { issue: old } = await post(hosts.home("setup"), path, { title: "Existing task " + environmentId });
+    assert.equal(old.metadata?.["nostreka.caseOwner"], undefined);
+    await post(from, `${path}/${old.short_id}/actions/claim`, {});
+    const { issue: part } = await post(from, path, { title: "New part " + environmentId });
+    const details = JSON.parse((await from("GET", `/tasks/api/v1/projects${path}/${part.short_id}`)).text);
+    assert.equal(details.links.find(link => link.type === "parent")?.to.uid, old.uid);
+    assert.deepEqual(part.metadata?.["nostreka.caseOwner"], { threadId, environmentId });
+    const { issue: automatic } = await post(from, path, { title: "Automatic " + environmentId, metadata: { "maintenance.key": "check" } });
+    assert.equal(automatic.metadata["nostreka.involve"], "trust");
+    assert.equal(automatic.metadata["nostreka.caseOwner"], undefined);
+    assert.deepEqual((await call("caretaker", {}, space.id)).work, []);
+  }
 });

@@ -78,7 +78,7 @@ function diffById(prev = [], next = []) {
   return { ...(added.length && { added }), ...(changed.length && { changed }), ...(removed.length && { removed }) };
 }
 
-export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers, catalog, conversation, memory, work, config, quietHours = config.quietHours, setQuietHours, changed, call, control, tasks = null, homeDir = null, builtins }) {
+export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers, catalog, conversation, memory, work, config, quietHours = config.quietHours, setQuietHours, changed, call, control, tasks = null, questionReasons, homeDir = null, builtins }) {
   const sql = db.createTagStore();
   const now = config.now ?? Date.now;
   const sessionIdleMs = config.sessionIdleMs ?? DEFAULT_SESSION_IDLE_MS;
@@ -103,7 +103,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
       const spaces = lib.spaces(), space = spaces.find(row => row.id === id), personal = spaces.find(row => row.id === "personal");
       return !!space && !!personal && sees(space, personal);
     } });
-  const kata = tasks ? createKata(tasks) : null;
+  const kata = tasks ? createKata(tasks, questionReasons) : null;
   const taskReviews = kata && createTaskReviews(db, { home, kata, spaces: lib.spaces, changed });
   const localTime = new Intl.DateTimeFormat("en-GB", { timeZone, dateStyle: "full", timeStyle: "long" });
   const localTimeMinute = new Intl.DateTimeFormat("en-GB", { timeZone, dateStyle: "full", timeStyle: "short" });

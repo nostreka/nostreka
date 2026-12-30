@@ -179,16 +179,30 @@ export function createBackupPoints(db, { backupRoots, libraryRoots, verify, lock
     if (what === "spaceIndex") return spaceIndex(dirname(at.backup.realPath));
     if (what === "point") return (await manifest(at, name)).value;
     const held = (await entries(at)).map(entry => ({ ...entry, checked: intact(entry) })).filter(entry => entry.checked);
-    if (what === "hashes") {
-      const { needs } = await manifest(at, name);
-      return held.filter(entry => needs.has(entry.kind + "/" + entry.name) || (entry.kind === "points" && entry.name === name))
-        .map(entry => [[basename(dirname(dirname(entry.path))), entry.kind, entry.name].join("/"), entry.size, entry.checked.quickXor]);
+    check(what === "state" || what === "hashes", 400, "Unknown backup reading.");
+    const present = new Map(held.map(entry => [entry.kind + "/" + entry.name, entry]));
+    const points = what === "hashes" ? [{ name, ...await manifest(at, name) }] : await pointsOf(at);
+    const spaces = new Map();
+    if (points.some(point => point.value.spaceFiles?.length)) {
+      for (const row of await spaceIndex(dirname(at.backup.realPath), what === "hashes")) spaces.set(row.syncHash, row);
     }
-    check(what === "state", 400, "Unknown backup reading.");
+    // Count from the manifest. Listing only what survived silently drops lost objects.
+    function inventory({ name, needs, value }) {
+      const rows = [...needs, "points/" + name].map(key => {
+        const entry = present.get(key);
+        return entry && [[basename(dirname(dirname(entry.path))), entry.kind, entry.name].join("/"), entry.size, entry.checked.quickXor];
+      });
+      for (const row of value.spaceFiles ?? []) {
+        const local = spaces.get(row.syncHash);
+        rows.push(local?.sha256 === row.sha256 ? local.cloud ?? true : undefined);
+      }
+      return rows;
+    }
+    if (what === "hashes") return inventory(points[0]).map(row => row ?? []);
     const names = kind => held.filter(entry => entry.kind === kind).map(entry => entry.name);
     const legacy = await fs.promises.readdir(join(at.backup.realPath, "threads")).catch(missing) ?? [];
     return { folders: { backup: basename(at.backup.realPath), library: basename(at.library.realPath) },
-      points: (await pointsOf(at)).map(({ name, value }) => ({ name, missing: value.missing.length })),
+      points: points.map(point => ({ name: point.name, missing: inventory(point).filter(row => !row).length })),
       databases: names("databases"), conversations: names("conversations"),
       files: held.filter(entry => entry.kind === "files").map(entry => [entry.name, entry.size]),
       legacy: legacy.map(file => /^([a-f0-9]{64})\.json$/.exec(file)?.[1]).filter(Boolean) };

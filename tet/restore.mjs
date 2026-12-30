@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { createHash, hash } from "node:crypto";
-import { chmodSync, closeSync, copyFileSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, statSync } from "node:fs";
+import { chmodSync, closeSync, copyFileSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { CONTENT_KEYS, neededBy } from "./backup-points.mjs";
@@ -144,18 +144,52 @@ function restorePoint(root, dir, points, storageHost, chosen) {
   const objects = createObjects(root);
   const absent = point => neededBy(point).filter(name => !objects.intact(point.library, name));
   const newest = points[0];
+  const marker = join(dir, "restore-point.json");
+  if (existsSync(marker)) {
+    const resume = JSON.parse(readFileSync(marker, "utf8"));
+    if ((chosen && chosen !== resume.point) || !points.some(row => row.name === resume.point))
+      throw new Error("Resume the original recovery point or use an empty directory.");
+    chosen = resume.point;
+  }
   let point = chosen ? points.find(row => row.name === chosen) : points.find(row => !absent(row).length);
   if (!point) {
     point = newest;
     console.error("No point is complete. Restoring what is left of the newest one.");
-  } else if (point !== newest) {
+  } else if (!chosen && point !== newest) {
     console.error(`The point from ${newest.createdAt} lacks ${absent(newest).length} files. To restore it anyway, name ${join(root, "points", newest.name)}.`);
   }
   const lost = absent(point);
+  // A move and a download that hasn't arrived yet both leave the old path absent.
+  // Keep the registration pending so a second attempt can still bind the original ID.
+  const pending = new Set(point.spaceFiles?.map(row => row.syncHash).filter(Boolean));
+  const trees = new Set(point.spaceFiles?.map(row => row.treeHash));
+  function findPaths(path, prefix) {
+    for (const entry of readdirSync(path, { withFileTypes: true })) {
+      if (!pending.size) return;
+      if (!prefix && !trees.has(hash("sha256", entry.name.normalize("NFC")))) continue;
+      const name = prefix + entry.name;
+      if (entry.isDirectory()) findPaths(join(path, entry.name), name + "/");
+      else if (entry.isFile()) pending.delete(hash("sha256", name.normalize("NFC")));
+    }
+  }
+  if (pending.size) findPaths(dirname(root), "");
+  if (pending.size) {
+    console.error(`Missing or moved Space files: ${pending.size}. Finish downloading and retry the same point to recover their links.`);
+    process.exitCode = 1;
+  }
   const { library } = point;
   if (lost.some(name => name.startsWith("databases/"))) throw new Error("The databases of this point are missing or damaged.");
+  const targets = [["tasks.db", join(dir, "tasks/tasks.db")], ["tet.sqlite", join(dir, "tet.sqlite")]];
+  const identity = JSON.stringify({ point: point.name, host: storageHost ?? point.storageHostId, databases: point.databases });
   mkdirSync(join(dir, "tasks"), { recursive: true, mode: 0o700 });
-  for (const [name, target] of [["tasks.db", join(dir, "tasks/tasks.db")], ["tet.sqlite", join(dir, "tet.sqlite")]]) {
+  if (existsSync(marker)) {
+    if (readFileSync(marker, "utf8") !== identity)
+      throw new Error("This destination belongs to another recovery point or storage host. Resume the original point or use an empty directory.");
+  } else {
+    if (targets.some(([, target]) => existsSync(target))) throw new Error("Existing databases without a recovery marker. Use an empty directory.");
+    writeFileSync(marker, identity, { flag: "wx", mode: 0o600 });
+  }
+  for (const [name, target] of targets) {
     if (existsSync(target)) continue;
     copyFileSync(objects.place(library, "databases/" + point.databases[name]), target + ".part");
     chmodSync(target + ".part", 0o600);
@@ -212,7 +246,8 @@ function restorePoint(root, dir, points, storageHost, chosen) {
   const since = Map.groupBy((existsSync(folder) ? readdirSync(folder) : [])
     .filter(name => /^[a-f0-9]{64}-[a-f0-9]{64}\.json$/.test(name) && !names.has(name)), keyOf);
   // A conversation that the newest point no longer has was deleted. One that no point has yet is new.
-  const keys = [...newest.conversations.map(({ name }) => keyOf(name)), ...[...since.keys()].filter(key => !listed.has(key))];
+  const deleted = new Set(newest.deletedThreads);
+  const keys = [...newest.conversations.map(({ name }) => keyOf(name)), ...[...since.keys()].filter(key => !listed.has(key) && !deleted.has(key))];
   let count = 0, later = 0;
   for (const key of keys) {
     let record = null;
@@ -254,6 +289,7 @@ function restore(path, dir, storageHost) {
   const chosen = statSync(path).isFile() ? basename(path) : undefined;
   const root = chosen ? dirname(dirname(path)) : path;
   const points = readPoints(root);
+  if (!points.length && existsSync(join(dir, "restore-point.json"))) throw new Error("The recovery point is missing.");
   if (chosen && !points.some(point => point.name === chosen)) throw new Error("Not a backup point.");
   return points.length ? restorePoint(root, dir, points, storageHost, chosen) : restoreExport(root, dir);
 }

@@ -164,7 +164,8 @@ for (const local of [false, true]) test(`Space document links survive a folder-o
   fs.writeFileSync(join(folder, "edited.md"), "after");
   w.sync();
   const copy = rebuild(t, w);
-  assert.equal(copy.status, 0, copy.stderr);
+  assert.equal(copy.status, 1);
+  assert.match(copy.stderr, /Missing or moved Space files: 1/);
   using ledger = new DatabaseSync(join(copy.tet, "tasks/tasks.db"));
   const [, itemId, revisionId] = new URL(ledger.prepare("SELECT title FROM issues").get().title).pathname.slice(1).split("/");
   if (local) {
@@ -182,7 +183,7 @@ for (const local of [false, true]) test(`Space document links survive a folder-o
   const { client, lib } = copy.open();
   const [sp] = lib.uncreatedSpaces();
   const result = await client.ensureSpace(sp, { exclusive: false, restore: lib.spaceFiles.pendingRestore(sp.id) });
-  assert.equal(result.restored, true);
+  assert.deepEqual([result.restored, result.missing], [false, 1]);
   const read = (itemId, revisionId) => client.read(sp, undefined, { itemId, revisionId });
   assert.equal((await read(binary.itemId, binary.revisionId)).path, "photo.bin");
   assert.equal((await read(itemId, revisionId)).path, "private-plan.md");
@@ -190,6 +191,112 @@ for (const local of [false, true]) test(`Space document links survive a folder-o
   assert.equal((await read(changed.itemId)).text, "after");
   await assert.rejects(read(changed.itemId, changed.revisionId));
   await assert.rejects(read(moved.itemId));
+});
+
+test("a delayed Space folder keeps the point incomplete and registration can resume", async t => {
+  const w = world(t), sp = w.lib.space("personal");
+  await w.nas.ensureSpace(sp, { exclusive: false });
+  const doc = await w.nas.write(sp, "late.md", { text: "original" });
+  await w.run();
+  w.sync(name => !name.startsWith("Spaces/"));
+  w.pass(3_600_001);
+  const partial = (await w.run()).points;
+  assert.deepEqual([partial.missing, partial.cloud.at, partial.cloud.missing], [0, null, 1]);
+  const copy = rebuild(t, w);
+  assert.equal(copy.status, 1);
+  assert.match(copy.stderr, /Missing or moved Space files: 1/);
+  const { lib, client } = copy.open();
+  const register = () => client.ensureSpace(sp, { exclusive: false, restore: lib.spaceFiles.pendingRestore(sp.id) });
+  assert.equal((await register()).restored, false);
+  const path = join("Spaces", sp.folderName, "late.md");
+  w.cloud.set(path, Buffer.from("modified"));
+  w.pass(3_600_001);
+  assert.equal((await w.run()).points.cloud.missing, 1);
+  w.sync();
+  w.pass(3_600_001);
+  assert.equal((await w.run()).points.cloud.at, partial.at);
+  fs.writeFileSync(join(copy.synced, path), w.cloud.get(path));
+  assert.equal(copy.run().status, 0);
+  assert.equal((await register()).restored, true);
+  assert.equal((await client.read(sp, undefined, { itemId: doc.itemId, revisionId: doc.revisionId })).text, "original");
+  const edit = await client.write(sp, "late.md", { text: "changed", baseRevisionId: doc.revisionId });
+  const reverted = await client.write(sp, "late.md", { text: "original", baseRevisionId: edit.revisionId });
+  await register();
+  assert.equal((await client.read(sp, undefined, { itemId: doc.itemId })).revisionId, reverted.revisionId);
+});
+
+test("losing an older point's content on both sides cannot displace the last whole point", async t => {
+  const w = world(t);
+  w.say("one", "whole");
+  await w.run();
+  w.sync();
+  w.pass(3_600_001);
+  const whole = (await w.run()).points.cloud.at;
+  const bytes = randomBytes(30);
+  w.say("one", "second", bytes);
+  w.pass();
+  await w.run();
+  w.sync();
+  const path = "Library/files/" + sha(bytes);
+  fs.unlinkSync(join(w.synced, path));
+  w.cloud.delete(path);
+  w.laptop.ready = false;
+  w.pass(3_600_001);
+  const second = (await w.run()).points;
+  assert.deepEqual([second.missing, second.cloud.at, second.cloud.missing], [1, whole, 1]);
+  w.pass();
+  assert.equal((await w.run()).points.cloud.at, whole);
+  assert.equal(Date.parse(w.points()[0].createdAt), whole);
+});
+
+test("a failed listing keeps the last conversation, a confirmed empty listing retires it", async t => {
+  const w = world(t);
+  w.say("last", "remember");
+  await w.run();
+  w.sync();
+  const orphan = [...w.cloud].find(([name]) => name.startsWith("Backup/conversations/"));
+  w.threads.clear();
+  w.laptop.ready = false;
+  w.pass();
+  await w.run();
+  assert.equal(w.points().at(-1).conversations.length, 1);
+  w.laptop.ready = true;
+  w.pass();
+  await w.run();
+  assert.equal(w.points().at(-1).conversations.length, 0);
+  w.sync();
+  const cloud = new Map(w.cloud);
+  for (const name of [...cloud.keys()].filter(key => key.startsWith("Backup/points/")).sort().slice(0, -1)) cloud.delete(name);
+  cloud.set(...orphan);
+  assert.equal(rebuild(t, w, { cloud }).open().lib.threads("personal").length, 0);
+});
+
+test("a retry stays on the original databases and refuses an unrelated destination", async t => {
+  const w = world(t);
+  w.say("one", "original");
+  await w.run();
+  w.sync();
+  const copy = rebuild(t, w);
+  assert.equal(copy.status, 0, copy.stderr);
+  w.pass();
+  w.say("one", "later");
+  await w.run();
+  w.sync();
+  fs.cpSync(w.synced, copy.synced, { recursive: true });
+  const again = copy.run();
+  assert.equal(again.status, 0, again.stderr);
+  assert.ok(again.stdout.includes(w.points()[0].createdAt));
+  const latest = walk(join(copy.synced, "Backup/points")).at(-1);
+  const other = spawnSync(process.execPath, ["--preserve-symlinks", "--preserve-symlinks-main", "build/seszat/tet/restore.mjs",
+    join(copy.synced, "Backup/points", latest), copy.tet, "new-nas"], { encoding: "utf8" });
+  assert.equal(other.status, 1);
+  assert.match(other.stderr, /original recovery point/);
+  fs.unlinkSync(join(copy.tet, "restore-point.json"));
+  const before = fs.readFileSync(join(copy.tet, "tet.sqlite"));
+  const refused = copy.run();
+  assert.equal(refused.status, 1);
+  assert.match(refused.stderr, /Existing databases/);
+  assert.deepEqual(fs.readFileSync(join(copy.tet, "tet.sqlite")), before);
 });
 
 test("QuickXorHash matches OneDrive's", () => {
@@ -401,12 +508,13 @@ test("a restore includes what conversations said after the last point", async t 
   assert.deepEqual(["bloom", "Lilies", "Timber"].map(word => lib.search("personal", word).length), [1, 1, 1]);
   assert.equal(lib.open("personal", { source: "backup", environmentId: "laptop", threadId: "shed" }).messages[0].files[0].missing, false);
   // The next point no longer has a deleted conversation. A copy that sync has not removed yet changes nothing.
-  const stale = [...w.cloud].filter(([name]) => name.startsWith("Backup/"));
+  const stale = [...w.cloud].filter(([name]) => name.startsWith("Backup/conversations/"));
   w.threads.delete("garden");
   w.pass();
   await w.run();
   w.sync();
   const cloud = new Map([...stale, ...w.cloud]);
+  for (const name of [...cloud.keys()].filter(key => key.startsWith("Backup/points/")).sort().slice(0, -1)) cloud.delete(name);
   assert.deepEqual(rebuild(t, w, { cloud }).open().lib.threads("personal").map(row => row.ref.threadId).sort(), ["pond", "shed"]);
 });
 

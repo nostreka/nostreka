@@ -349,11 +349,12 @@ export function serveStorage(channel, store, {
         }
         const dir = spaceFiles.ensureSpaceFolder(sp);
         if (!dir) fail(404, "Storage root not found.");
+        let missing;
         if (store?.registerSpace ? store.registerSpace(sp) : true) {
-          if (msg.restore) spaceFiles.restoreSpace(sp, msg.restore);
+          if (msg.restore) missing = spaceFiles.restoreSpace(sp, msg.restore);
           spaceFiles.watchSpace(sp);
         } else if (msg.restore) fail(409, "Cannot register this Space.");
-        await sendJson({ id, ok: true, value: { ensured: true, spaceId: sp.id, folderName: sp.folderName, ...(msg.restore && { restored: true }) } });
+        await sendJson({ id, ok: true, value: { ensured: true, spaceId: sp.id, folderName: sp.folderName, ...(msg.restore && { restored: !missing, missing }) } });
         return;
       }
       if (action === "list") {

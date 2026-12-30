@@ -233,6 +233,20 @@ export function serveStorage(channel, store, {
     if (!wasWatched) spaceFiles.watchSpace(sp);
   }
 
+  async function sendStream(id, stream, signal) {
+    let bytesSent = 0;
+    for await (const chunk of stream) {
+      signal.throwIfAborted();
+      if (!current() || !channel.active) throw Object.assign(new Error("Storage channel closed."), { status: 503 });
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      if (buf.length) {
+        await sendBytes(channel, id, buf, signal);
+        bytesSent += buf.length;
+      }
+    }
+    await sendJson({ id, end: true, bytesSent });
+  }
+
   channel.onbinary = async (id, bytes) => {
     const entry = active.get(id);
     if (!entry?.stream || entry.stream.closed) return;
@@ -412,17 +426,7 @@ export function serveStorage(channel, store, {
               contentRange: opened.contentRange,
             },
           });
-          let bytesSent = 0;
-          for await (const chunk of opened.stream) {
-            signal.throwIfAborted();
-            if (!current() || !channel.active) throw Object.assign(new Error("Storage channel closed."), { status: 503 });
-            const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-            if (buf.length) {
-              await sendBytes(channel, id, buf, signal);
-              bytesSent += buf.length;
-            }
-          }
-          await sendJson({ id, end: true, bytesSent });
+          await sendStream(id, opened.stream, signal);
         } finally {
           opened.stream?.destroy?.();
         }
@@ -469,15 +473,39 @@ export function serveStorage(channel, store, {
         await sendJson({ id, ok: true, value });
         return;
       }
-      if (action === "uploadChunk" || action === "backup") {
-        const backup = action === "backup";
+      // Only the Tet home opens, confirms or drops an upload to the library and lets somebody read from it.
+      if (["libraryExpect", "libraryStore", "libraryForget", "libraryTicket"].includes(action)) {
+        if (!backupWriter) fail(403, "Only the Tet home can manage the files library.");
+        const { library } = spaceFiles;
+        if (!library) fail(404, "The files library is not configured here.");
+        const value = action === "libraryExpect" ? await library.expect(msg)
+          : action === "libraryStore" ? await library.store(msg.uploadId)
+          : action === "libraryForget" ? await library.forget(msg.uploadId)
+          : await library.ticket(msg.rootId, msg.sha256);
+        await sendJson({ id, ok: true, value });
+        return;
+      }
+      if (action === "libraryRead") {
+        if (!spaceFiles.library) fail(404, "The files library is not configured here.");
+        const { stream, ...start } = await spaceFiles.library.open(msg.ticket, { offset: msg.offset, length: msg.length });
+        try {
+          await sendJson({ id, start });
+          await sendStream(id, stream, signal);
+        } finally {
+          stream.destroy?.();
+        }
+        return;
+      }
+      if (["uploadChunk", "backup", "libraryChunk"].includes(action)) {
+        const backup = action === "backup", library = action === "libraryChunk";
         if (backup && !backupWriter) fail(403, "Only the Tet home can export backups.");
         const { uploadId, offset, size } = msg;
         let sp;
         if (!Number.isSafeInteger(size) || size < 0 || (!backup && size > MAX_UPLOAD_CHUNK_BYTES)) {
           fail(413, "Upload chunk size out of bounds.");
         }
-        if (!backup) {
+        if (library && !spaceFiles.library) fail(404, "The files library is not configured here.");
+        if (!backup && !library) {
           sp = resolveRef(msg.space);
           if (!Number.isSafeInteger(offset) || offset < 0) fail(400, "Invalid upload offset.");
           const st = spaceFiles.uploadStatus(sp, uploadId);
@@ -511,6 +539,7 @@ export function serveStorage(channel, store, {
         try {
           const appendPromise = backup
             ? spaceFiles.writeBackup(msg.rootId, msg.path, stream.readable, { signal, size })
+            : library ? spaceFiles.library.append(uploadId, offset, stream.readable, { signal })
             : spaceFiles.appendUploadChunk(sp, uploadId, offset, stream.readable, { signal, maxChunkBytes: MAX_UPLOAD_CHUNK_BYTES });
           appendPromise.catch(() => {});
           await sendJson({ id, ready: true });
@@ -801,6 +830,10 @@ export function storageClient(channel, {
   // Slow/paused consumers fail only this stream at writeTimeoutMs (<10s) so the
   // shared Connect channel stays healthy for concurrent requests.
   function readStream(space, path, { offset, length, allowHydrate = true, signal } = {}) {
+    return download({ action: "read", space, path, offset, length, stream: true, allowHydrate }, signal);
+  }
+
+  function download(request, signal) {
     return new Promise((resolve, reject) => {
       if (signal?.aborted) return reject(signal.reason);
       if (!channel.active) return reject(disconnectedError());
@@ -903,7 +936,7 @@ export function storageClient(channel, {
       });
       resetTimer();
       signal?.addEventListener("abort", onAbort, { once: true });
-      channel.send({ id, action: "read", space, path, offset, length, stream: true, allowHydrate })
+      channel.send({ id, ...request })
         .catch(() => failRequest(disconnectedError()));
     });
   }
@@ -1043,6 +1076,12 @@ export function storageClient(channel, {
     backupFiles: (rootId, signal) => call("backupRoot", { rootId, files: true }, signal),
     pruneBackup: (rootId, signal) => call("pruneBackup", { rootId }, signal),
     writeBackup: (rootId, path, chunks, { size, signal }) => upload({ action: "backup", rootId, path, size }, chunks, signal),
+    libraryExpect: (upload, signal) => call("libraryExpect", upload, signal),
+    libraryChunk: (uploadId, offset, bytes, signal) => upload({ action: "libraryChunk", uploadId, offset, size: bytes.length }, [bytes], signal),
+    libraryStore: (uploadId, signal) => call("libraryStore", { uploadId }, signal),
+    libraryForget: (uploadId, signal) => call("libraryForget", { uploadId }, signal),
+    libraryTicket: (rootId, sha256, signal) => call("libraryTicket", { rootId, sha256 }, signal),
+    libraryRead: (ticket, { offset, length, signal } = {}) => download({ action: "libraryRead", ticket, offset, length }, signal),
     transport,
     hello: signal => call("hello", {}, signal),
     hostLoad: async signal => {

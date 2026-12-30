@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { localPaths, markdown, removeFolders } from "../kottos/deliveries.mjs";
+import { localPaths, markdown, publishedDelivery, removeFolders } from "../kottos/deliveries.mjs";
 import { SCENARIOS } from "../kottos/deliveries/scenarios.mjs";
 import { problem, score, textOf } from "../kottos/deliveries/score.mjs";
 
@@ -80,4 +80,13 @@ test("the helper's documents can be read back", t => {
     execFileSync("python3", [fileURLToPath(new URL("../kottos/deliveries/table.py", import.meta.url)), join(dir, "in.csv"), out, "Próba"]);
     assert.match(textOf(out, readFileSync(out)), /EX722-01/);
   }
+});
+
+test("renamed revisions share a document and keep their own download ids", () => {
+  const first = publishedDelivery({ id: "a", name: "template.pdf" });
+  const revision = publishedDelivery({ id: "b", name: "final.pdf", fileId: "a" });
+  const variant = publishedDelivery({ id: "c", name: "template.pdf" });
+  assert.equal(first.document, revision.document);
+  assert.notEqual(first.document, variant.document);
+  assert.equal(revision.id, "b");
 });

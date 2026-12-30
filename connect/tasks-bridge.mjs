@@ -14,6 +14,7 @@ import {
   parseTasksProxyPath,
 } from "../tet/tasks.mjs";
 import { addonRoutes, isAddonRoute } from "../shared/addons.mjs";
+import { createDeliveryOutbox } from "../shared/delivery-outbox.mjs";
 import { createAgentFilesBackend, handleAgentFilesHttp, isPreferencesRoute } from "../shared/agent-files.mjs";
 
 const BRIDGE_REQUEST_TIMEOUT_MS = 35_000;
@@ -130,7 +131,20 @@ export function createTasksBridge({ home, author = "seszat", environmentId = nul
     return reply.data?.value;
   }
 
+  // Direct to the storage host that the home named, with this computer's own grant to it.
+  async function storageAt(hostId, run) {
+    const entry = storageByHostId.get(hostId);
+    if (!entry || entry.channel?.active === false) {
+      throw Object.assign(new Error(`${knownStorageHosts.get(hostId)?.name ?? hostId} is offline.`), { status: 503 });
+    }
+    return run(entry.client);
+  }
+  const outbox = createDeliveryOutbox({ dir: join(home, "userdata/secrets/deliveries"), storage: storageAt,
+    home: (params, signal) => callHomeSync("spaceFilesDelivery", params, signal) });
+
   const filesBackend = createAgentFilesBackend({
+    deliveries: outbox,
+    storage: storageAt,
     resolveSpace: ({ space, threadId, parentThreadId, signal }) =>
       callHomeSync("spaceFilesResolve", { space, threadId, parentThreadId }, signal),
     listSpaces: ({ threadId, parentThreadId, signal }) =>
@@ -396,6 +410,7 @@ export function createTasksBridge({ home, author = "seszat", environmentId = nul
           }
         }
         await ensureServer();
+        void outbox.wake();
       });
     },
     reconcileActiveRoutes(activeRouteIds) {
@@ -432,6 +447,7 @@ export function createTasksBridge({ home, author = "seszat", environmentId = nul
       routeStorageHost.set(routeId, { hostId, name: entry.name });
       knownStorageHosts.set(hostId, { name: entry.name });
       revokedStorageHosts.delete(hostId);
+      void outbox.wake();
       return true;
     },
     removeStorageChannel(routeId, { revoked: isRevoked = false } = {}) {
@@ -451,6 +467,7 @@ export function createTasksBridge({ home, author = "seszat", environmentId = nul
     },
     close() {
       closed = true;
+      outbox.close();
       routes.clear();
       knownRoutes.clear();
       storageByRoute.clear();

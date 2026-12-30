@@ -835,14 +835,17 @@ test("a work host starts a helper on the requested family and level or refuses",
   assert.equal(name, "Astra 6.3");
   await call("start", { space, commandId: crypto.randomUUID(), text: "Zrób", model });
   await call("start", { space, commandId: crypto.randomUUID(), text: "Zrób" });
-  assert.deepEqual(created.map(input => input.modelSelection), [{ complexity: "complex",
-    pin: { instanceId: "local-codex", model: "astra-6.3", options: [{ id: "reasoningEffort", value: "high" }] } }, undefined]);
+  const { name: _, ...level } = chooseModel(choices, "complex");
+  await call("start", { space, commandId: crypto.randomUUID(), text: "Zrób", model: level });
+  // The family the person named is a fixed model. A level alone stays on Auto, which may change it at a usage limit.
+  assert.deepEqual(created.map(input => input.modelSelection), [
+    { instanceId: "local-codex", model: "astra-6.3", options: [{ id: "reasoningEffort", value: "high" }] }, undefined,
+    { complexity: "complex", pin: { instanceId: "local-claude", model: "opus" } }]);
 
-  assert.equal(chooseModel(choices, "complex").pin.model, "opus");
   assert.throws(() => chooseModel(choices, "complex", "google"), { status: 409, message: /No google model.*families: anthropic, openai/ });
   alternatives = [alternatives[0], row("openai", "local-codex", "astra-6.3", false)];
   const limited = await call("modelChoices", { space, complexity: "complex" });
   assert.throws(() => chooseModel(limited, "complex", "openai"), { status: 409 });
   await assert.rejects(call("modelChoices", { space, complexity: "huge" }), { status: 400 });
-  assert.equal(created.length, 2);
+  assert.equal(created.length, 3);
 });

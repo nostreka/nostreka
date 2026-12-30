@@ -16,7 +16,7 @@ const elsewhere = { review: false, status: "already-handed-over", next: "This pu
 const manual = { review: false, next: "Nobody reviews pull requests here by itself. Where the change deserves it " +
   "or the project asks for it, have a fresh subagent review it first. Then go on with this project's own way of delivery." };
 
-export function createPullHandovers(db, { kata, getSpace, findProject, discoverProjects, care, automatic = () => false, enrolled = () => false, now = Date.now }) {
+export function createPullHandovers(db, { kata, getSpace, findProject, discoverProjects, care, automatic = () => false, reported = () => false, enrolled = () => false, now = Date.now }) {
   db.exec("CREATE TABLE IF NOT EXISTS tet_pull_handovers (id TEXT PRIMARY KEY, data TEXT NOT NULL)");
   const sql = db.createTagStore();
   const read = id => JSON.parse(sql.get`SELECT data FROM tet_pull_handovers WHERE id=${id}`?.data ?? "null");
@@ -178,6 +178,8 @@ export function createPullHandovers(db, { kata, getSpace, findProject, discoverP
     const { url, head, thread, by, at, review } = op.pull;
     const project = space(link.project);
     if (!project || holder(link.project) !== op.spaceId) return;
+    // Only tries that failed by themselves are no question. A review the person stopped still is.
+    const quiet = !!review?.spent && reported(link.project) && !await kata.alone(project, link.ref, signal);
     await kata.changePulls(project, link.ref, data => {
       const { issue, metadata, pulls } = data;
       if (issue.uid !== link.uid || issue.status !== "open") return;
@@ -194,7 +196,7 @@ export function createPullHandovers(db, { kata, getSpace, findProject, discoverP
         return { ...patch, "nostreka.reviews": other };
       }
       const next = patch ? { ...metadata, ...patch } : metadata;
-      const verdict = judging(key, review, automatic(op))({ issue, metadata: next, pulls: pullsOf(next) });
+      const verdict = judging(key, review, automatic(op), quiet)({ issue, metadata: next, pulls: pullsOf(next) });
       return patch ? { ...patch, ...verdict } : verdict;
     }, signal);
   }
@@ -328,7 +330,7 @@ export function createPullHandovers(db, { kata, getSpace, findProject, discoverP
     const url = op?.pull.url ?? parsed.url;
     const entry = { head, thread: parentThreadId || threadId, by: threadId, at: at() };
     if (!ref) ref = await kata.create(project, { title: title.trim().slice(0, 200), body: url, once: "pull:" + url,
-      metadata: { "seszat.threads": [entry.thread], "nostreka.pulls": { [url]: entry }, "nostreka.now": handedNow(url, entry, title) } }, signal);
+      metadata: { "nostreka.involve": "trust", "seszat.threads": [entry.thread], "nostreka.pulls": { [url]: entry }, "nostreka.now": handedNow(url, entry, title) } }, signal);
     const target = await kata.pullTask(project, ref, signal);
     if (target.stage === "done") fail(409, "This task is closed. Name an open one, or give a title for a new one.");
     if (target.pulls.some(item => item.merges && keyOf(pullLink(item.url)) === id)) return elsewhere;

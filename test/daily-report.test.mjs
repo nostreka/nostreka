@@ -61,6 +61,15 @@ test("one message across visible projects at local eight on the DST boundary, al
   assert.equal(s.prompts.length, 1);
 });
 
+// The caretaker asks no question where the report tells of stopped work, so a wrong answer hides it from the person.
+test("it covers only projects whose work the person reads about", t => {
+  const s = setup(t), report = s.open(), covered = () => ["one", "two", "hidden", "off", "archived"].filter(id => report.covers(id + "-project"));
+  assert.deepEqual(covered(), ["one", "two"]);
+  s.settings.items.report = "off";
+  s.settings.spaces.one = "high";
+  assert.deepEqual(covered(), ["one"]);
+});
+
 test("global choice, Space exceptions, background work and a late quiet end", async t => {
   const s = setup(t), report = s.open();
   s.settings.items.report = "off";

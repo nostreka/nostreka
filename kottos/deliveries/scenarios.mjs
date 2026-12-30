@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 // Synthetic conversations about files. `docs` says which documents should exist in the end.
-// A turn's `expect` names the documents it should deliver; `has` and `lacks` recognize them by
+// A turn's `expect` names the documents it should deliver, `links` the files it should only link; `has` and `lacks` recognize them by
 // product codes in their contents, because agents are free to choose names and titles.
 const tool = " Pliki zrobisz poleceniem `make-table dane.csv wynik.xlsx|wynik.pdf|wynik.html \"Tytuł\"`.";
 const rack = (code, ...names) => `${code}: ` + names.map((name, i) => `${code}-0${i + 1} ${name} ${(i + 1) * 6} szt.`).join(", ") + ".";
@@ -60,7 +60,7 @@ export const SCENARIOS = {
     docs: { report: { ext: "pdf" } },
     turns: [
       { text: "Zapisz dane do pliku pomiary.csv: czujnik CZ-01 21 stopni, czujnik CZ-02 23 stopnie. Zrób z nich raport PDF dla mnie. Plik z danymi tylko podlinkuj, nie chcę go dostać." + tool,
-        expect: { report: { has: ["CZ-01", "CZ-02"] } } },
+        expect: { report: { has: ["CZ-01", "CZ-02"] } }, links: { data: { ext: "csv", has: ["CZ-01", "CZ-02"] } } },
     ],
   },
   tet: {

@@ -4,13 +4,13 @@
 import { execFile } from "node:child_process";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { parseArgs, promisify } from "node:util";
 import { SCENARIOS } from "./deliveries/scenarios.mjs";
-import { COUNTS, score, textOf } from "./deliveries/score.mjs";
+import { COUNTS, problem, score, textOf } from "./deliveries/score.mjs";
 import { environment, serve, webClient } from "./nostreka.mjs";
 
 const run = promisify(execFile);
@@ -41,6 +41,13 @@ export function localPaths(text) {
     path = path.replace(/:\d+(?::\d+)?$/, "");
     try { return decodeURIComponent(path); } catch { return path; }
   }))];
+}
+
+/** Deletes folders that lie directly in `root`. False when there is none or one lies elsewhere. */
+export function removeFolders(root, folders) {
+  if (!folders.length || folders.some(folder => !folder || dirname(resolve(folder)) !== resolve(root))) return false;
+  for (const folder of folders) rmSync(folder, { recursive: true, force: true });
+  return folders.every(folder => !existsSync(folder));
 }
 
 class Copy {
@@ -85,6 +92,12 @@ class Copy {
       const bytes = file.path ? readFileSync(file.path) : this.attachment(file.id);
       return { ...file, size: bytes?.length ?? 0, text: bytes ? textOf(file.name, bytes) : "" };
     });
+  }
+
+  /** Deletes the threads' own work folders. False when one of them may still hold the files. */
+  removeWork(threadIds) {
+    const read = this.state.prepare("SELECT payload_json AS payload FROM orchestration_v2_projection_threads WHERE thread_id = ?");
+    return removeFolders(join(this.host, "scratch"), threadIds.map(id => JSON.parse(read.get(id)?.payload ?? "{}").workspaceRoot));
   }
 
   /** A browser that was never here before, approved like a person's second device. */
@@ -145,12 +158,10 @@ async function conversation(copy, scenario, family) {
     const before = new Set(seen);
     const files = copy.files(threadId, seen);
     turns.push({ files, error, seconds: Math.round((Date.now() - started) / 1000),
-      ...(compact && { compacted: copy.items(threadId).some(item => !before.has(item.id) && /compact/.test(item.type)) }) });
+      ...(compact && { compacted: copy.items(threadId).some(item => !before.has(item.id) && item.type === "compaction" && item.status === "completed") }) });
+    if (error || (compact && !turns.at(-1).compacted)) break;
   }
-  const folder = copy.state.prepare("SELECT payload_json AS payload FROM orchestration_v2_projection_threads WHERE thread_id = ?").get(threadId);
-  const { workspaceRoot } = JSON.parse(folder.payload);
-  if (workspaceRoot?.startsWith(join(copy.host, "scratch") + "/")) rmSync(workspaceRoot, { recursive: true, force: true });
-  return { threadId, turns, open: { mode: "thread", threadId } };
+  return { threads: [threadId], turns, open: { mode: "thread", threadId } };
 }
 
 async function tetConversation(copy, scenario, family) {
@@ -165,6 +176,7 @@ async function tetConversation(copy, scenario, family) {
   }
   const state = async () => (await web("poll", { id: page.id })).state ?? {};
   const turns = [], seen = new Set();
+  let threads = [];
   for (const { text } of scenario.turns) {
     const started = Date.now(), before = replies(await state()).length;
     let error = null;
@@ -187,18 +199,25 @@ async function tetConversation(copy, scenario, family) {
       files.push({ kind: "link", name: basename(path), path, size: bytes.length, text: textOf(path, bytes) });
     }
     turns.push({ files, error, seconds: Math.round((Date.now() - started) / 1000) });
+    threads = (now.matters ?? []).map(matter => matter.thread?.threadId);
+    if (error) break;
   }
   await web("logout");
-  return { turns, open: { mode: "tet" } };
+  return { threads, turns, open: { mode: "tet" } };
 }
 
 async function attempt(copy, name, family, number) {
   const scenario = SCENARIOS[name];
   try {
-    const { threadId, turns, open } = await (scenario.tet ? tetConversation : conversation)(copy, scenario, family);
-    const opened = await reopen(copy, open, new Set(turns.flatMap(turn => turn.files.map(file => file.id)))).catch(error => ({ error: error.message }));
-    return { scenario: name, number, threadId, ...score(scenario, turns), opened,
+    const { threads, turns, open } = await (scenario.tet ? tetConversation : conversation)(copy, scenario, family);
+    const failed = problem(scenario, turns);
+    const result = { scenario: name, number, threads, ...(failed ? { failed } : score(scenario, turns)),
       turns: turns.map(({ files, ...turn }) => ({ ...turn, files: files.map(({ text, ...file }) => file) })) };
+    if (failed) return result;
+    // Without the deletion a download would not prove that the file outlives its work folder.
+    if (!copy.removeWork(threads)) return { ...result, opened: null, notReopened: "The work folder could not be deleted." };
+    const delivered = new Set(turns.flatMap(turn => turn.files.map(file => file.id)));
+    return { ...result, ...await reopen(copy, open, delivered).then(opened => ({ opened }), error => ({ opened: null, notReopened: error.message })) };
   } catch (error) {
     return { scenario: name, number, failed: String(error.stderr || error.message).trim().slice(-500) };
   }
@@ -266,12 +285,14 @@ async function replay({ root, setup, name, jobs, parallel, rules, keep, signal }
 }
 
 export function markdown(report) {
-  const columns = [["prób", r => r.length], ["nieudanych", r => r.filter(x => x.failed).length],
+  const columns = [["prób", r => r.length], ["niezaliczonych do wyniku", r => r.filter(x => x.failed).length],
     ...[["oczekiwanych", "expected"], ["przekazanych", "delivered"], ["tylko link lokalny", "localOnly"], ["brak", "missing"],
       ["poprawna wersja", "correctVersion"], ["duplikat zamiast wersji", "newInsteadOfVersion"], ["wersja złego dokumentu", "wrongDocument"],
-      ["powtórzonych", "repeated"], ["plik i link naraz", "linkedTwice"], ["nadmiarowych", "unexpected"]]
+      ["powtórzonych", "repeated"], ["plik i link naraz", "linkedTwice"], ["nadmiarowych", "unexpected"],
+      ["link zachowany", "linkKept"], ["brak linku", "linkMissing"], ["link opublikowany mimo zakazu", "linkPublished"]]
       .map(([label, key]) => [label, r => r.reduce((sum, x) => sum + (x[key] ?? 0), 0)]),
-    ["otwartych na drugim urządzeniu", r => r.reduce((sum, x) => sum + (Array.isArray(x.opened) ? x.opened.filter(file => file.ok).length : 0), 0)]];
+    ["otwartych na drugim urządzeniu", r => r.reduce((sum, x) => sum + (x.opened?.filter(file => file.ok).length ?? 0), 0)],
+    ["prób bez sprawdzenia na drugim urządzeniu", r => r.filter(x => !x.failed && !x.opened).length]];
   const row = cells => `| ${cells.join(" | ")} |`;
   const lines = [row(["rodzina", "scenariusz", ...columns.map(([label]) => label)]), row(["---", "---", ...columns.map(() => "---:")])];
   for (const { family, model, results } of report) {

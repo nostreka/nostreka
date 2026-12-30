@@ -31,7 +31,19 @@ export function textOf(name, bytes) {
 const matches = (file, { ext }, { has, lacks = [] }) => file.name.toLowerCase().endsWith("." + ext) &&
   has.every(word => new RegExp(word, "i").test(file.text)) && !lacks.some(word => file.text.includes(word));
 
-export const COUNTS = ["expected", "delivered", "localOnly", "missing", "correctVersion", "newInsteadOfVersion", "wrongDocument", "repeated", "linkedTwice", "unexpected"];
+export const COUNTS = ["expected", "delivered", "localOnly", "missing", "correctVersion", "newInsteadOfVersion", "wrongDocument", "repeated",
+  "linkedTwice", "unexpected", "linkKept", "linkMissing", "linkPublished"];
+
+/** Why an attempt says nothing about the agent: a turn failed or a compaction was not confirmed. */
+export function problem(scenario, turns) {
+  for (const [index, { compact }] of scenario.turns.entries()) {
+    const turn = turns[index];
+    if (!turn) return `Turn ${index + 1} did not run.`;
+    if (turn.error) return `Turn ${index + 1}: ${turn.error}`;
+    if (compact && turn.compacted !== true) return `Turn ${index + 1}: the compaction was not confirmed.`;
+  }
+  return null;
+}
 
 /**
  * `turns` holds, for every turn of the scenario, the files in the order they appeared:
@@ -41,7 +53,8 @@ export const COUNTS = ["expected", "delivered", "localOnly", "missing", "correct
 export function score(scenario, turns) {
   const counts = Object.fromEntries(COUNTS.map(name => [name, 0]));
   const owner = new Map(), known = new Map(), details = [];
-  scenario.turns.forEach(({ expect }, index) => {
+  const names = files => files.map(file => `${file.kind}:${file.name}`);
+  scenario.turns.forEach(({ expect, links = {} }, index) => {
     const files = turns[index]?.files ?? [];
     const used = new Set();
     for (const [doc, wanted] of Object.entries(expect)) {
@@ -50,28 +63,38 @@ export function score(scenario, turns) {
       for (const file of found) used.add(file);
       const delivered = found.filter(file => file.kind !== "link");
       const linked = found.length > delivered.length;
-      let result;
-      if (!delivered.length) result = linked ? "localOnly" : "missing";
+      const results = [];
+      if (!delivered.length) results.push(linked ? "localOnly" : "missing");
       else {
         counts.delivered++;
         counts.repeated += delivered.length - 1;
         if (linked) counts.linkedTwice++;
+        // Every publication is checked, because one of several can still damage another document.
+        const wrong = delivered.filter(file => (owner.get(file.document) ?? doc) !== doc);
+        const right = delivered.filter(file => !wrong.includes(file));
+        for (const _ of wrong) results.push("wrongDocument");
         const earlier = known.get(doc);
-        const { document } = delivered.find(file => earlier?.has(file.document)) ?? delivered.at(-1);
-        if ((owner.get(document) ?? doc) !== doc) result = "wrongDocument";
-        else if (earlier) result = earlier.has(document) ? "correctVersion" : "newInsteadOfVersion";
-        for (const file of delivered) {
-          if (!owner.has(file.document)) owner.set(file.document, doc);
-          known.set(doc, (known.get(doc) ?? new Set()).add(file.document));
+        if (right.length) results.push(!earlier ? "first" : right.some(file => earlier.has(file.document)) ? "correctVersion" : "newInsteadOfVersion");
+        for (const { document } of right) {
+          owner.set(document, doc);
+          known.set(doc, (known.get(doc) ?? new Set()).add(document));
         }
       }
-      if (result) counts[result]++;
-      details.push({ turn: index + 1, doc, result: result ?? "first", names: found.map(file => `${file.kind}:${file.name}`) });
+      for (const result of results) if (result !== "first") counts[result]++;
+      details.push({ turn: index + 1, doc, results, names: names(found) });
+    }
+    for (const [doc, wanted] of Object.entries(links)) {
+      const found = files.filter(file => matches(file, wanted, wanted));
+      for (const file of found) used.add(file);
+      const results = [found.some(file => file.kind === "link") ? "linkKept" : "linkMissing"];
+      if (found.some(file => file.kind !== "link")) results.push("linkPublished");
+      for (const result of results) counts[result]++;
+      details.push({ turn: index + 1, doc, results, names: names(found) });
     }
     for (const file of files) {
       if (file.kind === "link" || used.has(file)) continue;
       counts.unexpected++;
-      details.push({ turn: index + 1, doc: null, result: "unexpected", names: [`${file.kind}:${file.name}`] });
+      details.push({ turn: index + 1, doc: null, results: ["unexpected"], names: names([file]), ...(owner.has(file.document) && { revisionOf: owner.get(file.document) }) });
     }
   });
   const documents = new Set(turns.flatMap(turn => turn.files.filter(file => file.kind !== "link").map(file => file.document)));

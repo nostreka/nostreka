@@ -161,3 +161,15 @@ test("task links require an exact destination and valid UID", () => {
     legacy.replace(".dev", ".dev:8443"), legacy.replace("/kata", "/kata/"), "nostreka://task/" + uid + "/"])
     assert.equal(taskLink(href), undefined, href);
 });
+
+// Catches space reports links from daily reports failing to open the Space's reports section.
+test("space reports links open the Space with reports expanded", async () => {
+  const calls = [];
+  const { target, spaceReportsLink } = runInNewContext(markdown + "\n({ target, spaceReportsLink })", {
+    URL,
+    request: async (method, params) => { calls.push([method, params.spaceId, params.show?.tab, params.show?.reports]); },
+  });
+  await target("nostreka://space/solo/reports", {}).action();
+  assert.deepEqual(calls, [["openSpace", "solo", "", true]]);
+  assert.equal(spaceReportsLink("nostreka://space/solo/other"), undefined);
+});

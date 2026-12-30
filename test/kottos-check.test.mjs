@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
-import { assertMatchingPackage, checkChange, formatReport, planCheck, readChange } from "../kottos/check.mjs";
+import { assertMatchingPackage, checkChange, formatReport, freshness, planCheck, readChange } from "../kottos/check.mjs";
 import { judgeChange } from "../kottos/change-test.mjs";
 import { inspectWorktreeChanges } from "../kottos/overlay.mjs";
 import { loadPlaywright, resolveChromiumExecutable } from "../kottos/playwright.mjs";
@@ -248,6 +248,10 @@ test("a check on another machine falls back here, and a lost connection is no re
   assert.match(lost.error, /stopped answering during S3, so the check is unfinished/);
   assert.ok(lost.scenarios.every(s => s.result === "not_run"));
   assert.deepEqual(closed, { result: "fail" });
+  assert.equal(lost.session_id, "ses_1");
+  assert.equal(lost.client_result, "fail");
+  assert.equal(lost.cleanup_result, "failed");
+  assert.equal(lost.package.inputs_sha256, test_package.inputs_sha256);
   assert.match(formatReport(lost), /Ran on: `user@host`[^]*Left behind: The copy on user@host was not closed/);
 
   // An interruption is no failure of the change, also in the evidence of the session.
@@ -259,6 +263,7 @@ test("a check on another machine falls back here, and a lost connection is no re
   }), () => assert.fail("started here"), stopping.signal);
   assert.equal(stopped.result, "interrupted");
   assert.deepEqual(closed, { result: "canceled" });
+  assert.equal(stopped.cleanup_result, "completed");
 });
 
 test("a full package is built on the other machine, and here only when that one is unavailable", async t => {
@@ -326,6 +331,57 @@ test("the change has committed, uncommitted, new and deleted files, but no newer
   await assert.rejects(readChange(dir, "missing"), /Cannot compare with missing\..*--base/s);
 });
 
+test("freshness checks the checkout and test independently of the synthetic package commit", async t => {
+  const source = repository(tempDir(t, "source"), { "README.md": "base" });
+  const artifactsDir = tempDir(t, "art");
+  const run = () => checkChange({ source, artifactsDir, base: "main" });
+  const clean = await run();
+  assert.equal(clean.freshness.status, "current");
+  assert.equal(clean.uncommitted, false);
+  clean.package = { test_revision: "synthetic", base_commit: clean.head_commit };
+  assert.equal((await freshness(clean)).status, "current");
+  assert.equal((await freshness({ version: 1 })).status, "unknown");
+  git(source, "checkout", "-qb", "work");
+  git(source, "commit", "--allow-empty", "-qm", "same files");
+  assert.deepEqual(await freshness(clean), { status: "stale", reasons: ["head_commit"] });
+  write(source, "README.md", "first");
+  write(source, "new.md", "one");
+  const dirty = await run();
+  write(source, "new.md", "two");
+  assert.deepEqual(await freshness(dirty), { status: "stale", reasons: ["local_sha256"] });
+  write(source, "new.md", "one");
+  write(source, "README.md", "second");
+  const report = join(artifactsDir, "report.json");
+  writeFileSync(report, JSON.stringify(dirty));
+  const cli = spawnSync(process.execPath, [new URL("../kottos/check.mjs", import.meta.url).pathname,
+    "--source", source, "--freshness", report], { encoding: "utf8" });
+  assert.equal(cli.status, 1);
+  assert.deepEqual(JSON.parse(cli.stdout), { status: "stale", reasons: ["local_sha256"] });
+
+  const file = join(artifactsDir, "own.mjs");
+  writeFileSync(file, `export const criterion = "x"; export function test() {}`);
+  const changed = await checkChange({ source, artifactsDir, base: "main", test: file, verifyBrowser() {
+    writeFileSync(file, "// edited during the check");
+    throw new Error("stop before build");
+  } });
+  assert.match(changed.change_test.sha256, /^[a-f0-9]{64}$/);
+  assert.deepEqual(changed.freshness, { status: "stale", reasons: ["test_sha256"] });
+  assert.match(formatReport(changed), /Evidence: [*][*]stale/);
+});
+
+test("a close declaration cannot verify a change, even after passing scenarios", async t => {
+  const source = repository(tempDir(t, "source"), { "README.md": "base" });
+  const report = await checkChange({ source, base: "main", artifactsDir: tempDir(t, "art") });
+  Object.assign(report, { result: "passed", coverage: "covered_partial", session_id: "ses_1",
+    client_result: "pass", cleanup_result: "failed", scenarios: [{ id: "S5", checks: "web", result: "passed" }] });
+  const text = formatReport(report);
+  assert.match(text, /Client declaration .*pass/);
+  assert.match(text, /Cleanup: failed/);
+  assert.match(text, /Change assertions: not_provided/);
+  assert.match(text, /the change itself was not verified/);
+  assert.ok(report.never_checked.includes("native mobile app"));
+});
+
 test("a change without a scenario runs nothing and says so", async t => {
   const dir = repository(tempDir(t, "git"), { "connect/pair.mjs": "1" });
   write(dir, "connect/pair.mjs", "2");
@@ -391,6 +447,12 @@ test("web changes run on an overlay", { skip, timeout: 240_000, concurrency: tru
     const { result, before, after } = report.change_test;
     assert.deepEqual([result, before.result, after.result], ["verified", "failed", "passed"], before.error);
     assert.equal(before.build_mode, "overlay");
+    assert.equal(report.freshness.status, "current");
+    for (const copy of [before, report]) {
+      assert.match(copy.package.inputs_sha256, /^[0-9a-f]{64}$/);
+      assert.match(copy.package.overlay_sha256, /^[0-9a-f]{64}$/);
+      assert.equal(copy.cleanup_result, "completed");
+    }
     for (const name of ["before", "after"]) assert.ok(existsSync(join(report.artifacts, `change-${name}-trace.zip`)));
     assert.deepEqual(report.package.overlay_files, ["client/view/space-home.css"]);
     assert.deepEqual(report.scenarios.map(({ id, result }) => [id, result]), [["S3", "passed"], ["S4", "passed"], ["S5", "failed"]]);

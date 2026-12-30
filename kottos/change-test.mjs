@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 // The author's own test of a change for kottos/check.mjs --test. The file exports a `criterion`, one sentence
 // that says what must be true, and either `test` for a fix or `positive` and `negative` for a new feature.
-import { copyFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { readFileSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import * as helpers from "./playwright.mjs";
@@ -16,9 +17,13 @@ export const describeCase = name => CASES[name];
 
 /** Loads the test once, so every run uses the same one, and keeps a copy with the evidence. Fills in `record`. */
 export async function loadChangeTest(record, artifactsDir) {
-  let module;
+  let module, bytes;
   try {
-    module = await import(pathToFileURL(record.file).href);
+    bytes = readFileSync(record.file);
+    record.sha256 = createHash("sha256").update(bytes).digest("hex");
+    const url = pathToFileURL(record.file);
+    url.searchParams.set("sha256", record.sha256);
+    module = await import(url.href);
   } catch (error) {
     throw new Error(`Cannot load the test of the change: ${error.message}`, { cause: error });
   }
@@ -27,7 +32,7 @@ export async function loadChangeTest(record, artifactsDir) {
   const kind = { "true,false,false": "fix", "false,true,true": "feature" }[functions];
   if (typeof criterion !== "string" || !criterion.trim() || !kind)
     throw new Error(`${record.file} must export a criterion and either test() for a fix, or positive() and negative() for a new feature.`);
-  copyFileSync(record.file, join(artifactsDir, `change-${basename(record.file)}`));
+  writeFileSync(join(artifactsDir, `change-${basename(record.file)}`), bytes);
   Object.assign(record, { kind, criterion: criterion.trim().replace(/\s+/g, " ") });
   for (const name of kind === "fix" ? ["before", "after"] : ["positive", "negative"]) record[name] = { result: "not_run" };
   return { kind, browser, before: test, after: test, positive, negative };

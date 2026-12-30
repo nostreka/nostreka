@@ -94,7 +94,7 @@ test("the web list lets go of a filter on a project that moved into a Space", ()
 // Exercise both stores with the real open and draft handlers. Only the server and rendered controls are stand-ins.
 function composer(split) {
   const source = readFileSync(new URL("../web/page/web.js", import.meta.url), "utf8");
-  const code = source.match(/^(async )?function (open|switchDraft|draftKey|draft|storeDraft|clearDraft|edit|sendKey|threadSpaceMove|submit|settle|saveSend|modes|closeView|recordVisit)\([\s\S]*?^}|^const (filled|importedChat) = .*$/gm).join("\n");
+  const code = source.match(/^(async )?function (open|switchDraft|draftKey|draft|storeDraft|clearDraft|edit|sendKey|threadSpaceMove|threadPlacement|submit|settle|saveSend|modes|closeView|recordVisit)\([\s\S]*?^}|^const (filled|importedChat) = .*$/gm).join("\n");
   const storage = new Map(), opens = [], defaults = [];
   const nav = { home: true, homeId: "home", spaces: [{ id: "personal" }, { id: "work" }], environments: [] };
   const page = { generation: 0, opened: true, opening: {}, view: null, drafts: new Map(), slot: "tab", login: "test",
@@ -114,6 +114,18 @@ function composer(split) {
   };
   return Object.assign(page, runInNewContext(code + "\n({ open, edit, draft, draftKey, switchDraft, threadSpaceMove, submit })", page), { opens, defaults });
 }
+
+test("the split portal offers confirmed versions from the draft's Space only", async () => {
+  const p = composer(true);
+  await p.open({ environmentId: "a", spaceId: "work" });
+  const state = { ...p.current, deliveryHost: true };
+  const available = (spaceId, delivery) => p.threadSpaceMove({
+    ...p.nav, fileDeliveryVersion: 1, files: [{ spaceId, fileRef: { delivery } }],
+  }, state).canAttachRevision;
+  assert.equal(available("personal", "confirmed"), false);
+  assert.equal(available("work", "pending"), false);
+  assert.equal(available("work", "confirmed"), true);
+});
 
 for (const split of [false, true]) {
   const client = split ? "split portal" : "direct web";

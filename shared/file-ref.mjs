@@ -27,12 +27,19 @@ export function wireRef(value) {
   return fileRef ? { fileRef } : {};
 }
 
+// Until storage assigns an identity the original attachment is still the locator.
+function provisional(identity, file) {
+  const state = file.delivery?.state;
+  if (identity.fileRef && (state === "pending" || state === "failed")) identity.fileRef.delivery = state;
+  return identity;
+}
+
 export function attachmentRef(spaceId, file) {
   const fileRef = readFileRef(file.fileRef);
   if (fileRef && fileRef.spaceId === spaceId) return { fileRef };
-  return file.version && file.fileId
-    ? legacyRef(spaceId, "html", file.fileId, file.id, file.latestAttachmentId)
-    : legacyRef(spaceId, "attachment", file.id, file.id);
+  return provisional(file.version && file.fileId
+    ? legacyRef(spaceId, file.publishedHeight ? "html" : "attachment", file.fileId, file.id, file.latestAttachmentId)
+    : legacyRef(spaceId, "attachment", file.id, file.id), file);
 }
 
 export function messageFile(spaceId, file) {
@@ -43,9 +50,11 @@ export function messageFile(spaceId, file) {
 // Tet prefixes a worker's ID when caching a copy. Integration image IDs repeat per notice.
 export function jobRef(spaceId, eventId, file) {
   if (!file.id.startsWith("job-")) return {};
+  const ref = readFileRef(file.fileRef);
+  if (ref && ref.spaceId === spaceId) return { fileRef: ref };
   const source = file.id.slice(4);
   const key = eventId.startsWith("integration/") ? JSON.stringify([eventId, source]) : source;
-  return legacyRef(spaceId, file.publishedHeight ? "html" : "attachment", key, source);
+  return provisional(legacyRef(spaceId, file.publishedHeight ? "html" : "attachment", file.documentId ?? key, source), file);
 }
 
 // A stored proof's internal fileRef is its original message locator, even after a rename.

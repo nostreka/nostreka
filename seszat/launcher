@@ -4,7 +4,7 @@ set -eu
 unset CDPATH
 root=$(cd -- "$(dirname "$0")" && pwd -P)
 export SESZAT_HOME="${SESZAT_HOME:-${NOSTREKA_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/nostreka/host}}"
-if [ "${1:-}" = serve ] && [ -n "${NOSTREKA_PEER_BINDING:-}" ]; then
+if [ "${1:-}" = serve ] && [ -n "${NOSTREKA_PEER_BINDING:-${SESZAT_PERSONAL_THREADS_DB:-}}" ]; then
   if [ -r "$root/connect/serve.mjs" ]; then
     # Thread lists and histories are large and short-lived. The default young generation is too
     # small for them, and its collections pause every client.

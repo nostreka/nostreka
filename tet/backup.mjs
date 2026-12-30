@@ -302,7 +302,7 @@ export function createBackup(dir, { storageHostId, rootId, libraryRootId }, { cl
   // A restored home can lack the content of a result copy.
   function jobFile(threadId, { eventId, id }) {
     try { return conversation.jobFile(threadId, eventId, id); } catch (error) {
-      if (error.status === 404) return null;
+      if (error.status === 404 || error.status === 413) return null;
       throw error;
     }
   }

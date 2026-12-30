@@ -32,7 +32,7 @@ function parse(value) {
 }
 
 // The wire carries compact metadata. Item detail can instead carry the MCP envelope.
-function resultOf(value, depth = 0) {
+export function resultOf(value, depth = 0) {
   if (depth > 4) return;
   const data = parse(value);
   if (!data || data.isError || data.is_error || data.error || data._tag === "OrchestratorMcpFailure") return;
@@ -69,14 +69,29 @@ export function renderedPage(item) {
   if (tool === "execute") return resultOf(item.output)?.htmlRender;
 }
 
+export function deliveryFields({ delivery, fileRef }) {
+  const identity = wireRef(fileRef);
+  if (!["pending", "failed", "confirmed"].includes(delivery?.state) ||
+      !/^[\w-]{8,128}$/.test(delivery.operationId ?? "") ||
+      (delivery.state === "confirmed" && identity.fileRef?.delivery !== "confirmed")) return identity;
+  const { operationId, state, sent, reason, message } = delivery;
+  return { ...identity, delivery: { operationId, state,
+    ...(Number.isSafeInteger(sent) && sent >= 0 && { sent }),
+    ...(typeof reason === "string" && { reason }), ...(typeof message === "string" && { message }) } };
+}
+
 export function publishedFile(item, threadId) {
   const tool = visibleTool(item);
   if (!["execute", "seszat_attachment_publish", "t3_attachment_publish"].includes(tool)) return;
-  const { id, name, mimeType, sizeBytes, fileRef } = resultOf(item.output)?.publishedFile ?? {};
+  const file = resultOf(item.output)?.publishedFile ?? {};
+  const { id, name, mimeType, sizeBytes, fileId, version, revisionOf } = file;
   if (validId(id) && belongsToThread(id, threadId, false) && typeof name === "string" && name.trim() &&
       !/[\\/\p{Cc}]/u.test(name) && typeof mimeType === "string" &&
       Number.isSafeInteger(sizeBytes) && sizeBytes > 0 && sizeBytes <= PROVIDER_SEND_TURN_MAX_FILE_BYTES)
-    return { id, name, mimeType, sizeBytes, ...wireRef(fileRef) };
+    return { id, name, mimeType, sizeBytes, ...deliveryFields(file),
+      ...(Number.isSafeInteger(file.fullSizeBytes) && file.fullSizeBytes > sizeBytes && { fullSizeBytes: file.fullSizeBytes }),
+      ...(validId(fileId) && belongsToThread(fileId, threadId, false) && Number.isSafeInteger(version) && version > 0 &&
+        { fileId, version, ...(validId(revisionOf) && belongsToThread(revisionOf, threadId, false) && { revisionOf }) }) };
 }
 
 function publication(item, threadId, documents) {
@@ -118,7 +133,7 @@ function publication(item, threadId, documents) {
   const name = title.replace(/[\\/:*?"<>|\p{Cc}]+/gu, " ").trim().slice(0, 120)
     .replace(/\p{Surrogate}$/u, "").trim() || "Page";
   return { role: "assistant", text: "", publishedHeight: Math.min(2000, Math.max(80, Math.round(page.height))), attachments: [
-    { id, fileId, name: name + ".html", mimeType: "text/html", version, fileRef: page.fileRef },
+    { id, fileId, name: name + ".html", mimeType: "text/html", version, ...deliveryFields(page) },
   ] };
 }
 
@@ -280,8 +295,8 @@ function viewMessage(message, environmentId, item, currentThreadId) {
     return { id, ref, role: "assistant", author, text: message.text, eventId,
       createdAt: iso(createdAt), files: [], streaming: false, canReact: false };
   }
-  const files = (attachments ?? []).map(({ id, fileId, name, mimeType, version, fileRef }) => ({
-    ...wireRef(fileRef),
+  const files = (attachments ?? []).map(({ id, fileId, name, mimeType, version, fileRef, delivery, fullSizeBytes }) => ({
+    ...deliveryFields({ fileRef, delivery }), ...(fullSizeBytes && { fullSizeBytes }),
     id, fileId, name, mime: mimeType, version, ref: { ...ref, fileId: id },
   }));
   const agent = role === "user" && !context?.guest && !message.scheduledTaskId &&
@@ -502,6 +517,20 @@ function fromOthers(row, message, subject) {
     (!row.scheduled && !!message?.senderSubject && message.senderSubject !== subject);
 }
 
+// A matching filename, an earlier turn or a pending upload is not a receipt.
+export function withoutPublishedLinks(text, paths, key = path => path) {
+  if (!paths?.size || !text) return text;
+  // Consume code before looking for links. An unclosed fence extends to the end of the reply.
+  const block = /^ {0,3}(?<fence>`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^ {0,3}\k<fence>[~`]*[ \t]*$|(?![\s\S]))|^(?: {4}|\t).*/;
+  const inline = /(?<!`)(?<ticks>`+)(?!`)[\s\S]*?(?<!`)\k<ticks>(?!`)/;
+  const link = /(?<!!|\\)\[(?<label>[^\[\]\n]+)\]\((?<path>\/[^()\n]+)\)/;
+  const tokens = new RegExp([block, inline, link].map(pattern => pattern.source).join("|"), "gm");
+  return text.replace(tokens, (token, ...args) => {
+    const { label, path } = args.at(-1);
+    return path && paths.has(key(path)) ? label : token;
+  });
+}
+
 export function transcript(projection, environmentId, subject) {
   const { thread, runs } = projection;
   const tet = thread.applicationAgent?.agentId === "tet";
@@ -517,6 +546,7 @@ export function transcript(projection, environmentId, subject) {
   const activeRuns = new Set(runs.filter(r => activeRunStatuses.has(r.status)).map(r => r.id));
   const interim = new Set();
   const documents = new Map();
+  const publishedPaths = new Map();
   const seen = new Set();
   const replies = new Set();
   const answers = new Map();
@@ -553,6 +583,8 @@ export function transcript(projection, environmentId, subject) {
         role: item.type === "user_message" ? "user" : "assistant",
         text, attachments, streaming, answers: reply?.answers, createdAt: message?.createdAt ?? item.startedAt ?? item.updatedAt,
       }, environmentId, item, thread.id);
+      if (item.type === "assistant_message" && !streaming && item.runId)
+        visible.text = withoutPublishedLinks(visible.text, publishedPaths.get(JSON.stringify([sourceThreadId, item.runId])));
       if (!attachments?.length && !streaming) {
         if (folds.has(item)) visible.fold = folds.get(item);
         if (attempts.has(item)) visible.attempt = attempts.get(item);
@@ -602,6 +634,15 @@ export function transcript(projection, environmentId, subject) {
       if (item.type === "error" && tet) message.error = failureOf(item);
       if (guidance) message.guidance = guidance;
       if (result.publishedHeight) message.files[0].publishedHeight = result.publishedHeight;
+      if (item.runId && message.files[0]?.delivery?.state === "confirmed" && result.role === "assistant") {
+        const output = resultOf(item.output);
+        const source = result.publishedHeight ? output?.htmlRender : output?.publishedFile;
+        if (typeof source?.sourcePath === "string" && source.sourcePath.startsWith("/")) {
+          const key = JSON.stringify([sourceThreadId, item.runId]);
+          if (!publishedPaths.has(key)) publishedPaths.set(key, new Set());
+          publishedPaths.get(key).add(source.sourcePath);
+        }
+      }
       timeline.push(message);
     }
   }
@@ -845,7 +886,7 @@ export async function readAttachment(host, ref, { write, signal, version, allowM
         !sessionGrantsScope(await client.getSessionState(), AuthOrchestrationReadScope))
       throw new Error();
     const file = known ?? await findFile(client, ref);
-    if (!file || (file.version && !belongsToThread(file.id, ref.threadId)) ||
+    if (!file || (file.version && !belongsToThread(file.id, ref.threadId, !!file.publishedHeight)) ||
         (version !== undefined && (!file.publishedHeight || file.version !== version))) throw new Error();
     const { relativeUrl } = await client.rpc(WS_METHODS.assetsCreateUrl, {
       resource: { _tag: "attachment", attachmentId: file.id },
@@ -896,6 +937,8 @@ export async function outgoing(files = [], host, signal) {
   if (error) throw new Error(error);
   if (!host) throw new Error("Connect to a computer before uploading attachments.");
   const base = origin(host);
+  const resolving = files.some(file => file.fileRef?.delivery === "confirmed" || file.reuse || file.forwarded);
+  const config = resolving && (host.config ?? await host.client.getConfig?.());
   const attachments = [];
   try {
     // Binary files share an ordered channel. Start each timeout only when its bytes can arrive.
@@ -912,7 +955,18 @@ export async function outgoing(files = [], host, signal) {
         redirect: "error", credentials: "omit", signal: deadline(signal),
       });
       if (response.status !== 204) throw new Error();
+      const { fileRef, reuse } = files[index];
+      const selected = fileRef?.delivery === "confirmed" ? fileRef : reuse;
       attachments[index] = { ...input, id: attachmentId };
+      if (config?.environment?.capabilities?.fileDeliveryVersion !== 1) return;
+      if (selected) {
+        const { itemId, revisionId } = selected;
+        if (typeof itemId !== "string" || typeof revisionId !== "string") throw new Error();
+        attachments[index].reuse = { itemId, revisionId };
+      } else if (files[index].forwarded === true) {
+        // Tet's input is already being kept by its original conversation.
+        attachments[index].forwarded = true;
+      }
     });
   } catch {
     throw new Error("Could not upload the attachment. Check your connection and try again.");

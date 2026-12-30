@@ -130,7 +130,7 @@ export async function handedOver(tasks, issue, parent, signal) {
 }
 
 // What an agent hears about such a task: in its order, with the person's answer and when the home refuses a question.
-export const trusted = "The person trusts you to handle this without them. See it through as well as you can, decide yourself what you would otherwise ask, and say on the task what you chose. " +
+export const trusted = "The person trusts you to handle this without them. See it through as well as you can, decide yourself what you would otherwise ask, and record choices they might want to change, with the reason, in `nostreka.decisions`. " +
   "Check the result yourself and close the task, unless its `nostreka.involve` is `accept`. This is no order to close it unfinished, and no consent to spend money, delete the only copy of data, " +
   "write to somebody in their name, give an outsider access or risk that they lose access. Look first for a way that needs none of that, such as a copy before you delete. " +
   "Set `decide` only with one of these as `reason` in `nostreka.now`: `broken` when something that worked is broken, data is being lost or an outsider has access and you cannot repair it, " +

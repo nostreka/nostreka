@@ -8,7 +8,10 @@ export const stageOf = task => known.includes(task.stage) ? task.stage : "assign
 // Under a plan that is worked on only with the person, `together` is the title of the plan, or empty when this
 // person may not see it, and is changed there.
 export const planOf = task => typeof task.together === "string" ? task.together : undefined;
-export const involvement = task => task.together !== undefined ? "together" : task.involve ?? "report";
+// Under a plan that the person handed over, `trust` is the title of that plan in the same way. A task there can still
+// have its own `involve`.
+export const trustedPlanOf = task => typeof task.trust === "string" ? task.trust : undefined;
+export const involvement = task => task.together !== undefined ? "together" : task.involve ?? (task.trust !== undefined ? "trust" : "report");
 
 const plain = text => text.normalize("NFD").toLowerCase().replace(/\p{M}/gu, "").replaceAll("ł", "l");
 const inTab = { all: () => true, open: task => task.stage !== "done", watch: task => !!task.watch, done: task => task.stage === "done" };
@@ -26,7 +29,10 @@ export function visibleTasks(tasks, { tab, query = "", project, stage, priority,
     if (!inTab[tab](task) || (project && task.project !== project) || (stage && stageOf(task) !== stage)) return false;
     if (today && (task.stage !== "done" || new Date(task.closedAt).toDateString() !== day)) return false;
     if (priority && String(task.priority ?? "none") !== priority) return false;
-    if (involve && (involve === "deep" ? !task.deep : task.stage === "done" || involvement(task) !== involve)) return false;
+    if (involve === "trust") {
+      // A subtask can still need acceptance even when its plan is handed over.
+      if (task.trust === undefined) return false;
+    } else if (involve && (involve === "deep" ? !task.deep : task.stage === "done" || involvement(task) !== involve)) return false;
     if (!words.length) return true;
     const name = projectName(task.project) ?? "";
     const text = plain([task.title, name + "#" + task.ref, task.text, task.next, ...task.labels ?? []].filter(Boolean).join(" "));
@@ -37,6 +43,8 @@ export function visibleTasks(tasks, { tab, query = "", project, stage, priority,
 export const countTab = (tasks, tab) => tasks.filter(inTab[tab]).length;
 
 const read = (task, key) => key === "involve" ? involvement(task) : key === "priority" ? task.priority ?? null : !!task[key];
+// What the task itself says, without the trust it has from a plan. The home knows no own setting as "report".
+const own = (task, key) => key === "involve" && trustedPlanOf(task) !== undefined ? task.involve ?? "report" : read(task, key);
 
 // The setting that all these tasks share. Undefined when they differ.
 export function common(tasks, key) {
@@ -46,9 +54,9 @@ export function common(tasks, key) {
 
 // The changes for the tasks that `set` changes in fact, with the ones that take them back.
 export function changesFor(tasks, set) {
-  const changed = tasks.map(task => [task, Object.keys(set).filter(key => read(task, key) !== set[key] && !(key === "involve" && planOf(task) !== undefined))]).filter(([, keys]) => keys.length);
+  const changed = tasks.map(task => [task, Object.keys(set).filter(key => read(task, key) !== set[key] && own(task, key) !== set[key] && !(key === "involve" && planOf(task) !== undefined))]).filter(([, keys]) => keys.length);
   const of = value => changed.map(([task, keys]) => ({ project: task.project, ref: task.ref, set: Object.fromEntries(keys.map(key => [key, value(task, key)])) }));
-  return { changes: of((_, key) => set[key]), undo: of(read) };
+  return { changes: of((_, key) => set[key]), undo: of(own) };
 }
 
 export const taskKey = ({ project, ref }) => project + "#" + ref;

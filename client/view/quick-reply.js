@@ -3,7 +3,41 @@
 // answer they go along as a note. A task takes text, a thread the answers of its request.
 import { buildPendingUserInputAnswers } from "../t3/pendingUserInput";
 import { getPicks, getReplyDraft, setReplyDraft } from "./task-drafts.js";
-import { button, el, t } from "./ui.js";
+import { button, el, request, t } from "./ui.js";
+
+// The desktop keeps one answer per view in case its tab closes. The queue and task dialogs share it.
+// Start the request synchronously so the web can wait for it before closing that view.
+export function pendingReplies() {
+  let pending;
+  function flush() {
+    if (!pending) return;
+    const { timer, send } = pending;
+    pending = undefined;
+    clearTimeout(timer);
+    return send();
+  }
+  function hold(answer, send) {
+    void flush();
+    const held = pending = { timer: setTimeout(flush, 8000), send };
+    void request("holdAnswer", { answer }).catch(() => {});
+    return () => {
+      if (pending !== held) return;
+      clearTimeout(held.timer);
+      pending = undefined;
+      void request("holdAnswer", { answer: null }).catch(() => {});
+    };
+  }
+  return { hold, flush };
+}
+
+export const trustLabel = t("You handle it", "Ogarnij to sam");
+const trustReply = t("You handle it. I trust you to decide and see this through.",
+  "Ogarnij to sam. Ufam Ci, zdecyduj i doprowadź sprawę do końca.");
+
+export function taskAnswer({ project, ref, asked }, action, text) {
+  return { method: "answerTask", params: { project, ref, asked, action: action === "trust" ? "answer" : action,
+    text: action === "accept" ? undefined : text, ...(action === "trust" && { involve: "trust" }) } };
+}
 
 const agree = { label: t("I agree with the recommendation", "Zgadzam się z rekomendacją"),
   value: t("I agree with your recommendation.", "Zgadzam się z Twoją rekomendacją.") };
@@ -96,6 +130,19 @@ export function quickReply(item, { answer, later, onDraft = () => {} }) {
     ready = () => note() || null;
     send = () => go("answer", only ? pack({ [only.id]: reply(only, [], note()) }) : ready(), note());
   }
+  // Only an agent question that accepts words can be handed over. Never choose an option on the person's behalf.
+  if (!take && (!questions || questions.every(q => q.allowCustomAnswer !== false &&
+      !(q.multiSelect && q.required && q.minSelections !== undefined)))) {
+    const handOver = () => {
+      const withNote = note => [trustReply, note.trim()].filter(Boolean).join("\n");
+      if (!questions) return go("trust", withNote(input.value), trustLabel);
+      const answers = pack(Object.fromEntries(questions.map(q => [q.id,
+        { customAnswer: withNote(form ? getPicks(item)[q.id].note : input.value) }])));
+      return go("answer", answers, Object.values(answers).join("\n"));
+    };
+    const trust = button(trustLabel, handOver, "secondary reply-trust");
+    body.insertBefore(trust, input?.parentNode ?? null);
+  }
   body.onkeydown = event => {
     if (event.key !== "Enter" || !(event.ctrlKey || event.metaKey) || event.isComposing || event.repeat) return;
     event.preventDefault();
@@ -117,7 +164,7 @@ export function quickReply(item, { answer, later, onDraft = () => {} }) {
   // The number in front of an answer chooses it.
   node.choose = n => {
     const rows = body.querySelectorAll(".reply-choice");
-    (rows[n - 1] ?? (!rows.length && n === 1 && !take && body.querySelector("button")))?.click?.();
+    (rows[n - 1] ?? (choices.length === 1 && n === 1 && !take && body.querySelector("button")))?.click?.();
   };
   return node;
 }

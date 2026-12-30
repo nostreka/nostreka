@@ -2,6 +2,7 @@
 import { button, date, dialog, el, icon, request, reset, t } from "./ui.js";
 import { currentSpace } from "./spaces.js";
 import { sourceRow } from "./document-links.js";
+import { pendingReplies } from "./quick-reply.js";
 import { taskWork } from "./task-board.js";
 
 async function threadLinks(tasks) {
@@ -40,7 +41,8 @@ function proposal({ id, reason, evidence, duplicate }, project, reload) {
 }
 
 // `project` names the project when the page belongs to the Space that holds it. `start` hands the task to a new thread.
-export async function details({ ref, message, project }, current, reload, start, caretaker) {
+// `canTrust` tells whether the home lets the person leave a task to agents.
+export async function details({ ref, message, project }, current, reload, { start, caretaker, canTrust, replies }) {
   const read = () => request("projectTasks", { issue: ref, project }).catch(error => {
     if (error.name === "AbortError") throw error;
     throw new Error(t("Couldn’t open this task.", "Nie udało się otworzyć zadania."));
@@ -59,7 +61,7 @@ export async function details({ ref, message, project }, current, reload, start,
     described.hidden = !next.body;
     return next;
   };
-  const work = stage && taskWork(task, { reread, changed: () => void reload(), start, caretaker, close: () => box.close() });
+  const work = stage && taskWork(task, { reread, changed: () => void reload(), start, caretaker, canTrust, replies, close: () => box.close() });
   const box = dialog(task.title, el("small", "", "#" + ref, owner && " · " + owner), task.source && sourceRow(task.source, () => box.close()),
     task.proposal && proposal(task.proposal, project, reload), work,
     ...(task.links ?? []), described, message && el("section", "stack",
@@ -93,6 +95,7 @@ function threadSections(tasks, open) {
 
 // The Tasks tab of a conversation. The page of a Space or a project is in space-page.js.
 export function projectView(main) {
+  const replies = pendingReplies();
   const content = el("div", "");
   const title = el("h1", "grow");
   main.append(el("div", "scroll", el("div", "project-page", el("header", "row", title), content)));
@@ -100,10 +103,12 @@ export function projectView(main) {
   async function open(ref, entry) {
     const id = ++selection;
     const current = () => id === selection && entry.isConnected;
-    try { await details({ ref }, current, () => {}); }
+    try { await details({ ref }, current, () => {}, { replies }); }
     catch (error) { if (current()) throw error; }
   }
   return {
+    flushDraft: replies.flush,
+    dispose: replies.flush,
     update(state) {
       const space = currentSpace(state);
       const available = !!space?.kataProject && !state.offline;

@@ -87,12 +87,32 @@ export function sourceLink(href) {
   };
 }
 
+// Opens the friction reports section of a Space when a serious report has no task or conversation link.
+export function spaceReportsLink(href) {
+  const [, raw] = /^nostreka:\/\/space\/([^/?#\s]+)\/reports$/.exec(href) ?? [];
+  if (!raw) return;
+  let spaceId;
+  try { spaceId = decodeURIComponent(raw); } catch { return; }
+  if (!spaceId) return;
+  return async () => {
+    try {
+      await request("openSpace", { spaceId, show: { tab: "", reports: true } });
+    } catch (error) {
+      if (error.name === "AbortError") throw error;
+      throw new Error(t("Space unavailable. Check your connection and try again.",
+        "Przestrzeń niedostępna. Sprawdź połączenie i spróbuj ponownie."));
+    }
+  };
+}
+
 function target(href, links) {
   if (!href) return;
   const task = links && taskLink(href);
   if (task) return { action: task };
   const source = links && sourceLink(href);
   if (source) return { icon: FileText, action: source };
+  const reports = links && spaceReportsLink(href);
+  if (reports) return { action: reports };
   // Older messages of an imported chat have no files or threads to open, but a web address still works.
   if (/^https?:\/\//i.test(href) && URL.canParse(href)) {
     const url = new URL(href);
@@ -219,7 +239,7 @@ function Link({ children, href }) {
   if (!link) return children;
   const uid = links && taskUid(href);
   const Icon = link.icon || (link.position ? FileText : ArrowUpRight);
-  const button = <button type="button" className="md-link" title={uid || href.startsWith("nostreka://document/") ? undefined : href} data-file-path={link.position?.path} onClick={event => {
+  const button = <button type="button" className="md-link" title={uid || href.startsWith("nostreka://document/") || href.startsWith("nostreka://space/") ? undefined : href} data-file-path={link.position?.path} onClick={event => {
     const element = event.currentTarget;
     run(element, () => link.action(event));
   }}><Links.Provider value={null}>{children}</Links.Provider><Icon aria-hidden="true" /></button>;

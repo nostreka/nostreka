@@ -2820,9 +2820,9 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       return library(method, spaceId, { look, add, change, remove }, v.cancel.signal);
     }
     if (method === "answerTask") {
-      const { project, ref, action, text, asked } = params;
+      const { project, ref, action, text, asked, involve } = params;
       // An answer goes out as the person leaves the page, so it outlives the view.
-      return library(method, spaceId, { project, ref, action, text, asked }, access.signal).finally(scheduleRefresh);
+      return library(method, spaceId, { project, ref, action, text, asked, involve }, access.signal).finally(scheduleRefresh);
     }
     if (["spaceTasks", "spaceDocuments", "spaceTopics", "editSpaceTopics"].includes(method) && !space.kataProject)
       return library(method, spaceId, method === "spaceTopics" ? { includeDocuments: !!params.includeDocuments } : method === "editSpaceTopics" ? params : {}, v.cancel.signal);
@@ -2852,7 +2852,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       const partial = found.length < asked.length || found.some(row => row.partial);
       if (method === "spaceDocuments") return { partial,
         documents: found.flatMap(row => row.documents).sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt)).slice(0, 20) };
-      return { partial, canCreate: found.some(row => row.canCreate), projects: found.flatMap(row => row.projects),
+      return { partial, canCreate: found.some(row => row.canCreate), canTrust: found.some(row => row.canTrust), projects: found.flatMap(row => row.projects),
         // First in line on top, then what changed last, as in one Space.
         tasks: found.flatMap(row => row.tasks).sort((a, b) => (b.priority === 0) - (a.priority === 0) || Date.parse(b.updatedAt) - Date.parse(a.updatedAt)) };
     }

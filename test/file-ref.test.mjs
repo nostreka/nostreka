@@ -83,3 +83,23 @@ test("saved proof and search agree on the exact revision and hide inaccessible t
   assert.throws(() => catalog.document("personal", first.id, first.revisionId), { status: 404 });
   assert.deepEqual((await search("personal")).hits, []);
 });
+
+test("the last delivery of an item decides which message has an older version", async () => {
+  const { canSave, currentVersion, olderVersion, withCurrentVersions } = await import("../client/view/file-links.js");
+  const sent = (itemId, revisionId, currentRevisionId = revisionId, delivery = "confirmed") =>
+    ({ id: revisionId, files: [{ id: revisionId, fileRef: { ...example, itemId, revisionId, currentRevisionId, delivery } }] });
+  const plain = { id: "text" }, old = { id: "old", files: [{ id: "f", missing: true }] };
+  const messages = withCurrentVersions([sent("a", "r1"), sent("b", "x1"), plain, old, sent("a", "r2"), sent("a", "r1", "r2")]);
+  const files = messages.flatMap(message => message.files ?? []);
+  assert.deepEqual(files.map(olderVersion), [true, false, false, false, true]);
+  assert.equal(currentVersion(files[0], files).id, "r2");
+  assert.equal(currentVersion(files[1], files), undefined);
+  assert.equal(messages[2], plain);
+  assert.equal(messages[3], old);
+  // The newer version can be in a message that isn't loaded.
+  const [far] = sent("a", "r1", "r9").files;
+  assert.ok(olderVersion(far));
+  assert.equal(currentVersion(far, [far]), undefined);
+  assert.deepEqual(["unknown", "confirmed", "pending", "failed"].map(state => canSave(sent("a", "r", "r", state).files[0])),
+    [true, true, false, false]);
+});

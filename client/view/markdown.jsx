@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { createContext, memo, useContext, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowUpRight, FileText, Globe, X } from "lucide-react";
+import { ArrowUpRight, FileText, Globe, Laptop, X } from "lucide-react";
 import { splitFilePathPosition } from "../t3/fileLinks";
 import { ChatMarkdown, CHAT_MARKDOWN_COMPONENTS } from "../t3/ChatMarkdown.jsx";
 import { parseCheckBlock, parseSourcesBlock } from "../../shared/document-notes.mjs";
@@ -9,6 +9,7 @@ import { request, run, t } from "./ui.js";
 import { CopyText, openReference, Tool } from "./controls.jsx";
 import { documentLink, documentImage } from "./space-path.js";
 import { fileBytes, fileType, readImage } from "./file-links.js";
+import { hostFile } from "./content.js";
 
 const Links = createContext(null);
 
@@ -238,8 +239,12 @@ function Link({ children, href }) {
   const link = target(href, links);
   if (!link) return children;
   const uid = links && taskUid(href);
-  const Icon = link.icon || (link.position ? FileText : ArrowUpRight);
-  const button = <button type="button" className="md-link" title={uid || href.startsWith("nostreka://document/") || href.startsWith("nostreka://space/") ? undefined : href} data-file-path={link.position?.path} onClick={event => {
+  const path = link.position?.path;
+  // A file on a computer can change or go away. One that came with the message can't.
+  const onHost = path && !path.startsWith("attachment:") && !links.findFile?.(links.source, path) &&
+    hostFile(links.canRead?.(links.source) && links.host);
+  const Icon = link.icon || (onHost ? Laptop : path ? FileText : ArrowUpRight);
+  const button = <button type="button" className="md-link" title={uid || href.startsWith("nostreka://document/") || href.startsWith("nostreka://space/") ? undefined : onHost ? href + "\n" + onHost : href} aria-description={onHost || undefined} data-file-path={path} onClick={event => {
     const element = event.currentTarget;
     run(element, () => link.action(event));
   }}><Links.Provider value={null}>{children}</Links.Provider><Icon aria-hidden="true" /></button>;

@@ -16,6 +16,26 @@ export async function readImage(read, inline) {
   return data.base64 || data.bytes ? { ...data, kind: "download" } : data;
 }
 
+const sameItem = (a, b) => a.itemId === b.itemId && a.spaceId === b.spaceId;
+
+// A reference keeps what was current when its message was sent. The last delivery of an item knows best.
+export function withCurrentVersions(messages) {
+  const latest = new Map();
+  const key = ref => JSON.stringify([ref.spaceId, ref.itemId]);
+  for (const { files } of messages) for (const { fileRef } of files ?? [])
+    if (fileRef) latest.set(key(fileRef), fileRef.currentRevisionId);
+  const stale = ({ fileRef }) => fileRef && latest.get(key(fileRef)) !== fileRef.currentRevisionId;
+  return messages.map(message => !message.files?.some(stale) ? message : { ...message, files: message.files.map(file =>
+    stale(file) ? { ...file, fileRef: { ...file.fileRef, currentRevisionId: latest.get(key(file.fileRef)) } } : file) });
+}
+
+export const olderVersion = ({ fileRef }) => !!fileRef && fileRef.revisionId !== fileRef.currentRevisionId;
+export const versionsOf = (file, files) => files.filter(other => other.fileRef && file.fileRef && sameItem(other.fileRef, file.fileRef));
+export const currentVersion = (file, files) => olderVersion(file) ? versionsOf(file, files).find(other =>
+  !other.missing && other.fileRef.revisionId === file.fileRef.currentRevisionId) : undefined;
+// An unconfirmed file has its own way into Files. A second copy would only hide that.
+export const canSave = ({ missing, fileRef }) => !missing && !["pending", "failed"].includes(fileRef?.delivery);
+
 // Only an explicit attachment ID can refer to a different message in the same thread.
 export function linkedFile(messages, ref, path) {
   if (!ref) return;

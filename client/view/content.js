@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+import { canSave, olderVersion } from "./file-links.js";
 import { button, confirm, date, dialog, el, field, icon, notice, request, t, tool } from "./ui.js";
 
 export function saved(item) {
@@ -22,6 +23,18 @@ export function note(text = "", ref) {
 
 export function fileLabel(file) {
   return file.name + (file.version != null ? " · v" + file.version : "");
+}
+
+// A link to a path, unlike a file that came with a message.
+export const hostFile = host => host ? t(`File on ${host}, not a copy in this conversation`, `Plik na komputerze ${host}, bez kopii w tej rozmowie`) :
+  t("File on a computer, not a copy in this conversation", "Plik na komputerze, bez kopii w tej rozmowie");
+
+// Only what is known. An older record has no delivery state, so nothing says that it was saved.
+export function fileNote(file) {
+  if (file.missing) return t("Unavailable", "Niedostępny");
+  if (file.fileRef?.delivery === "pending") return t("Saving…", "Zapisywanie…");
+  if (file.fileRef?.delivery === "failed") return t("Not saved", "Nie zapisano");
+  return olderVersion(file) ? t("Newer version available", "Jest nowsza wersja") : "";
 }
 
 export function saveVersion(file, ref, messages) {
@@ -51,9 +64,10 @@ export function files(items, parent, getMessages) {
     const ref = file.ref || { ...parent, fileId: file.id };
     const open = button(fileLabel(file), () => request("openFile", { ref }), "file grow", "file");
     open.disabled = !!file.missing;
-    if (file.missing) open.append(t(" · Unavailable", " · Niedostępny"));
-    else open.append(icon("open"));
-    const save = getMessages && !file.missing && tool(t("Save this version to Files", "Zapisz tę wersję w Plikach"), "bookmark",
+    const note = fileNote(file);
+    if (note) open.append(" · " + note);
+    if (!file.missing) open.append(icon("open"));
+    const save = getMessages && canSave(file) && tool(t("Save this version to Files", "Zapisz tę wersję w Plikach"), "bookmark",
       () => saveVersion(file, ref, getMessages()));
     return el("div", "row attachment", open, save);
   });

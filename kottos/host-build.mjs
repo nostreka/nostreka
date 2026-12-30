@@ -49,7 +49,12 @@ export async function buildOnHost({ host, source, signal }) {
     const { revision } = identity;
     const url = host.startsWith("ssh://") ? `${host}${dir}/source` : `${host}:${dir}/source`;
     await exec("git", ["-C", source, "push", "--quiet", "--no-verify", "--force", url, `${revision}:refs/kottos/${revision}`],
-      { env: { ...process.env, GIT_SSH_COMMAND: "ssh -o BatchMode=yes -o ConnectTimeout=15" }, signal, timeout: LIMIT });
+      { env: { ...process.env, GIT_SSH_COMMAND: "ssh -o BatchMode=yes -o ConnectTimeout=15" }, signal, timeout: LIMIT })
+      .catch(async error => {
+        // Git hides why its ssh failed. When the host is gone, this says so. Otherwise the error of Git counts.
+        if (!signal?.aborted) await onHost(host, "true", [], { signal });
+        throw error;
+      });
     const { stdout: archive } = await exec("tar", ["-c", "-C", root, ...TOOLS], { encoding: "buffer", signal, maxBuffer: 64 * 1024 * 1024 });
     await onHost(host, "tar -x -C", [tools], { input: archive, signal });
     // The other side stops when its input ends, so a lost connection leaves no build behind.

@@ -211,6 +211,23 @@ test("another machine builds the exact worktree once and leaves nothing behind",
     assert.deepEqual(leftovers(), []);
   }
 
+  // Git hides why its ssh failed. A host that is gone counts as unavailable, a refused upload with a working connection does not.
+  const gone = join(dir, "gone");
+  const upload = then => writeFileSync(join(bin, "ssh"), ssh.replace("exec sh",
+    () => `[ ! -e "${gone}" ] || exit 255\ncase "$line" in git-receive-pack*) ${then};; esac\nexec sh`));
+  upload(`touch "${gone}"; exit 255`);
+  await assert.rejects(run(), { code: "connection_failed" });
+  rmSync(gone);
+  upload("echo 'No space left on device' >&2; exit 1");
+  await assert.rejects(run(), error => error.code !== "connection_failed" && /No space left on device/.test(error.message));
+  const user = new AbortController();
+  upload(`touch "${gone}"; sleep 5`);
+  const pushing = assert.rejects(run(user.signal), error => error.code !== "connection_failed");
+  while (!existsSync(gone)) await delay(20);
+  user.abort(new Error("Interrupted by SIGINT."));
+  await pushing;
+  rmSync(gone);
+
   // Without any one of the tools it says so before anything is sent.
   const tools = join(dir, "tools");
   mkdirSync(tools);

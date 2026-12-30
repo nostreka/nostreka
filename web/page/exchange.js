@@ -191,7 +191,7 @@ export function storageExchange(channel, { activityTimeoutMs = 30_000, writeTime
     },
     hello: signal => call("hello", {}, signal),
     status: (spaces, signal) => call("status", { spaces }, signal),
-    list: (space, { path } = {}, signal) => call("list", { space, path }, signal),
+    list: (space, { path, recursive } = {}, signal) => call("list", { space, path, recursive }, signal),
     stat: (space, path, signal) => call("stat", { space, path }, signal),
     read: (space, path, { allowHydrate = true, revisionId, asBase64 } = {}, signal) =>
       call("read", { space, path, allowHydrate, revisionId, asBase64 }, signal),

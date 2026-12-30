@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-import { button, confirm, el, hostError, locale, request, size, t, tool } from "./ui.js";
+import { button, confirm, dialog, el, hostError, locale, request, size, t, tool } from "./ui.js";
 
 export const storageTitle = t("Storage", "Dysk");
 const recreate = t("Recreate", "Utwórz ponownie");
@@ -211,9 +211,10 @@ export function storageView(open) {
     const line = button(limit, choose, "storage-line", "folder");
     line.append(parts.filter(Boolean).join(" · "));
     line.title = storageTitle;
-    if (error || state.offline || space?.online === false) line.classList.add("warning");
+    const left = root?.availableBytes ?? root?.freeBytes;
+    if (error || state.offline || space?.online === false || (root?.online && left != null && left < 1024 ** 3)) line.classList.add("warning");
     if (space?.hasDataless) line.append(el("span", "storage-count", t("Cloud only", "W chmurze") + " " + space.datalessCount));
-    if (space?.hasConflicts) line.append(el("span", "storage-count", t("Conflicts", "Konflikty") + " " + space.conflictCount));
+    if (space?.hasConflicts) line.append(el("span", "storage-count warning", t("Conflicts", "Konflikty") + " " + space.conflictCount));
     bar.replaceChildren(line);
     if (space && missing(root, space) && !space.moving && state.canManageStorage) {
       line.replaceChildren(status(root, space) + " — ", el("span", "accent", t("Choose", "Wybierz")));
@@ -222,6 +223,20 @@ export function storageView(open) {
     }
     if (bar.isConnected) showLocations(bar.parentElement);
     if (panel.isConnected) showSettings();
+  }
+
+  // Everything about the place, for whoever asks. The page itself only shows what needs attention.
+  function about() {
+    const space = snapshot?.spaces.find(s => s.spaceId === state.spaceId), root = space && rootFor(snapshot, space);
+    const transport = space?.remote ? remote(snapshot, space.storageHostId)?.transport : snapshot?.transport ?? state.storageTransport;
+    const rows = space ? [[t("Computer", "Komputer"), host(snapshot, space.storageHostId) + " · " + status(root, space)],
+      [t("Folder", "Folder"), space.storageRootId + "/" + space.folderName],
+      [t("Size", "Rozmiar"), [space.logicalBytes != null && size(space.logicalBytes), free(root)].filter(Boolean).join(" · ")],
+      [t("Connection", "Połączenie"), space.online && route(transport)]].filter(([, value]) => value) : [];
+    const box = dialog(t("Where these files are kept", "Gdzie są te pliki"),
+      space ? el("dl", "storage-about", ...rows.flatMap(([label, value]) => [el("dt", "", label), el("dd", "", value)])) :
+        el("p", "warning", errorMessage || t("Location unavailable", "Lokalizacja niedostępna")),
+      el("small", "", sleepNote), el("div", "row end", button(storageTitle, () => { box.close(); return choose(); }, "secondary")));
   }
 
   function showSettings() {
@@ -278,7 +293,7 @@ export function storageView(open) {
     if (!panel.contains(document.activeElement) && !document.querySelector("dialog[open]")) void refresh();
   }, 60000);
   return {
-    bar, panel, refresh, showSettings, showLocations,
+    bar, panel, refresh, about, showSettings, showLocations,
     update(next) {
       state = next;
       const key = JSON.stringify([state.spaceId, state.offline, state.canManageStorage, state.accessRevision,

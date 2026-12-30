@@ -4,6 +4,7 @@ import { applyThreadHistoryPage } from "@seszat/sdk";
 import { viewer } from "../client/hosts.mjs";
 import { excerpt, searchQuery, searchTerms, searchThreads } from "../client/search.mjs";
 import { eventPrefix, expandTranscript, outgoing, ownQueuedMessage, readAttachment, transcript } from "../client/transcript.mjs";
+import { jobRef } from "../shared/file-ref.mjs";
 import { answerError } from "../shared/answer.mjs";
 import { fail, granted } from "../shared/seszat.mjs";
 import { ownsThread } from "./lineage.mjs";
@@ -174,7 +175,7 @@ export function createContactReader({ home, lib, conversation, assistant, rest =
     }
     // Every published reply keeps its own files while the matter remains readable.
     const result = messageId => messageId?.startsWith("matter/") && assistant.background.contactWork(() => true).matters
-      .some(matter => (matter.result === messageId || matter.replies?.some(reply => reply.result === messageId)) &&
+      .find(matter => (matter.result === messageId || matter.replies?.some(reply => reply.result === messageId)) &&
         lib.canRead(s, matter.thread));
     // Resolve links to Tet without opening ordinary conversations on a dual-role host.
     if (method === "contactReference") {
@@ -277,10 +278,11 @@ export function createContactReader({ home, lib, conversation, assistant, rest =
     if (method === "contactFile") {
       const { messageId, fileId } = params;
       const target = { ...ref, messageId, fileId };
-      const file = result(messageId) ? conversation.jobFile(ref.threadId, messageId, fileId) : fileId?.startsWith("job-")
+      const matter = result(messageId);
+      const file = matter ? conversation.jobFile(ref.threadId, messageId, fileId) : fileId?.startsWith("job-")
         ? await checkMessage(target, check, s) : await readAttachment(home, target).catch(() => null);
       check();
-      return available(file);
+      return matter ? { ...file, ...jobRef(matter.spaceId, messageId, file) } : available(file);
     }
     if (method === "stopTet") {
       const { targetRunId } = params;

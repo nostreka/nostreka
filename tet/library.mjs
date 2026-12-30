@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { createHash, randomUUID } from 'node:crypto';
 import { createSpaceFiles, sanitizeFileName, sanitizeFolderName } from './space-files.mjs';
+import { attachmentRef, catalogRef } from '../shared/file-ref.mjs';
 import { sees } from '../shared/spaces.mjs';
 
 function check(ok, status = 400, message = 'Invalid library input') {
@@ -837,7 +838,7 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
     if (!meta || meta.missing) return meta ?? null;
     const { bytes } = sql.get`SELECT bytes FROM lib_files f JOIN lib_messages m USING(seq)
       WHERE m.thread=${json(threadRef(ref))} AND m.id=${ref.messageId} AND f.id=${ref.fileId}`;
-    return { ...meta, base64: Buffer.from(bytes).toString('base64') };
+    return { ...meta, ...attachmentRef(spaceOf(ref), meta), base64: Buffer.from(bytes).toString('base64') };
   }
 
   function fileSize(ref) {
@@ -1275,6 +1276,15 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
     });
   }
 
+  function reference(row) {
+    // The row has already passed the reader's access check. Only look up its head in that same Space.
+    const live = spaceFiles?.enabled && sql.get`SELECT revisionId FROM lib_space_files
+      WHERE spaceId=${row.spaceId} AND itemId=${row.id} AND deleted=0`;
+    const head = live || sql.get`SELECT revisionId FROM lib_revisions
+      WHERE spaceId=${row.spaceId} AND id=${row.id} ORDER BY seq DESC LIMIT 1`;
+    return catalogRef(row, head?.revisionId);
+  }
+
   function searchItem(row) {
     const item = revision(row);
     const project = projects.get(item.spaceId);
@@ -1471,6 +1481,6 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
 
   return { spaces, space, allSpaces, assignments, lookupOff, setLookupOff, lookupsOff, reserveHandoff, finishHandoff, moveContinuation, handoffs, linkProjects, renameProject, createSpace, updateSpace, spaceDeletePreview, deleteSpace, move, assign, keep, unplaced, place, spaceOf, environmentOf, canRead, canReadRestored, page,
     continuation, linkContinuation, importConversation, inventory, remove, threads, open, file, fileSize,
-    search, readHit, items, item, documents, versions, versionHistory, note, save, undo,
+    search, readHit, items, item, reference, documents, versions, versionHistory, note, save, undo,
     spaceFiles, reconcileSpaceFiles, storageBindings, storageStatus, setDefaultStorage, setSpaceStorage, recreateSpaceFolder, uncreatedSpaces, markSpaceFolderCreated };
 }

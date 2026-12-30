@@ -949,6 +949,22 @@ To give external workers access to project Space documents over the home listene
 - `read_document({ space, name?, itemId?, revisionId? })` reads by path or stable `itemId` (which survives renames and moves made through Nostreka; a file renamed directly on disk outside Nostreka can lose its `itemId` or leave it with a new file at the old path) and returns `{ name, itemId?, revisionId, text }` for Markdown and HTML or `{ name, itemId?, revisionId, mime, base64 }` for images and PDFs. Passing `revisionId` verifies that revision belongs to the document and includes `currentRevisionId` and `isCurrent` so callers can tell a source version from the current one.
 - `write_document({ space, name, text, baseRevisionId })` saves Markdown or HTML. For images and PDFs use `write_document({ space, name, base64, baseRevisionId })` with standard padded base64 and no data URL prefix. Both return `{ name, itemId?, revisionId }`. Pass `null` to create a document or the revision ID you read to update it. After a conflict, read again and reconcile the edits before retrying.
 
+### File references on reads
+
+Tet's catalog advertises `fileRefVersion: 1`. A Seszat environment advertises the same value under `capabilities`. Check for exactly 1 before relying on support. Each attachment, HTML result, catalog or document record can carry an optional `fileRef`. The [shared fixtures](test/fixtures/file-ref-v1.json) cover every origin and delivery state. The [contract tests](test/file-ref.test.mjs) also exercise legacy events.
+
+```json
+{"version":1,"spaceId":"s1","itemId":"doc1","revisionId":"r1","currentRevisionId":"r2","origin":"attachment","delivery":"confirmed"}
+```
+
+All IDs are nonempty strings. A record may also identify a project with `projectId`. `spaceId` names the existing access and storage scope. Keep the original locator and check current access before returning even a title. Use `revisionId` to open a message or citation. `currentRevisionId` reports the latest revision known to that reader and can go stale. Rename and identical contents have no bearing on identity.
+
+- For `file` and `saved`, keep the catalog ID and revision. A saved proof keeps its separate message locator internally.
+- For a legacy `attachment` or `html`, use `"legacy:" + JSON.stringify([spaceId, origin, legacyId])` as the item ID. The attachment ID identifies the revision. Only an explicit HTML chain supplies a shared file ID. Tet removes its cache prefix `job-` for identity and scopes repeated integration image IDs by event. Retain the old ID for byte reads.
+- Absent, malformed and unknown versions fall back to the original record. Older readers can ignore the extra field. The possible delivery states are `unknown`, `pending`, `confirmed` and `failed`. Legacy records always map to `unknown`. Read support alone neither enables publication nor establishes durable storage.
+
+### Ideas from Tet
+
 Tet offers ideas in Personal. To choose other Spaces, list them in the home configuration with their actual Space IDs. The list replaces the default. An empty list leaves no Space for ideas and hides the switch.
 
 ```json

@@ -2,6 +2,7 @@
 import { createHash } from "node:crypto";
 import { busy, fail, online } from "../shared/seszat.mjs";
 import { readAttachment } from "../client/transcript.mjs";
+import { messageFile, catalogRef } from "../shared/file-ref.mjs";
 import { sees } from "../shared/spaces.mjs";
 import { listed, listThreads, loadThreads, ownsThread } from "./lineage.mjs";
 
@@ -32,9 +33,9 @@ export async function messageContext(host, { threadId, messageId }, after = 0) {
   fail(404, "This answer is unavailable.");
 }
 
-function saved(row) {
+function saved(row, identity = catalogRef(row)) {
   const { id, revisionId, name, kind, createdAt, text, statement, spaceId } = row;
-  return { id, revisionId, title: name, createdAt, spaceId, text, statement: statement?.text,
+  return { ...identity, id, revisionId, title: name, createdAt, spaceId, text, statement: statement?.text,
     kind: kind === "note" ? "note" : "file" };
 }
 
@@ -69,9 +70,9 @@ export function createCatalog(lib, hosts, readers = hosts, matterSpace = () => n
 
   function document(spaceId, id, revisionId) {
     const row = available(lib.item(spaceId, id, revisionId));
-    if (row.kind === "note") return { ...saved(row), name: row.name + ".txt",
+    if (row.kind === "note") return { ...saved(row, lib.reference(row)), name: row.name + ".txt",
       mime: "text/plain", base64: Buffer.from(row.text).toString("base64") };
-    return { ...saved(row), name: row.name, mime: row.mime, base64: row.base64 };
+    return { ...saved(row, lib.reference(row)), name: row.name, mime: row.mime, base64: row.base64 };
   }
 
   async function file(spaceId, ref) {
@@ -80,7 +81,7 @@ export function createCatalog(lib, hosts, readers = hosts, matterSpace = () => n
     const row = host ? await readAttachment(host, ref) : lib.file(spaceId, ref);
     requireAccess(spaceId, ref);
     if (!row || row.missing || typeof row.base64 !== "string") fail(404, "The original file is missing.");
-    return row;
+    return messageFile(lib.spaceOf(ref), row);
   }
 
   function library(spaceId) {

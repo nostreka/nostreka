@@ -25,6 +25,7 @@ import { createDynamicHelpers } from "./dynamic-helpers.mjs";
 import { createContactReader } from "./contact.mjs";
 import { createConversations, memoryContext } from "./conversations.mjs";
 import { watchRepositories } from "../connect/thread-repositories.mjs";
+import { catalogRef, fileRefVersion, jobRef, legacyRef } from "../shared/file-ref.mjs";
 import { parallel } from "../shared/parallel.mjs";
 import { changedParts } from "../shared/parts.mjs";
 import { heldProjects } from "../shared/spaces.mjs";
@@ -492,6 +493,13 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
   }
 
   async function projectDocumentOp(sp, op, args = {}, signal, recheck) {
+    const result = await projectDocumentData(sp, op, args, signal, recheck);
+    const withRef = row => ({ ...row, ...legacyRef(sp.id, "file", row.itemId, row.revisionId, row.currentRevisionId) });
+    if (op === "list") return result.map(withRef);
+    return op === "read" ? withRef(result) : result;
+  }
+
+  async function projectDocumentData(sp, op, args, signal, recheck) {
     if (!sp?.kataProject) fail(404, "Library entry unavailable");
     if (lib.spaceFiles?.enabled) {
       const binding = lib.spaceFiles.effectiveBinding(sp);
@@ -1744,7 +1752,12 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
         const legacy = eventIds.filter(id => typeof id === "string" && !id.startsWith("matter/"));
         const results = work.matters.flatMap(m => [m, ...(m.replies ?? [])]).filter(item => item.result);
         const files = Map.groupBy(conversation.jobFiles(targetThreadId, results.map(item => item.result)), f => f.eventId);
-        for (const item of results) item.files = files.get(item.result) ?? [];
+        for (const matter of work.matters) {
+          for (const item of [matter, ...(matter.replies ?? [])]) {
+            if (item.result) item.files = (files.get(item.result) ?? []).map(file =>
+              ({ ...file, ...jobRef(matter.spaceId, item.result, file) }));
+          }
+        }
         return { ...work, files: conversation.jobFiles(targetThreadId, legacy, s) };
       }
       case "contact": case "contactFile": case "contactSearch": case "stopTet": return readContact(method, space, p, signal);
@@ -1774,8 +1787,10 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
         assistant.background.labelHelpers(assignments, visibleMatter);
         caretaker?.hide(assignments);
         const history = lib.threads(ownerRequest ? OWNER : s);
-        const files = lib.items(ownerRequest ? OWNER : s).map(({ id, spaceId, name, createdAt, kind, revisionId }) =>
-          ({ id, spaceId, name, createdAt, kind, revisionId }));
+        const files = lib.items(ownerRequest ? OWNER : s).map(row => {
+          const { id, spaceId, name, createdAt, kind, revisionId } = row;
+          return { id, spaceId, name, createdAt, kind, revisionId, ...catalogRef(row) };
+        });
         let contact = conversation.contact();
         let contactLastMessageAt, contactWaiting;
         if (contact && home.ready && (contactOnly || config.connectTet || !conversation.hasPost(contact.threadId))) {
@@ -1811,7 +1826,7 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
           return [{ spaceId, issue: ref, title: shown(spaceId) ? title : undefined, ...(threadIds && { threadIds }),
             ...(closed && { closed }), ...(accept && { accept }) }];
         };
-        return changedParts({ owner, homeEnvironmentId: contactId, tetOnly: contactOnly, postCheckpoints: true, tetQuestions: true, continuationsFollow: true, spaces, handoffs, assignments, history, files,
+        return changedParts({ owner, homeEnvironmentId: contactId, tetOnly: contactOnly, postCheckpoints: true, tetQuestions: true, continuationsFollow: true, fileRefVersion, spaces, handoffs, assignments, history, files,
           defaultStorageHostId: lib.spaceFiles?.getDefaultBinding().storageHostId,
           canManageStorage: ownerRequest, guidanceSync: ownerRequest && work.syncOptions()
             ? { ...work.syncOptions(), synced: assistant.hostSyncs() } : undefined,

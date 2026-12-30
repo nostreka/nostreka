@@ -7,6 +7,7 @@ import { pipeline } from "node:stream/promises";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { z } from "zod";
+import { legacyRef } from "./file-ref.mjs";
 import { fail } from "./seszat.mjs";
 
 const MAX_JSON_BODY_BYTES = 256 * 1024;
@@ -530,7 +531,8 @@ export function createAgentFilesBackend({
       : (typeof info.itemId === "string" && info.itemId ? info.itemId : null);
     if (cleanItemId && docItemId !== cleanItemId) fail(404, "File not found.");
     if (cleanRevisionId && read.revisionId !== cleanRevisionId) fail(404, "Revision not found.");
-    const identity = docItemId ? { itemId: docItemId } : {};
+    const identity = docItemId ? { itemId: docItemId,
+      ...legacyRef(binding.id, "file", docItemId, read.revisionId, read.currentRevisionId ?? (cleanRevisionId ? info.revisionId : read.revisionId)) } : {};
     const versionMeta = read.currentRevisionId !== undefined
       ? { currentRevisionId: read.currentRevisionId, isCurrent: read.isCurrent ?? (read.revisionId === read.currentRevisionId) }
       : (cleanRevisionId
@@ -628,7 +630,7 @@ export function createDocumentsMcpServer(backend, { getContext = () => ({}) } = 
           name: e.path ?? e.name,
           kind: e.kind,
           revisionId: e.revisionId ?? null,
-          ...(typeof e.itemId === "string" && e.itemId ? { itemId: e.itemId } : {}),
+          ...(typeof e.itemId === "string" && e.itemId ? { itemId: e.itemId, ...legacyRef(res.spaceId, "file", e.itemId, e.revisionId) } : {}),
           ...(e.size !== undefined ? { size: e.size } : {}),
         }));
         return { content: [{ type: "text", text: JSON.stringify(docs) },

@@ -10,6 +10,7 @@ import { busy, checkReplyModel, contextMessage, continuationDeleted, fail, grant
 import { findFile, forkableRuns, rewindTargets, readAsset, readAttachment, outgoing, pendingRequests, replySelection, validPoint } from "./transcript.mjs";
 import { answerError } from "../shared/answer.mjs";
 import { maxRecording } from "../shared/dictation.mjs";
+import { messageFile } from "../shared/file-ref.mjs";
 import { parallel } from "../shared/parallel.mjs";
 import { isOpen, sees } from "../shared/spaces.mjs";
 import { handoffStatus, refused, viewer } from "./hosts.mjs";
@@ -710,7 +711,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
   }
   function messageFiles(v, message) {
     const files = message.eventId && same(message.ref, v.ref) && contactWork(v)?.files[message.eventId];
-    return files ? files.map(({ id, name, mime }) => ({ id, name, mime, ref: { ...message.ref, fileId: id } })) : message.files;
+    return files ? files.map(({ id, name, mime, fileRef }) => ({ id, name, mime, fileRef, ref: { ...message.ref, fileId: id } })) : message.files;
   }
   // A card's result files come with the card. The home keeps them under its result ID.
   function matterFiles(v, matter) {
@@ -969,7 +970,9 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       canCurateModels: v.mode === "thread" && !!catalog && !homeOffline,
       libraryRevision: v.mode === "spaces" ? (spaceId === "personal" ? personalFiles : libraryRevision) : undefined,
       messages: (v.prefix?.messages || []).concat(live.messages.map(message => {
-        if (message.eventId) return { ...message, files: messageFiles(v, message) };
+        const files = messageFiles(v, message);
+        if (message.eventId) return { ...message, files };
+        if (files?.length) message = { ...message, files: files.map(file => messageFile(spaceId, file)) };
         if (message.queuedRunId && hasThread(v) && host?.config) {
           const run = v.stream?.projection()?.runs.find(r => r.id === message.queuedRunId);
           return { ...message, queuedModel: modelLabel(host.config, run?.modelSelection ?? modelSelection) };

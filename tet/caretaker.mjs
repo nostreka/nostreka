@@ -133,6 +133,12 @@ const purposes = {
     "say so with `waiting`.",
 };
 
+// What to do about the tasks the person handed over. It names them when others are in the same message.
+const trust = tasks => {
+  const theirs = tasks.filter(entrusted);
+  return (theirs.length < tasks.length ? `About ${theirs.map(task => `${task.name}#${task.ref}`).join(", ")}: ` : "") + trusted;
+};
+
 export function brief({ reason, tasks, earlier = [], opens = [] }, { space, autonomy = balanced }) {
   return `${reason === "check" ? "You check" : reason === "review" ? "You look through" : reason === "release" ? "You release" : "You take on"} ${tasks.length === 1 ? "a task" : tasks.length + " tasks"} for the caretaker of the Space "${space}". ` +
     "The person agreed that this runs without them, and nobody watches this thread.\n\n" + purposes[reason] + "\n\n" +
@@ -141,8 +147,7 @@ export function brief({ reason, tasks, earlier = [], opens = [] }, { space, auto
       "Build on the available result without assuming it is deployed. Leave its verification and closure to its own task.\n\n" : "") +
     (tasks.some(task => task.alone) ? "The person keeps this for work together with them, and has answered here. Do exactly what the answer says and nothing beyond it. " +
       "This takes the place of seeing the task through to the end.\n\n" : "") +
-    (reason !== "review" && tasks.some(entrusted) ? (tasks.every(entrusted) ? "" : `About ${tasks.filter(entrusted).map(task => `${task.name}#${task.ref}`).join(", ")}: `) +
-      trusted + " This goes before everything below about asking and accepting.\n\n" : "") +
+    (reason !== "review" && tasks.some(entrusted) ? trust(tasks) + " This goes before everything below about asking and accepting.\n\n" : "") +
     (opens.length ? `What you finish here clears the way for ${opens.join(", ")}, which the person keeps for work together with them. Nothing else tells them that it is their turn. ` +
       "If they decide there on what you made, put the question on that task before you close yours: `decide` in its `nostreka.now`, with what you found, your recommendation and the answers as `options`. " +
       "Do nothing else on it, and leave it alone when it needs no decision.\n\n" : "") +
@@ -212,7 +217,7 @@ const threadTitle = (reason, [task, ...more]) => (visitNames[reason] ? visitName
   task.title.slice(0, 100) + (more.length ? ` +${more.length}` : "");
 const again = (tasks, failed) => (failed ? "Your last turn failed" : "You ended your turn") + " and this is not settled yet: " +
   tasks.map(task => `${task.name}#${task.ref}`).join(", ") + ". Continue from where you stopped until each task is closed or its `nostreka.now` says " +
-  "`decide`, `accept`, `release` or `waiting`. " + (tasks.some(entrusted) ? trusted : "If you cannot go on, ask the person with `decide`.");
+  "`decide`, `accept`, `release` or `waiting`. " + [!tasks.every(entrusted) && "If you cannot go on, ask the person with `decide`.", tasks.some(entrusted) && trust(tasks)].filter(Boolean).join(" ");
 const decided = "The person has answered. Their words are in `nostreka.now` and in the last comment on the task. Carry them out and see the task through as before.";
 // A thread the person leads gets their words the way they would have written them there.
 const words = (task, name) => (task.text ? `> ${name}#${task.ref}: ${task.title}\n\n${task.text}` : `${name}#${task.ref}: ${decided}`) + (entrusted(task) ? "\n\n" + trusted : "");

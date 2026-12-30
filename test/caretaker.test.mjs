@@ -359,6 +359,21 @@ test("what the person handed over goes on without questions", { timeout: 30000 }
   assert.ok(wakeAt);
 });
 
+// Catches the trust in one task spreading to another that the same thread checks.
+test("a thread with several tasks trusts itself only with those handed over", { timeout: 30000 }, async t => {
+  const { refs: [handed, usual], sent, say, set, stop, mode, pass } = await openSpace(t, ["Handed over", "Usual"]);
+  await set(handed, { involve: "trust" });
+  await set(usual, { involve: "decide" });
+  for (const ref of [handed, usual]) await say(ref, { state: "check" });
+  await mode("care");
+  assert.equal(sent.length, 1);
+  stop(sent[0].id, "completed");
+  for (let i = 0; i < 2; i++) await pass(hour);
+  assert.equal(sent[1].nudge, true);
+  for (const { text } of sent) assert.ok(text.includes(`About studio#${handed}: The person trusts you`));
+  assert.match(sent[1].text, /If you cannot go on, ask the person with `decide`\. About/);
+});
+
 // Catches a plan that stops at the person's checkpoint while nothing tells them, and their answer that reaches nobody.
 test("finished work puts the question on the person's own task, and their answer starts an agent", { timeout: 30000 }, async t => {
   const { refs, sent, threads, say, set, block, answer, end, stop, mode, pass, stage } =

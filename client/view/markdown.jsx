@@ -227,7 +227,7 @@ function TaskState({ uid }) {
   const shown = task?.stage;
   return <span ref={node} className="md-task">
     {shown && <span ref={mark => mark?.replaceChildren(stageMark(task))} />}
-    {shown && shown !== "done" && (task.go || task.paused) && <button type="button" className="md-link" onClick={event =>
+    {shown && shown !== "done" && !task.inheritedPause && (task.go || task.paused) && <button type="button" className="md-link" onClick={event =>
       run(event.currentTarget, () => readTask(uid, { paused: !task.paused }))}>
       {task.paused ? t("Resume", "Wznów") : t("Pause", "Wstrzymaj")}</button>}
   </span>;

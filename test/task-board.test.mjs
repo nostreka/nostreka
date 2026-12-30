@@ -7,6 +7,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { createHome } from "../build/seszat/tet/service.mjs";
 import { spaceStatus } from "../build/seszat/tet/space-status.mjs";
+import { caseWrite } from "../build/seszat/tet/task-board.mjs";
 import { taskOrigin } from "../build/seszat/tet/task-origin.mjs";
 import { createKata } from "../build/seszat/tet/kata.mjs";
 import { createTasksClient, proxyTasksRpc, startTasksDaemon } from "../build/seszat/tet/tasks.mjs";
@@ -48,7 +49,7 @@ async function openHome(t, titles) {
 }
 
 test("the home groups only work assigned to or claimed by this thread", async t => {
-  const { home, issues, refs: [plan, other], ledger } = await openHome(t, ["Plan", "Other"]);
+  const { home, ask, id, issues, refs: [plan, other], ledger } = await openHome(t, ["Plan", "Other"]);
   const post = async (path, body, threadId = "writer") => {
     const reply = await home.call("tasksProxy", "personal", {
       environmentId: "computer", method: "POST", pathname: path,
@@ -70,6 +71,13 @@ test("the home groups only work assigned to or claimed by this thread", async t 
   const part = await post(issues, { title: "Part", links: [{ type: "parent", to_ref: plan }] });
   await action(part.short_id, "claim");
   assert.equal(await make(), plan);
+  const space = await ask("createSpace", { name: "Cases" });
+  await ask("editSpace", { id, parentId: space.id });
+  await ask("caretaker", { mode: "care" }, space.id);
+  const owner = { environmentId: "home", threadId: "origin" };
+  await patch({ "nostreka.caseOwner": owner });
+  const added = await post(issues, { title: "Another part from the worker" });
+  assert.deepEqual(added.metadata["nostreka.caseOwner"], owner);
   assert.equal(await make({}, "someone-else"), undefined);
   assert.equal(await make({ links: [{ type: "parent", to_ref: other }] }), other);
   for (const setting of ["together", "trust"]) {
@@ -732,4 +740,56 @@ test("filtering includes inherited trust and undo restores the task’s own sett
   const { undo } = changesFor(tasks, { involve: "decide" });
   assert.deepEqual(undo.map(row => row.set.involve), ["trust", "report", "accept", "report"]);
   assert.deepEqual(changesFor(tasks, { involve: "report" }).changes.map(row => row.ref), ["0", "2"]);
+});
+
+
+test("the originating conversation leads the case without taking a worker's answers", async t => {
+  const { ask, id, issues, tasks, home, ledger } = await openHome(t, []);
+  const owner = { environmentId: "home", threadId: "conversation" };
+  const make = async (title, parent) => {
+    const input = { title, ...(parent && { links: [{ type: "parent", to_ref: parent }] }) };
+    const body = await caseWrite(tasks, { method: "POST", pathname: issues, body: JSON.stringify(input),
+      headers: { "x-seszat-thread-id": parent ? "worker" : owner.threadId } }, t.signal, home.questionReasons,
+      async () => parent ? assert.fail("a part already has an owner") : owner);
+    return (await ledger("POST", issues, body ? JSON.parse(body) : input)).data.issue.short_id;
+  };
+  const detail = ref => ask("projectTasks", { issue: ref }, id);
+  const write = async (ref, patch, threadId = "worker") => {
+    const result = await home.call("tasksProxy", "personal", { environmentId: "home", method: "POST",
+      pathname: `${issues}/${ref}/metadata`, headers: { "content-type": "application/json", "x-seszat-thread-id": threadId },
+      bodyBase64: Buffer.from(JSON.stringify({ actor: "agent", patch })).toString("base64") }, t.signal, true);
+    return { status: result.status, ...JSON.parse(Buffer.from(result.bodyBase64, "base64")) };
+  };
+  const space = await ask("createSpace", { name: "Cases" });
+  await ask("editSpace", { id, parentId: space.id });
+  assert.equal((await detail(await make("Off"))).caseOwner, undefined);
+  await ask("caretaker", { mode: "care" }, space.id);
+  const plan = await make("Finish the kitchen"), part = await make("Paint", plan), step = await make("Order paint", part);
+  for (const ref of [plan, part, step]) assert.equal((await detail(ref)).caseOwner, owner.threadId);
+  await write(step, { "seszat.threads": ["worker"] });
+  await ledger("POST", `${issues}/${step}/comments`, { body: "I recommend green." });
+  assert.equal((await write(step, { "seszat.threads": ["worker", owner.threadId] }, owner.threadId)).status, 200);
+  assert.deepEqual((await detail(step)).threadIds, ["worker"]);
+  const refusal = await write(step, { "nostreka.now": { state: "decide" } });
+  assert.match(refusal.error.message, /seszat_thread_send.*"threadId":"conversation"/);
+  const at = new Date().toISOString();
+  await write(step, { "nostreka.now": { state: "waiting", consulting: true, text: "Which paint?", next: "Green", at } });
+  const waiting = await detail(step);
+  assert.deepEqual([waiting.stage, waiting.consulting, Date.parse(waiting.wakeAt) - Date.parse(at)], ["waiting", true, 3600000]);
+  await write(plan, { "nostreka.paused": true });
+  assert.equal((await detail(step)).inheritedPause, true);
+  assert.equal((await ask("resolveTask", { uid: waiting.uid }, space.id)).inheritedPause, true);
+  const { project } = (await tasks.request("POST", "/api/v1/projects", { body: { name: "garden", actor: "agent" } })).data;
+  await ledger("POST", `/api/v1/projects/${project.id}/issues`, { title: "Fence", links: [{ type: "parent", to_ref: "studio#" + step }] });
+  const garden = { id: "kata-" + project.uid.toLowerCase(), kataProject: "garden" };
+  const remote = async enabled => (await createKata(tasks, () => enabled).board([garden], t.signal)).tasks[0];
+  assert.equal((await remote(true)).stage, "paused");
+  assert.equal((await remote(false)).stage, "ready");
+  assert.equal((await ask("taskBoard", {}, space.id)).tasks.find(row => row.ref === step).stage, "paused");
+  await write(part, { "nostreka.paused": true });
+  await write(plan, { "nostreka.paused": false });
+  assert.equal((await detail(step)).stage, "paused");
+  await write(part, { "nostreka.paused": false });
+  assert.equal((await detail(step)).stage, "waiting");
+  assert.equal((await remote(true)).stage, "ready");
 });

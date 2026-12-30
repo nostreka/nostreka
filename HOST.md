@@ -967,7 +967,7 @@ All IDs are nonempty strings. A record may also identify a project with `project
 
 ### Keep files from conversations
 
-Off by default. Once enabled, a file handed over on a computer becomes a numbered version that no longer depends on that computer. Before enabling it, check the capacity, a restore and the backup of the new folder. The [backup](#back-up-and-restore-a-tet-home) of a Tet home contains the catalog of these versions without their content.
+Off by default. Once enabled, a file handed over on a computer becomes a numbered version that no longer depends on that computer. Before enabling it, check the capacity, a restore and the backup of the new folder. The earlier backup format contains the catalog of these versions without their content. [Recovery points](#recovery-points-that-share-the-library) contain both.
 
 Declare a private folder on each storage host under `libraryRoots`, with staging on the same filesystem. It must lie outside every Space folder and backup root. Earlier versions ignore the list.
 
@@ -1017,7 +1017,7 @@ The owner's devices delete files with these methods of the home. A device lists 
 - A deleted document is gone from lists, search, the index and Tet's copies. So are the attachments it came from, in every message and fork. The home refuses them at once. A computer removes its own copy within five minutes, so restoring brings back the document but not the old attachment in the message.
 - A repeated delivery, a waiting change or a later import of the same attachment never brings a deleted document back. Handing the file over anew makes a new document.
 - A version saved with **Save this version to Files** has its own copy and stays.
-- The next export drops a deleted attachment from its conversation. Earlier snapshots of the backup folder still have it.
+- The next export drops a deleted attachment from its conversation. Earlier snapshots of the backup folder still have it. Content deleted for good stays in the library folder until no recovery point needs it.
 
 #### Automatic history backfill
 
@@ -1081,7 +1081,50 @@ At most once per 24 hours, the home also copies its changed databases to `home/`
 
 Protect the parent folder, including Spaces, with your own snapshots or version history. Sync can propagate deletions. The backup omits installation credentials, device grants and provider sessions. Conversation text and files remain in plain form, including anything private you put in them.
 
-To restore on a fresh installation with the home stopped:
+### Recovery points that share the library
+
+With the [files library](#keep-files-from-conversations) enabled, one synchronized folder can restore everything and hold each content once. Off by default. Put the backup root and the library root side by side in the folder that your sync client carries, both on the same storage host:
+
+```json
+{
+  "backupRoots": [{ "id": "backup", "path": "/data/files/Nostreka/Backup", "stagingDir": "/data/.staging/backup", "mountPath": "/data" }],
+  "libraryRoots": [{ "id": "library", "path": "/data/files/Nostreka/Library", "stagingDir": "/data/.staging/library", "mountPath": "/data" }]
+}
+```
+
+Update the storage host first. Then name the library root in the home's `backup` setting and restart the home. `oneDrive` is optional. It names a connected OneDrive integration and the synchronized folder as it is called there. Add `spaceId` when Personal can't use that integration.
+
+```json
+{ "backup": { "storageHostId": "<environment-id>", "rootId": "backup", "libraryRootId": "library", "oneDrive": { "integration": "<id>", "folder": "Nostreka" } } }
+```
+
+| Path | Content |
+| --- | --- |
+| `Library/files/<sha256>` | Every delivered version, attachment, file of imported history and saved version, each content once |
+| `Backup/conversations/<thread>-<sha256>.json` | One state of a conversation |
+| `Backup/databases/<sha256>` | `tet.sqlite` and `tasks.db` without the content of files |
+| `Backup/points/<time>-<hash>.json` | A recovery point: the databases, conversations and content it needs, the IDs, versions and hashes of documents, the access switches of Spaces, and what was deleted. It contains no titles or text. |
+
+- Nothing in these folders is ever overwritten, so sync can deliver files in any order. The home writes a point once a day, after the storage host has read back everything it names. Changed conversations follow every 15 minutes. A restore uses them too.
+- The first run takes over all conversations of the earlier format, also of computers that are off. The folders `home/`, `threads/` and `files/` stay untouched and no longer change.
+- A conversation that its computer no longer has leaves the next point. Its files stay as long as the library keeps them. A document in the trash stays there, and one deleted for good stays deleted.
+- A lost or damaged version doesn't stop the backup. The point names what it lacks, and storage settings show it.
+- **From the storage host** and **From OneDrive alone** in storage settings are two dates. The second one is the newest point whose every file is in OneDrive with the right size and hash. The home checks this at most once an hour until the newest point has arrived, and then once a day.
+- The home keeps the last point that is whole in OneDrive, the one after it and the newest. Without `oneDrive` it can't know what arrived and keeps three days. It removes at most 200 files per run, because sync clients stop at large deletions.
+- To go back, remove `libraryRootId`. The earlier format continues in its own folders. A restore prefers points, so move `points/` away if the earlier export is newer.
+
+To restore from the synchronized folder alone, with the home and the storage host stopped:
+
+1. Download the whole folder to its place on the new storage host and declare the same root IDs there.
+2. Run `nostreka-ai restore-threads /path/to/Nostreka/Backup TET_DIR STORAGE_HOST_ID` where the home will run. It puts the databases in place, so `TET_DIR` must not contain any. `STORAGE_HOST_ID` is the environment ID of the new storage host. Leave it out to keep the earlier ID.
+3. The command checks every file against its hash and restores the newest whole point. What later points say was deleted or hidden stays that way. If no point is whole, it restores what is left, lists what is missing and ends with an error. Put the missing files back and run it again. To choose a point, name its file in `points/` instead of the folder.
+4. Continue with steps 2 and 4 below. Files in Space folders come back as they are and get new IDs, which ends links to them. Links to delivered versions and conversations keep working.
+
+What happened after the last point is lost, except for conversations saved since.
+
+### Restore the earlier format
+
+On a fresh installation with the home stopped:
 
 1. Copy `home/tet.sqlite` to `<tet-dir>/tet.sqlite` and `home/tasks.db` to `<tet-dir>/tasks/tasks.db`. Use private directories and files (0700 and 0600) with no old SQLite journals. Open only the restored copies.
 2. Keep the same owner and home environment ID. For a local home, restore `$NOSTREKA_HOME/userdata/environment-id` before setup. You can recover the ID with `SELECT home FROM tet_owner` on the restored database. Recreate private configuration and reconnect Space storage separately.

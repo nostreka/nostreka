@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
-import { hash } from "node:crypto";
-import { existsSync, lstatSync, readFileSync, readdirSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { createHash, hash } from "node:crypto";
+import { chmodSync, closeSync, copyFileSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, statSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { CONTENT_KEYS, neededBy } from "./backup-points.mjs";
 import { createLibrary } from "./library.mjs";
 
 function readFile(files, sha256) {
@@ -46,7 +47,19 @@ function restoreFiles(db, files) {
   }
 }
 
-function restore(root, dir) {
+function* conversationFiles(messages) {
+  for (const message of messages) for (const file of message.files) if (file.missing !== true || file.sha256 !== undefined) yield file;
+}
+
+function importRecord(db, lib, record) {
+  const { space } = record;
+  // A Space may be newer than the daily snapshot. Preserve its identity and privacy.
+  db.prepare("INSERT OR IGNORE INTO lib_spaces(id,name,seesOthers,visibleToOthers) VALUES (?,?,?,?)")
+    .run(space.id, space.name, Number(space.seesOthers), Number(space.visibleToOthers));
+  lib.importConversation({ ...record, source: "backup" }, { spaceId: space.id });
+}
+
+function restoreExport(root, dir) {
   const database = join(dir, "tet.sqlite");
   if (!lstatSync(database).isFile()) throw new Error("Place the home snapshot first.");
   using lock = new DatabaseSync(database + ".lock", { timeout: 0 });
@@ -65,31 +78,183 @@ function restore(root, dir) {
   for (const entry of readdirSync(threads, { withFileTypes: true })) {
     if (!entry.isFile() || !/^[a-f0-9]{64}\.json$/.test(entry.name)) continue;
     const record = JSON.parse(readFileSync(join(threads, entry.name), "utf8"));
-    const { environmentId, threadId, space, messages } = record;
-    if (hash("sha256", JSON.stringify([environmentId, threadId])) + ".json" !== entry.name)
+    if (hash("sha256", JSON.stringify([record.environmentId, record.threadId])) + ".json" !== entry.name)
       throw new Error("Thread identity mismatch.");
-    for (const message of messages) {
-      for (const file of message.files) {
-        if (file.missing === true && file.sha256 === undefined) continue;
-        file.base64 = readFile(files, file.sha256).toString("base64");
-      }
-    }
-    // A Space may be newer than the daily snapshot. Preserve its identity and privacy.
-    db.prepare("INSERT OR IGNORE INTO lib_spaces(id,name,seesOthers,visibleToOthers) VALUES (?,?,?,?)")
-      .run(space.id, space.name, Number(space.seesOthers), Number(space.visibleToOthers));
-    lib.importConversation({ ...record, source: "backup" }, { spaceId: space.id });
+    for (const file of conversationFiles(record.messages)) file.base64 = readFile(files, file.sha256).toString("base64");
+    importRecord(db, lib, record);
     count++;
   }
   return count;
 }
 
+const POINT = /^\d{8}T\d{6}Z-([a-f0-9]{16})\.json$/;
+
+// In pieces, because a version can be larger than one buffer may be.
+function fileDigest(path) {
+  const sha = createHash("sha256"), piece = Buffer.alloc(4 << 20), fd = openSync(path, "r");
+  try {
+    for (let read; (read = readSync(fd, piece));) sha.update(piece.subarray(0, read));
+  } finally { closeSync(fd); }
+  return sha.digest("hex");
+}
+
+// Objects are checked against the hash in their name, whatever order the sync brought them in.
+function createObjects(root) {
+  const seen = new Map();
+  const digest = path => {
+    if (!seen.has(path)) {
+      let sha = null;
+      try { if (lstatSync(path).isFile()) sha = fileDigest(path); } catch (error) { if (error.code !== "ENOENT") throw error; }
+      seen.set(path, sha);
+    }
+    return seen.get(path);
+  };
+  const place = (library, name) => name.startsWith("files/") ? join(dirname(root), library, name) : join(root, name);
+  return { place, intact: (library, name) => digest(place(library, name)) === name.match(/[a-f0-9]{64}(?=(?:\.json)?$)/)[0] };
+}
+
+function readPoints(root) {
+  const folder = join(root, "points");
+  if (!existsSync(folder)) return [];
+  return readdirSync(folder).filter(name => POINT.test(name)).sort().reverse().flatMap(name => {
+    const bytes = readFileSync(join(folder, name));
+    if (!hash("sha256", bytes).startsWith(POINT.exec(name)[1])) return [];
+    const point = JSON.parse(bytes);
+    if (point.version !== 1 || !/^[^/\\]+$/.test(point.library) || /^\.+$/.test(point.library)) return [];
+    return [{ name, ...point }];
+  });
+}
+
+// What the person deleted or hid after the restored point stays deleted and hidden.
+function applyLater(db, { deleted, removed, spaces }) {
+  const has = db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='lib_deleted_items'").get();
+  for (const { id, spaceId, state, deletedAt } of has ? deleted : []) {
+    const name = db.prepare("SELECT data->>'name' name FROM lib_revisions WHERE id=? ORDER BY seq DESC").get(id)?.name ?? "";
+    db.prepare("INSERT OR REPLACE INTO lib_deleted_items(id,spaceId,name,state,deletedAt) VALUES (?,?,?,?,?)").run(id, spaceId, name, state, deletedAt);
+    if (state === "trash") db.prepare("UPDATE lib_revisions SET spaceId=NULL WHERE id=?").run(id);
+    else db.prepare("DELETE FROM lib_revisions WHERE id=?").run(id);
+  }
+  for (const key of removed) db.prepare("INSERT OR IGNORE INTO lib_removed VALUES (?)").run(key);
+  for (const { id, seesOthers, visibleToOthers } of spaces)
+    db.prepare("UPDATE lib_spaces SET seesOthers=?, visibleToOthers=? WHERE id=?").run(seesOthers, visibleToOthers, id);
+}
+
+// The library's versions stay where they are. The storage host takes the synchronized folder as it is.
+function restorePoint(root, dir, points, storageHost, chosen) {
+  const objects = createObjects(root);
+  const absent = point => neededBy(point).filter(name => !objects.intact(point.library, name));
+  const newest = points[0];
+  let point = chosen ? points.find(row => row.name === chosen) : points.find(row => !absent(row).length);
+  if (!point) {
+    point = newest;
+    console.error("No point is complete. Restoring what is left of the newest one.");
+  } else if (point !== newest) {
+    console.error(`The point from ${newest.createdAt} lacks ${absent(newest).length} files. To restore it anyway, name ${join(root, "points", newest.name)}.`);
+  }
+  const lost = absent(point);
+  const { library } = point;
+  if (lost.some(name => name.startsWith("databases/"))) throw new Error("The databases of this point are missing or damaged.");
+  mkdirSync(join(dir, "tasks"), { recursive: true, mode: 0o700 });
+  for (const [name, target] of [["tasks.db", join(dir, "tasks/tasks.db")], ["tet.sqlite", join(dir, "tet.sqlite")]]) {
+    if (existsSync(target)) continue;
+    copyFileSync(objects.place(library, "databases/" + point.databases[name]), target + ".part");
+    chmodSync(target + ".part", 0o600);
+    renameSync(target + ".part", target);
+  }
+  const database = join(dir, "tet.sqlite");
+  using lock = new DatabaseSync(database + ".lock", { timeout: 0 });
+  lock.exec("BEGIN EXCLUSIVE");
+  using db = new DatabaseSync(database);
+  db.exec("PRAGMA foreign_keys=ON");
+  const lib = createLibrary(db);
+  const files = join(dirname(root), library, "files");
+  const host = storageHost ?? point.storageHostId;
+  db.exec("BEGIN");
+  if (point !== newest) applyLater(db, newest);
+  db.prepare("UPDATE lib_revisions SET data=json_set(data,'$.stored.hostId',?,'$.stored.rootId',?) WHERE data->'stored' IS NOT NULL")
+    .run(host, point.libraryRootId);
+  if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='lib_deliveries'").get())
+    db.prepare("UPDATE lib_deliveries SET hostId=?, rootId=? WHERE hostId<>''").run(host, point.libraryRootId);
+  // The Space folders are in the same synchronized folder, so they come back on the same host.
+  db.prepare("UPDATE lib_spaces SET storageHostId=? WHERE storageHostId=?").run(host, point.storageHostId);
+  // The point holds a hash in place of each content. One that stays missing moves to its own table, so that nothing
+  // takes the hash for the content. The next export names it, and a later run can still fill it.
+  db.exec("CREATE TABLE IF NOT EXISTS lib_missing_content(source TEXT, key TEXT, sha256 TEXT NOT NULL, PRIMARY KEY(source,key))");
+  for (const [table, key] of Object.entries(CONTENT_KEYS)) {
+    if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(table)) continue;
+    db.exec(`INSERT OR REPLACE INTO lib_missing_content SELECT '${table}', ${key}, bytes FROM ${table} WHERE typeof(bytes)='text';
+      UPDATE ${table} SET bytes=NULL WHERE typeof(bytes)='text'`);
+    const put = db.prepare(`UPDATE ${table} SET bytes=? WHERE ${key}=?`);
+    for (const { key: row, sha256 } of db.prepare("SELECT key, sha256 FROM lib_missing_content WHERE source=?").all(table)) {
+      if (!objects.intact(library, "files/" + sha256)) continue;
+      put.run(readFile(files, sha256), row);
+      db.prepare("DELETE FROM lib_missing_content WHERE source=? AND key=?").run(table, row);
+    }
+  }
+  db.exec("COMMIT");
+  restoreFiles(db, files);
+
+  const folder = join(root, "conversations"), keyOf = name => name.slice(0, 64);
+  const load = name => objects.intact(library, "conversations/" + name) ? JSON.parse(readFileSync(join(folder, name), "utf8")) : null;
+  const lastAt = ({ messages }) => messages.reduce((last, { createdAt }) => createdAt > last ? createdAt : last, "");
+  const listed = Map.groupBy(new Set(points.flatMap(row => row.conversations.map(({ name }) => name))), keyOf);
+  const names = new Set([...listed.values()].flat());
+  const since = Map.groupBy((existsSync(folder) ? readdirSync(folder) : [])
+    .filter(name => /^[a-f0-9]{64}-[a-f0-9]{64}\.json$/.test(name) && !names.has(name)), keyOf);
+  // A conversation that the newest point no longer has was deleted. One that no point has yet is new.
+  const keys = [...newest.conversations.map(({ name }) => keyOf(name)), ...[...since.keys()].filter(key => !listed.has(key))];
+  let count = 0, later = 0;
+  for (const key of keys) {
+    let record = null;
+    for (const name of listed.get(key) ?? []) if (record = load(name)) break;
+    // Records saved after the points win. An interrupted export can also have left an older one.
+    for (const row of (since.get(key) ?? []).map(load)) if (row && (!record || lastAt(row) >= lastAt(record))) {
+      record = row;
+      later++;
+    }
+    if (!record) {
+      lost.push("conversations/" + key);
+      continue;
+    }
+    if (hash("sha256", JSON.stringify([record.environmentId, record.threadId])) !== key) throw new Error("Thread identity mismatch.");
+    for (const file of conversationFiles(record.messages)) {
+      // What the person deleted is no loss.
+      const hidden = lib.fileHidden(record.environmentId, file.id);
+      if (!hidden && objects.intact(library, "files/" + file.sha256)) {
+        file.base64 = readFile(files, file.sha256).toString("base64");
+        continue;
+      }
+      file.missing = true;
+      if (!hidden) lost.push("files/" + file.sha256);
+    }
+    importRecord(db, lib, record);
+    count++;
+  }
+  console.log(`Restored the point from ${point.createdAt}${later ? `, with ${later} conversation records saved after it` : ""}.`);
+  console.log(`${point.documents.length} file versions are in ${files}. Storage host: ${host}, library root: ${point.libraryRootId}.`);
+  if (lost.length) {
+    console.error(`Missing or damaged in the backup:\n${[...new Set(lost)].join("\n")}`);
+    process.exitCode = 1;
+  }
+  return count;
+}
+
+function restore(path, dir, storageHost) {
+  // A single point can be named instead of the whole folder.
+  const chosen = statSync(path).isFile() ? basename(path) : undefined;
+  const root = chosen ? dirname(dirname(path)) : path;
+  const points = readPoints(root);
+  if (chosen && !points.some(point => point.name === chosen)) throw new Error("Not a backup point.");
+  return points.length ? restorePoint(root, dir, points, storageHost, chosen) : restoreExport(root, dir);
+}
+
 if (import.meta.main) {
   process.umask(0o077);
   try {
-    const [, , root, dir = join(process.env.NOSTREKA_HOME, "userdata/secrets/tet")] = process.argv;
-    console.log(`Imported ${restore(resolve(root), resolve(dir))} conversations.`);
-  } catch {
-    console.error("Could not import conversations. Check the backup, stop the home and verify the destination.");
+    const [, , root, dir = join(process.env.NOSTREKA_HOME, "userdata/secrets/tet"), storageHost] = process.argv;
+    console.log(`Imported ${restore(resolve(root), resolve(dir), storageHost)} conversations.`);
+  } catch (error) {
+    console.error(`Could not import conversations. Check the backup, stop the home and verify the destination.\n${error.message}`);
     process.exitCode = 1;
   }
 }

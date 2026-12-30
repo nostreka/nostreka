@@ -30,7 +30,7 @@ export async function syncPath(fs, path) {
   try { await handle.sync(); } finally { await handle.close(); }
 }
 
-export function createLibraryFiles(db, { roots, verify, lock, sha256File, fs, now }) {
+export function createLibraryFiles(db, { roots, verify, lock, sha256File, fs, now, points }) {
   // Nothing is created before somebody configures a library root.
   if (!roots.size) return null;
   db.exec(`CREATE TABLE IF NOT EXISTS lib_library_uploads (
@@ -157,14 +157,18 @@ export function createLibraryFiles(db, { roots, verify, lock, sha256File, fs, no
     });
   }
 
-  // The home asks for this after a permanent deletion. An upload that names the same content still needs it. Nothing
-  // can come between the check and the removal.
+  // The home asks for this after a permanent deletion. An upload that names the same content still needs it, and so
+  // can a recovery point, which the export removes later together with the content. Nothing can come between the last
+  // check and the removal.
   async function remove(rootId, sha256) {
     check(typeof sha256 === "string" && /^[a-f0-9]{64}$/.test(sha256), 400, "Invalid file version.");
     const { files } = await folder(rootId, true);
-    if (sql.get`SELECT 1 FROM lib_library_uploads WHERE rootId=${rootId} AND sha256=${sha256}`) return false;
-    fs.rmSync(join(files, sha256), { force: true });
-    return true;
+    return lock(points?.contentLock(rootId) ?? rootId, async () => {
+      if (await points?.keeps(rootId, sha256)) return false;
+      if (sql.get`SELECT 1 FROM lib_library_uploads WHERE rootId=${rootId} AND sha256=${sha256}`) return false;
+      fs.rmSync(join(files, sha256), { force: true });
+      return true;
+    });
   }
 
   async function openFile(rootId, sha256, { offset = 0, length } = {}) {

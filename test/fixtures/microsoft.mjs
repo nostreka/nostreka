@@ -8,6 +8,7 @@ import fs from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
+import { quickXor } from "../../build/seszat/tet/backup-points.mjs";
 
 export const issuer = "https://login.microsoftonline.com/9188040d-6c67-4c5b-b112-36a304b66dad/v2.0";
 const graph = "https://graph.microsoft.com/v1.0", part = 320 * 1024;
@@ -54,10 +55,16 @@ export async function fakeMicrosoft(dir, { clientId, secret, now = Date.now, sub
   const child = (parent, name) => children(parent).find(item => item.name.toLowerCase() === name.toLowerCase());
   const size = item => item.folder ? children(item.id).reduce((sum, next) => sum + size(next), 0) : item.remote ? 0 : fs.statSync(item.path).size;
   const where = item => item.parent?.startsWith("ROOT") ? "/drive/root:" : `${where(items.get(item.parent))}/${encodeURIComponent(items.get(item.parent).name)}`;
+  const hashes = item => {
+    if (size(item) > 1e7) return undefined;
+    const hash = quickXor();
+    hash.update(fs.readFileSync(item.path));
+    return { quickXorHash: hash.digest() };
+  };
   const view = item => ({ id: item.id, name: item.name, size: size(item), eTag: item.etag, webUrl: `https://onedrive.live.com/?id=${item.id}`,
     lastModifiedDateTime: item.modified, ...(!item.parent && { root: {} }), parentReference: { driveId: item.drive, ...(item.parent && { id: item.parent, path: where(item) }) },
     ...(item.remote ? { remoteItem: { id: item.remote, folder: items.get(item.remote).folder ? {} : undefined, parentReference: { driveId: items.get(item.remote).drive } } }
-      : item.folder ? { folder: { childCount: children(item.id).length } } : { file: { mimeType: item.name.endsWith(".txt") ? "text/plain" : "application/octet-stream" } }) });
+      : item.folder ? { folder: { childCount: children(item.id).length } } : { file: { mimeType: item.name.endsWith(".txt") ? "text/plain" : "application/octet-stream", hashes: hashes(item) } }) });
 
   const fail = (status, code, headers) => ({ status, body: { error: { code, message: `private detail about ${code}` } }, headers });
   function tokens(grant) {

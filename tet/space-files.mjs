@@ -9,6 +9,7 @@ import { DatabaseSync } from "node:sqlite";
 import { pipeline } from "node:stream/promises";
 import { legacyRef } from "../shared/file-ref.mjs";
 import { createFileLinks } from "./file-links.mjs";
+import { createBackupPoints } from "./backup-points.mjs";
 import { createLibraryFiles } from "./library-files.mjs";
 import { moveToSystemTrash } from "./system-trash.mjs";
 
@@ -1243,11 +1244,16 @@ export function createSpaceFiles(db, options = {}) {
   }
 
   // Backups never get a Space, an index entry, an undo copy or a read API.
-  async function writeBackup(rootId, path, stream, { signal, size }) {
-    const root = backupRoots.get(rootId);
-    check(root, 404, "Backup root not configured.");
-    check(typeof path === "string" && /^(?:home\/(?:tet\.sqlite|tasks\.db)|threads\/[a-f0-9]{64}\.json|files\/[a-f0-9]{64})$/.test(path),
-      400, "Invalid backup path.");
+  // With `libraryRootId` it adds to the recovery points and their files go to the library.
+  async function writeBackup(rootId, path, stream, { signal, size, libraryRootId }) {
+    const content = libraryRootId !== undefined && typeof path === "string" && path.startsWith("files/");
+    check(backupRoots.has(rootId) && (libraryRootId === undefined || points && libraryRoots.has(libraryRootId)), 404, "Backup root not configured.");
+    const root = content ? libraryRoots.get(libraryRootId) : backupRoots.get(rootId);
+    const named = typeof path === "string" && (libraryRootId === undefined
+      ? /^(?:home\/(?:tet\.sqlite|tasks\.db)|threads\/[a-f0-9]{64}\.json|files\/([a-f0-9]{64}))$/
+      : /^(?:(?:files|databases)\/([a-f0-9]{64})|conversations\/[a-f0-9]{64}-([a-f0-9]{64})\.json|points\/\d{8}T\d{6}Z-([a-f0-9]{16})\.json)$/).exec(path);
+    check(named, 400, "Invalid backup path.");
+    const expected = named[1] ?? named[2] ?? named[3] ?? "";
     while (pruningBackupRoots.has(rootId)) {
       signal?.throwIfAborted();
       await pruningBackupRoots.get(rootId).catch(() => {});
@@ -1271,11 +1277,13 @@ export function createSpaceFiles(db, options = {}) {
       }, fs.createWriteStream(temp, { flags: "wx", mode: 0o600 }), { signal });
       signal.throwIfAborted();
       check(fs.lstatSync(temp).size === size, 400, "Incomplete backup file.");
-      check(!path.startsWith("files/") || path === "files/" + digest.digest("hex"), 409, "Backup file does not match its name.");
+      check(digest.digest("hex").startsWith(expected), 409, "Backup file does not match its name.");
       const fresh = verifyApprovedRoot(root, { requireWritable: true });
       check(fresh.realPath === realPath && fresh.stagingDir === stagingDir, 409, "Storage root changed.");
       const { fullPath } = resolveTargetPath(realPath, path, { mustExist: false });
+      if (path.startsWith("points/")) return await points.commit({ rootId, libraryRootId }, temp, basename(path), placeStagedFileAtomic);
       placeStagedFileAtomic(temp, fullPath);
+      if (content) points.own(libraryRootId, expected);
     } finally {
       fs.rmSync(temp, { force: true });
       const next = (activeBackupWrites.get(rootId) ?? 1) - 1;
@@ -3455,6 +3463,8 @@ export function createSpaceFiles(db, options = {}) {
           const latestRow = revisions[revisions.length - 1];
           const latestData = JSON.parse(latestRow.data);
           if (latestData.fileRef || latestData.statement) { skipped++; continue; }
+          // A restore can lack a version's content. An empty file must not take its place.
+          if (revisions.some(row => row.bytes === null && JSON.parse(row.data).sha256)) { skipped++; continue; }
 
           const latestBytes = latestData.kind === "note"
             ? Buffer.from(latestData.text ?? "", "utf8")
@@ -3651,7 +3661,8 @@ export function createSpaceFiles(db, options = {}) {
   const links = createFileLinks(db, { stat, openRange, rootCapacity, effectiveBinding, freePath, startUpload, uploadStatus,
     appendUploadChunk, commitUpload, abortUpload }, { now, onChange });
 
-  const library = createLibraryFiles(db, { roots: libraryRoots, verify: verifyApprovedRoot, lock: withUploadLock, sha256File, fs, now });
+  const points = createBackupPoints(db, { backupRoots, libraryRoots, verify: verifyApprovedRoot, lock: withUploadLock, fs });
+  const library = createLibraryFiles(db, { roots: libraryRoots, verify: verifyApprovedRoot, lock: withUploadLock, sha256File, fs, now, points });
 
   return {
     enabled: roots.size > 0 || backupRoots.size > 0 || libraryRoots.size > 0,
@@ -3661,6 +3672,7 @@ export function createSpaceFiles(db, options = {}) {
     writeBackup,
     backupFiles,
     pruneBackup,
+    points,
     roots: listApprovedRoots,
     hasRoot: rootId => roots.has(rootId),
     hasHostRoot,

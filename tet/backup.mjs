@@ -152,6 +152,11 @@ export function createBackup(dir, { storageHostId, rootId, libraryRootId }, { cl
       .map(row => row.sha256);
     const spaces = rows("lib_spaces", "SELECT id, seesOthers, visibleToOthers, archived FROM lib_spaces");
     const deleted = rows("lib_deleted_items", "SELECT id, spaceId, state, deletedAt FROM lib_deleted_items");
+    // Delivery receipts keep the identity of every version even after a permanent deletion.
+    if (deleted.length) {
+      const revisions = db.prepare("SELECT DISTINCT revisionId, version FROM lib_deliveries WHERE itemId=? AND revisionId IS NOT NULL");
+      for (const item of deleted) item.revisions = revisions.all(item.id);
+    }
     const removed = rows("lib_removed", "SELECT key FROM lib_removed").map(row => row.key);
     return { documents, files, spaces, deleted, removed };
   }

@@ -37,6 +37,7 @@ const { createStorageStore } = await import("../build/seszat/storage/store.mjs")
 const { createConversations } = await import("../build/seszat/tet/conversations.mjs");
 const { createDeliveries } = await import("../build/seszat/tet/deliveries.mjs");
 const { createHistoryBackfill } = await import("../build/seszat/tet/history-backfill.mjs");
+const { createFileSearch } = await import("../build/seszat/tet/file-search.mjs");
 const { createLibrary } = await import("../build/seszat/tet/library.mjs");
 const { createMatters } = await import("../build/seszat/tet/matters.mjs");
 const { createHome } = await import("../build/seszat/tet/service.mjs");
@@ -166,6 +167,9 @@ function world(t, { remoteNas = false, batchSize = 2 } = {}) {
       batchSize,
       retryMs: 60_000,
     });
+    const search = createFileSearch(db, { lib: w.lib, storage, deliveries: w.deliveries, readers: new Map() });
+    w.search = (query, thread) => search(() => ({ reader: "personal", spaces: [w.lib.space("personal")], visible: () => true }),
+      { query, thread }, t.signal);
   };
   w.open();
   t.after(async () => {
@@ -299,6 +303,81 @@ test("excludes backup sources, preserves explicit HTML chains, no name guessing,
   assert.deepEqual(versions.map(v => v.version), [2, 1]);
   assert.equal((await w.deliveries.bytes(versions[1])).toString(), "<h1>v1</h1>");
   assert.equal((await w.deliveries.bytes(versions[0])).toString(), "<h1>v2</h1>");
+
+  const again = async () => {
+    const { imported, deleted } = (await w.backfill.runOnce()).counts;
+    assert.deepEqual({ imported, deleted }, { imported: 4, deleted: 0 });
+  };
+  const { id, revisionId } = versions[0];
+  const history = w.deliveries.history;
+  const split = history.separate("personal", { id, revisionId, operationId: "split-html" });
+  await again();
+  history.undo("personal", { id: split.correction.id });
+  await again();
+  assert.deepEqual(w.lib.versions("personal", id).map(row => row.revisionId), versions.map(row => row.revisionId));
+  const [from, into] = archivedDelivered;
+  const merge = history.merge(archivedSpace.id, { id: from.id, revisionId: from.revisionId,
+    intoId: into.id, intoRevisionId: into.revisionId, operationId: "merge-photos" });
+  await again();
+  history.undo(archivedSpace.id, { id: merge.correction.id });
+  await again();
+  assert.equal(w.deliveredItems(archivedSpace.id).length, 2);
+
+  // An arriving third version follows the second into its new document.
+  const moved = history.separate("personal", { id, revisionId, operationId: "split-again" });
+  w.lib.importConversation({ ...htmlRef, title: "Vallejo HTML", messages: [{
+    id: "h3", role: "assistant", author: "Assistant", createdAt: "2026-11-01T10:10:00Z", text: "Version 3",
+    files: [{ id: "html-a3", name: "Compare.html", mime: "text/html", base64: b64("<h1>v3</h1>") }],
+  }] }, { reconcile: false });
+  setChain("h3", "doc-vallejo", 3);
+  assert.equal((await w.backfill.runOnce()).counts.imported, 5);
+  assert.equal(w.lib.versions("personal", id).length, 1);
+  const continued = w.lib.versions("personal", moved.files[0].itemId);
+  assert.equal(continued.length, 2);
+  assert.equal(continued[1].revisionId, revisionId);
+  assert.equal(String(await w.deliveries.bytes(continued[0])), "<h1>v3</h1>");
+});
+
+test("archive deliveries find the exact message even when file IDs repeat and forget deleted sources", async t => {
+  const w = world(t);
+  const ref = { source: "chatgpt", environmentId: "export:1", threadId: "rain" };
+  w.lib.importConversation({ ...ref, title: "Weather", messages: ["ulewa", "sun"].map((text, i) => ({
+    id: "m" + i, role: "user", author: "You", createdAt: "2026-10-01T10:00:00Z", text,
+    files: [{ id: "same", name: i ? "other.jpg" : "IMG_4821.jpg", mime: "image/jpeg", base64: b64(text) }],
+  })) });
+  await w.backfill.runOnce();
+  w.open();
+  const message = { ...ref, messageId: "m0" };
+  const page = await w.search("ulewa");
+  assert.equal(page.incomplete, false);
+  assert.deepEqual(page.items.map(row => [row.name, row.match.ref]), [["IMG_4821.jpg", message]]);
+  assert.deepEqual((await w.search("ulewa", ref)).items, page.items);
+  assert.equal((await w.search("", ref)).items.length, 2);
+  w.lib.remove(message);
+  assert.deepEqual((await w.search("ulewa")).items, []);
+  assert.deepEqual((await w.search("IMG", ref)).items, []);
+  assert.equal((await w.search("IMG")).items[0].revisionId, page.items[0].revisionId);
+});
+
+test("a Tet archive post can lose access while the imported file stays in Personal", async t => {
+  const w = world(t);
+  const ref = { source: "tet", environmentId: "home", threadId: "tet-archive" };
+  const hidden = w.lib.createSpace({ name: "Secret", seesOthers: false, visibleToOthers: false });
+  const post = spaceId => w.lib.importConversation({ ...ref, title: "Tet", messages: [{
+    id: "question", role: "user", author: "You", createdAt: "2026-10-01T10:00:00Z", text: "ulewa", post: { spaceId },
+    files: [{ id: "photo", name: "IMG_4821.jpg", mime: "image/jpeg", base64: b64("photo") }],
+  }] });
+  post("personal");
+  await w.backfill.runOnce();
+  assert.equal((await w.search("ulewa", ref)).items.length, 1);
+  w.lib.setLookupOff(null, true);
+  assert.deepEqual((await w.search("ulewa")).items, []);
+  assert.deepEqual((await w.search("", ref)).items, []);
+  w.lib.setLookupOff(null, false);
+  post(hidden.id);
+  assert.deepEqual((await w.search("ulewa")).items, []);
+  assert.deepEqual((await w.search("", ref)).items, []);
+  assert.equal((await w.search("IMG")).items.length, 1);
 });
 
 test("interrupting twice and repeating after app restart imports every permitted file exactly once", async t => {

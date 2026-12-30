@@ -158,6 +158,8 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
     CREATE INDEX IF NOT EXISTS lib_versions ON lib_revisions(id,seq);
     CREATE INDEX IF NOT EXISTS lib_space_versions ON lib_revisions(spaceId,id,seq);
     CREATE INDEX IF NOT EXISTS lib_saves ON lib_revisions(spaceId,saveKey);
+    CREATE TABLE IF NOT EXISTS lib_moved_revisions(
+      revisionId TEXT, itemId TEXT, version INTEGER, whole INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(itemId,revisionId));
   `);
 
   const spaceFiles = options.storage ? createSpaceFiles(db, options.storage) : null;
@@ -1081,6 +1083,20 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
     return out;
   }
 
+  // A correction can file a version under another document (file-history.mjs). Its old address keeps opening exactly that
+  // version. Without a version, only a document that was merged as a whole leads on.
+  function itemOf(id, revisionId) {
+    const row = revisionId
+      ? sql.get`SELECT r.id FROM lib_moved_revisions m JOIN lib_revisions r USING(revisionId)
+          WHERE m.itemId=${id} AND m.revisionId=${revisionId}`
+      : sql.get`SELECT r.id FROM lib_moved_revisions m JOIN lib_revisions r USING(revisionId)
+          WHERE m.itemId=${id} AND m.whole AND NOT EXISTS (SELECT 1 FROM lib_revisions WHERE id=${id}) ORDER BY r.seq DESC LIMIT 1`;
+    return row?.id ?? id;
+  }
+
+  // One exact version without its content.
+  const version = (s, id, revisionId) => versions(s, itemOf(id, revisionId)).find(row => row.revisionId === revisionId);
+
   function item(s, id, revisionId) {
     const requested = revisionId ?? null;
     if (spaceFiles?.enabled) {
@@ -1110,7 +1126,7 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
         }
       }
     }
-    const row = sql.get`SELECT data,spaceId,bytes FROM lib_revisions WHERE id=${id}
+    const row = sql.get`SELECT data,spaceId,bytes FROM lib_revisions WHERE id=${itemOf(id, requested)}
       AND (${requested} IS NULL OR revisionId=${requested})
       AND spaceId IN (SELECT source FROM lib_access WHERE reader=${s}) ORDER BY seq DESC LIMIT 1`;
     if (!row) return null;
@@ -1364,7 +1380,7 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
         if (sf) return searchSpaceFileRow(sf);
         if (sql.get`SELECT 1 FROM lib_file_migrations WHERE itemId=${ref.threadId} AND status='done'`) return null;
       }
-      const row = sql.get`SELECT seq,data,spaceId FROM lib_revisions WHERE id=${ref.threadId} AND revisionId=${ref.messageId}
+      const row = sql.get`SELECT seq,data,spaceId FROM lib_revisions WHERE id=${itemOf(ref.threadId, ref.messageId)} AND revisionId=${ref.messageId}
         AND spaceId IN (SELECT source FROM lib_access WHERE reader=${s})`;
       return row && searchItem(row);
     }
@@ -1525,6 +1541,6 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
 
   return { spaces, space, allSpaces, assignments, lookupOff, setLookupOff, lookupsOff, reserveHandoff, finishHandoff, moveContinuation, handoffs, linkProjects, renameProject, createSpace, updateSpace, spaceDeletePreview, deleteSpace, move, assign, keep, unplaced, place, spaceOf, savedSpaceOf, hideFile, showFile, fileHidden, hiddenFiles, environmentOf, canRead, canReadRestored, page,
     continuation, linkContinuation, importConversation, inventory, remove, threads, open, file, fileSize,
-    search, readHit, items, item, reference, documents, versions, versionHistory, note, save, deliver, undo, atomic,
+    search, readHit, items, item, itemOf, reference, documents, version, versions, versionHistory, note, save, deliver, undo, atomic,
     spaceFiles, reconcileSpaceFiles, storageBindings, storageStatus, setDefaultStorage, setSpaceStorage, recreateSpaceFolder, uncreatedSpaces, markSpaceFolderCreated };
 }

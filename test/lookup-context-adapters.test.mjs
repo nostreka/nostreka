@@ -274,6 +274,30 @@ function makeTetHarness(db, { call = () => ({}), threadMessages = [] } = {}) {
   };
 }
 
+test("Tet searches documents in its own Space only for an owner turn", async t => {
+  using db = new DatabaseSync(":memory:");
+  const page = { items: [], nextOffset: null, incomplete: true };
+  const calls = [];
+  const h = makeTetHarness(db, { call(method, space, args, _signal, owner) {
+    calls.push({ method, space, args, owner });
+    return page;
+  } });
+  t.after(() => h.agent.close());
+  const space = h.lib.createSpace({ name: "Workspace" }).id;
+  const args = { query: "ulewa", limit: 100 };
+  assert.throws(() => parseCall("search_documents", { threadId: "spoof" }), /Invalid Tet tool arguments/);
+  async function search(ownerRequest) {
+    const res = await h.conversation.submit(space, "tet", { commandId: randomUUID(), text: "Search" }, t.signal, h.agent, ownerRequest);
+    const invoke = (name, input) => h.invoke({ threadId: res.ref.threadId, runId: res.messageId, userMessageId: res.messageId,
+      name, arguments: input, signal: t.signal });
+    await invoke("seszat_turn_context", { sessionState: "fresh" });
+    return invoke("search_documents", args);
+  }
+  assert.deepEqual(await search(true), page);
+  await assert.rejects(search(false), /Only the owner/);
+  assert.deepEqual(calls, [{ method: "agentSearchDocuments", space, args, owner: true }]);
+});
+
 test("Tet lookup_context is owner-only, un-truncated, and isolates warm sessions across recipient and access changes", { timeout: 20000 }, async t => {
   using db = new DatabaseSync(":memory:");
   const signal = AbortSignal.timeout(5000);

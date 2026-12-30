@@ -999,6 +999,26 @@ A computer's files bridge offers this to its host. Only the conversation that ha
 
 To send an existing version again, give `reuseItemId` and `reuseRevisionId` together with the bytes. The home checks access and content before it confirms that version. Add `attachmentId` when the file is also an attachment in Seszat. One attachment is one document, whichever way it was handed over first, and deleting the document takes that attachment along.
 
+#### Search files and correct versions
+
+The home method `fileSearch` and the owner's agent tool `search_documents` take the same filters. Omit `query` to browse recent items. Set `space` to a Space or project, or `everywhere: true` to include all visible active Spaces. The default is the calling Space with its active projects. Use `projectId` to narrow the results, `path` to search a folder and its descendants, or `thread: { source, environmentId, threadId }` for one conversation. The separate project document token has no access to conversation search.
+
+- Each page has `items`, `nextOffset`, `incomplete` and `gaps` by Space and source. Repeat the filters with `offset: nextOffset` until null. The default `limit` is 30, at most 100. A short query, unavailable storage, older host or truncated conversation search can leave gaps. An empty partial page cannot establish absence.
+- An item names its `collection` (`folder`, `delivery` or `saved`), Space, optional project, name, revision, and `match`. A message match has an excerpt and a message `ref`. The home checks the live attachment and access before returning it. A separately saved statement stays with its evidence. A folder keeps earlier paths from moves made through a supporting host in that Space.
+- To read the match with `read_document`, pass `collection`, `spaceId` as `space`, `itemId` and `revisionId`. For an unindexed folder file use the full `path` as `name` with its revision. An earlier name or message can point to an older version. Compare `fileRef.currentRevisionId` before editing.
+
+Once the home keeps deliveries, the owner's devices can correct their history. `fileHistory({ id, revisionId? })` returns the current revision, numbered versions and corrections with `canUndo`. Each change takes a fresh `operationId` (8 to 128 letters, digits, underscores or hyphens). Reuse it for retries.
+
+| Method | Effect |
+| --- | --- |
+| `separateFile({ operationId, id, revisionId })` | Moves this version into a new document. |
+| `mergeFiles({ operationId, id, revisionId, intoId, intoRevisionId, currentRevisionId? })` | Combines two documents in the same Space. Pass both current revisions and optionally which one to keep current. |
+| `chooseFileVersion({ operationId, id, revisionId, baseRevisionId })` | Selects an existing version if the current version still matches the base. |
+| `restoreFileVersion({ operationId, id, revisionId, baseRevisionId })` | Adds a current version with the selected content if different. |
+| `undoFileCorrection({ id })` | Takes the correction ID. Refuses a conflicting later change. A restored version stays in history so its links keep working. |
+
+A correction keeps every exact address already issued. Even a client with an earlier item ID can open the same revision through `openSaved` on this home.
+
 #### Delete conversations and files
 
 Closing or archiving a conversation changes no file. Deleting it keeps its files, including those still on their way, in the Space the conversation had. This also holds for clients that know nothing about the library. Before Seszat deletes the attachments of a conversation, it hands them over at `PUT /v1/attachments/<id>`, unless the client sent `deleteFiles: true` with `thread.delete`. While the bridge or its disk cannot take a file, Seszat keeps it and tries again.
@@ -1107,7 +1127,7 @@ Update the storage host first. Then name the library root in the home's `backup`
 
 - Nothing in these folders is ever overwritten, so sync can deliver files in any order. The home writes a point once a day, after the storage host has read back everything it names. Changed conversations follow every 15 minutes. A restore uses them too.
 - The first run takes over all conversations of the earlier format, also of computers that are off. The folders `home/`, `threads/` and `files/` stay untouched and no longer change.
-- A conversation that its computer no longer has leaves the next point. Its files stay as long as the library keeps them. A document in the trash stays there, and one deleted for good stays deleted.
+- A conversation that its computer no longer has leaves the next point. Its files stay as long as the library keeps them. A document in the trash stays there, and one deleted for good stays deleted. New points record the revision IDs of deleted documents so these deletions also apply to points from before a split or merge. Earlier manifests identify deletions by document ID alone.
 - A lost or damaged version doesn't stop the backup. The point names what it lacks, and storage settings show it.
 - **From the storage host** and **From OneDrive alone** in storage settings are two dates. The second one is the newest point whose every file is in OneDrive with the right size and hash. The home checks this at most once an hour until the newest point has arrived, and then once a day.
 - The home keeps the last point that is whole in OneDrive, the one after it and the newest. Without `oneDrive` it can't know what arrived and keeps three days. It removes at most 200 files per run, because sync clients stop at large deletions.

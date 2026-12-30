@@ -319,12 +319,13 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       readable(params.statement);
     if (!permitted()) fail(403, "Access to this computer is unavailable.");
     // Tet has its own sessions. A device can search only the threads it can still open.
-    if (method === "search" || method === "askMemory" || method === "sendTet" || params.askMemory) {
+    if (method === "search" || method === "fileSearch" || method === "askMemory" || method === "sendTet" || params.askMemory) {
       params = { ...params, visibleThreads: homeConfig.remote ? [] : visibleThreads() };
     }
     const result = await home.call(method, space, params, signal);
     signal?.throwIfAborted();
     if (!permitted()) fail(403, "Access to this computer is unavailable.");
+    if (method === "fileSearch" && result.items.some(item => !readable(item.match.ref))) fail(403, "File access changed.");
     if (method === "search") return { ...result, hits: result.hits.filter(visible) };
     if (method === "askMemory" && !result.citations.every(visible)) fail(403, "Memory access changed.");
     return result;
@@ -3648,6 +3649,8 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
         if (ref?.source !== "seszat" || (!same(ref, v.ref) && !sender)) fail(404, "Connect to Tet to open this source.");
         return { ref, spaceId: space };
       }
+      case "fileSearch": case "fileHistory": case "separateFile": case "mergeFiles": case "chooseFileVersion": case "restoreFileVersion": case "undoFileCorrection":
+        return action(method, params);
       case "reminders": case "watches": case "library": return action(method, {});
       // Reading must not refresh the panel that asked. A saved change shows in place.
       case "quietHours": case "backgroundSettings": case "autonomySettings": case "tetModel": return action(method, params);

@@ -9,6 +9,7 @@ import { DatabaseSync } from "node:sqlite";
 import { pipeline } from "node:stream/promises";
 import { legacyRef } from "../shared/file-ref.mjs";
 import { createFileLinks } from "./file-links.mjs";
+import { createLibraryFiles } from "./library-files.mjs";
 import { moveToSystemTrash } from "./system-trash.mjs";
 
 export const MAX_TEXT_BYTES = 10 * 1024 * 1024;
@@ -516,6 +517,7 @@ export function createSpaceFiles(db, options = {}) {
   // Load host-local approved roots. Never accept root paths over remote APIs.
   const roots = new Map();
   const backupRoots = new Map();
+  const libraryRoots = new Map();
   const activeBackupWrites = new Map(); // rootId -> count
   const pruningBackupRoots = new Map(); // rootId -> Promise
   if (defaultSpacesPath && options.enableDefaultRoot !== false) {
@@ -530,8 +532,8 @@ export function createSpaceFiles(db, options = {}) {
     });
   }
 
-  // Backup roots come from their own config list. A build that predates them
-  // ignores the list, so it can never expose a backup root as a Space root.
+  // Backup and library roots come from their own config lists. A build that predates them
+  // ignores the lists, so it can never expose such a root as a Space root.
   function registerConfiguredRoot(spec, approved = roots) {
     check(spec && typeof spec === "object", 400, "Invalid storage root entry.");
     const id = validateRootId(spec.id);
@@ -553,7 +555,7 @@ export function createSpaceFiles(db, options = {}) {
     }
     // Never treat a backup folder as a Space root because of a misplaced entry.
     check(spec.purpose === undefined, 400, "Declare backup roots under backupRoots.");
-    check(!roots.has(id) && !backupRoots.has(id), 400, "Duplicate storage root ID.");
+    check(![roots, backupRoots, libraryRoots].some(list => list.has(id)), 400, "Duplicate storage root ID.");
     approved.set(id, {
       id,
       label: typeof spec.label === "string" && spec.label.trim() ? spec.label.trim() : id,
@@ -570,6 +572,7 @@ export function createSpaceFiles(db, options = {}) {
 
   for (const spec of options.roots ?? []) registerConfiguredRoot(spec);
   for (const spec of options.backupRoots ?? []) registerConfiguredRoot(spec, backupRoots);
+  for (const spec of options.libraryRoots ?? []) registerConfiguredRoot(spec, libraryRoots);
   if (tetDir && options.loadRootsFile !== false) {
     const rootsFile = join(tetDir, "storage-roots.json");
     if (fs.existsSync(rootsFile)) {
@@ -1168,11 +1171,11 @@ export function createSpaceFiles(db, options = {}) {
     const realPath = fs.realpathSync(root.path);
     assertRootPathAllowed(realPath, { builtIn: root.builtIn });
     // Check both directions on every use, including after a mount or symlink change.
-    const others = backupRoots.has(rootId) ? roots : backupRoots;
-    for (const other of others.values()) {
+    const others = [roots, backupRoots, libraryRoots].filter(list => !list.has(rootId)).flatMap(list => [...list.values()]);
+    for (const other of others) {
       const path = canonicalPath(other.path);
       check(!isSameOrInside(realPath, path) && !isSameOrInside(path, realPath), 403,
-        "Backup and Space roots must be separate.");
+        "Backup, library and Space roots must be separate.");
     }
 
     // Verify dedicated mount points BEFORE pinning or writing, so an unmounted volume never writes to /.
@@ -1217,7 +1220,7 @@ export function createSpaceFiles(db, options = {}) {
 
     const stagingDir = requireWritable ? resolveAndVerifyStaging(root, realPath, dev) : null;
     if (stagingDir) {
-      for (const other of others.values()) {
+      for (const other of others) {
         check(!isSameOrInside(stagingDir, canonicalPath(other.path)), 403, "Staging directory overlaps storage.");
       }
     }
@@ -3616,9 +3619,12 @@ export function createSpaceFiles(db, options = {}) {
   const links = createFileLinks(db, { stat, openRange, rootCapacity, effectiveBinding, freePath, startUpload, uploadStatus,
     appendUploadChunk, commitUpload, abortUpload }, { now, onChange });
 
+  const library = createLibraryFiles(db, { roots: libraryRoots, verify: verifyApprovedRoot, lock: withUploadLock, sha256File, fs, now });
+
   return {
-    enabled: roots.size > 0 || backupRoots.size > 0,
+    enabled: roots.size > 0 || backupRoots.size > 0 || libraryRoots.size > 0,
     links,
+    library,
     hasBackupRoot: id => backupRoots.has(id),
     writeBackup,
     backupFiles,

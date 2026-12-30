@@ -17,6 +17,7 @@ import { createSpaceTopics, listAssignableTopicDocuments } from "./space-topics.
 import { lookupContext } from "./context-lookup.mjs";
 import { createSpaceDecisions } from "./decisions.mjs";
 import { createCaretaker, threadActivity } from "./caretaker.mjs";
+import { createDeliveries } from "./deliveries.mjs";
 import { createDeliveryGrants } from "./delivery-grants.mjs";
 import { createReleaseJobGrants } from "./release-jobs.mjs";
 import { createBackup } from "./backup.mjs";
@@ -294,6 +295,7 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
       localHostId: homeEnvironmentId,
       roots: config.storageRoots,
       backupRoots: config.backupRoots,
+      libraryRoots: config.libraryRoots,
       remoteHosts: work.storage,
       onChange: changed,
     },
@@ -317,7 +319,15 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
       throw error;
     }
   }
-  const catalog = createCatalog(lib, hosts, readers, ref => assistant.background.spaceOfThread(ref));
+  // Off until the configuration names a library root. Before that nothing here touches the database.
+  const deliveries = config.library?.rootId && lib.spaceFiles ? createDeliveries(db, { rootId: config.library.rootId, lib, storage: work.storage, changed,
+    resolve({ environmentId, threadId, parentThreadId }, space) {
+      const { callerSpaceId, space: chosen } = resolveAgentSpaces(environmentId, threadId, space ?? null, { parentThreadId });
+      if (chosen) return chosen;
+      const own = resolveAgentSpaces(environmentId, threadId, callerSpaceId, { parentThreadId }).space;
+      return own.id === callerSpaceId ? own : null;
+    } }) : null;
+  const catalog = createCatalog(lib, hosts, readers, ref => assistant.background.spaceOfThread(ref), deliveries?.bytes);
   const spaceTopics = createSpaceTopics(db, lib);
   embeddings = createEmbeddings(db, { lib, hosts: readers, home, config, directory: dirname(path),
     contact: () => conversation.contact(), owner,
@@ -1111,7 +1121,7 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
       return assistant.updateModelRouting(p, signal);
     }
     if ([
-      "getGuidance", "editGuidance", "syncSnapshot", "agentEditGuidance", "tasksProxy", "spaceFilesResolve", "spaceFilesHomeOp",
+      "getGuidance", "editGuidance", "syncSnapshot", "agentEditGuidance", "tasksProxy", "spaceFilesResolve", "spaceFilesHomeOp", "spaceFilesDelivery",
       "integrationsFind", "integrationsCall", "integrationsTransfer", "agentContextAccess", "agentLookupContext", "agentListSpaces", "agentSpaceStatus", "agentSpaceReport", "agentEditSpace", "agentMoveToSpace", "agentHandOverPull", "agentClaimPull", "agentPullStatus", "agentRecordReview", "agentReadModelPolicy", "agentEditModelPolicy", "recordFrictionReport", "agentNextReports", "agentAssessReport", "agentDocumentSource", "placeThread", "addonState", "seszatPreferences", "undoGuidance", "resolveGuidanceProposal",
       "importRepoSource", "removeRepoSource", "listGitSources", "attachGitSource", "updateGitSourceScope", "refreshGitSource", "detachGitSource",
     ].includes(method)) {
@@ -1213,6 +1223,12 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
       if (method === "spaceFilesHomeOp") {
         if (s !== "personal") fail(403, "Space files bridge requires the Personal sync scope.");
         return runAgentHomeSpaceOp(p);
+      }
+      if (method === "spaceFilesDelivery") {
+        if (s !== "personal") fail(403, "Space files bridge requires the Personal sync scope.");
+        if (p.op === "support") return { enabled: !!deliveries };
+        if (!deliveries) fail(503, "Files from conversations are not kept here yet.");
+        return deliveries.call(p);
       }
       if (method === "placeThread") {
         if (s !== "personal") fail(403, "Thread placement requires the Personal sync scope.");
@@ -2177,6 +2193,7 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
     start() {
       lib.spaceFiles?.startWatching(lib.allSpaces());
       void backup?.start();
+      void deliveries?.sweep();
       void embeddings.sync();
       assistant.sync();
       void updates.flush();

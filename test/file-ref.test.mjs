@@ -72,7 +72,7 @@ test("saved proof and search agree on the exact revision and hide inaccessible t
   const file = i => ({ ...ref, messageId: "m" + i, fileId: "f" + i });
   const first = lib.save(space, { fileRef: file(0) });
   const head = lib.save(space, { fileRef: file(1), id: first.id, baseRevisionId: first.revisionId });
-  const old = catalog.document(space, first.id, first.revisionId);
+  const old = await catalog.document(space, first.id, first.revisionId);
   assert.deepEqual(old.fileRef, { version: 1, itemId: first.id, spaceId: space, origin: "saved",
     revisionId: first.revisionId, currentRevisionId: head.revisionId, delivery: "unknown" });
   assert.deepEqual(lib.item(space, first.id, first.revisionId).fileRef, file(0));
@@ -80,6 +80,6 @@ test("saved proof and search agree on the exact revision and hide inaccessible t
   const hit = (await search(space)).hits.find(row => row.ref.source === "library");
   assert.deepEqual(hit.files[0].fileRef, old.fileRef);
   assert.equal(catalog.library(space).find(row => row.id === first.id).fileRef.revisionId, head.revisionId);
-  assert.throws(() => catalog.document("personal", first.id, first.revisionId), { status: 404 });
+  await assert.rejects(catalog.document("personal", first.id, first.revisionId), { status: 404 });
   assert.deepEqual((await search("personal")).hits, []);
 });

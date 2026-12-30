@@ -92,7 +92,10 @@ test("Tasks projects open as read-only Spaces through the Tet grant", { timeout:
   const latest = await write("decisions.md", "# Decisions\n\n[Brief](brief.html)", first.revisionId);
   await assert.rejects(() => write("decisions.md", "Stale", first.revisionId), { status: 409 });
   await assert.rejects(() => write("decisions.md", "Duplicate"), { status: 409 });
-  assert.deepEqual(await call("projectDocuments"), [latest, html]);
+  assert.deepEqual(await call("projectDocuments"), [latest, html].map(row => ({
+    ...row, fileRef: { version: 1, spaceId: space.id, itemId: row.itemId, revisionId: row.revisionId,
+      currentRevisionId: row.revisionId, origin: "file", delivery: "unknown" },
+  })));
   assert.equal((await call("projectDocuments", { name: latest.name })).revisionId, latest.revisionId);
   assert.equal((await call("projectDocuments", first)).text, "# Decisions");
   assert.equal((await call("projectDocuments", html)).text, "<h1>Preview</h1>");
@@ -102,6 +105,7 @@ test("Tasks projects open as read-only Spaces through the Tet grant", { timeout:
   const studio = await home.call("createSpace", "personal", { name: "Studio", visibleToOthers: false }, t.signal);
   await home.call("editSpace", "personal", { id: space.id, parentId: studio.id }, t.signal);
   const hidden = await home.call("catalog", "personal", {}, t.signal);
+  assert.equal(hidden.fileRefVersion, 1);
   assert.equal(hidden.decisions.length, 1);
   assert.equal(hidden.decisions[0].title, undefined);
   // The owner's own list says what to decide. The switches stay as they are.

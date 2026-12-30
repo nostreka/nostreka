@@ -8,6 +8,7 @@ import * as Schema from "effect/Schema";
 import { activeRunStatuses, supersededWork, turnFolds } from "./t3/turnFolds.mjs";
 import { commandDisplayText } from "./t3/commandLabel.mjs";
 import { expandable, stepId } from "./work-detail.mjs";
+import { wireRef } from "../shared/file-ref.mjs";
 import { parallel } from "../shared/parallel.mjs";
 import { pageBack, pageLost, pageReply } from "./view/integration.js";
 
@@ -71,11 +72,11 @@ export function renderedPage(item) {
 export function publishedFile(item, threadId) {
   const tool = visibleTool(item);
   if (!["execute", "seszat_attachment_publish", "t3_attachment_publish"].includes(tool)) return;
-  const { id, name, mimeType, sizeBytes } = resultOf(item.output)?.publishedFile ?? {};
+  const { id, name, mimeType, sizeBytes, fileRef } = resultOf(item.output)?.publishedFile ?? {};
   if (validId(id) && belongsToThread(id, threadId, false) && typeof name === "string" && name.trim() &&
       !/[\\/\p{Cc}]/u.test(name) && typeof mimeType === "string" &&
       Number.isSafeInteger(sizeBytes) && sizeBytes > 0 && sizeBytes <= PROVIDER_SEND_TURN_MAX_FILE_BYTES)
-    return { id, name, mimeType, sizeBytes };
+    return { id, name, mimeType, sizeBytes, ...wireRef(fileRef) };
 }
 
 function publication(item, threadId, documents) {
@@ -117,7 +118,7 @@ function publication(item, threadId, documents) {
   const name = title.replace(/[\\/:*?"<>|\p{Cc}]+/gu, " ").trim().slice(0, 120)
     .replace(/\p{Surrogate}$/u, "").trim() || "Page";
   return { role: "assistant", text: "", publishedHeight: Math.min(2000, Math.max(80, Math.round(page.height))), attachments: [
-    { id, fileId, name: name + ".html", mimeType: "text/html", version },
+    { id, fileId, name: name + ".html", mimeType: "text/html", version, fileRef: page.fileRef },
   ] };
 }
 
@@ -189,7 +190,7 @@ function citation(hit) {
   if (typeof fileId === "string") ref.fileId = fileId;
   const { title, sourceLabel, author, createdAt } = hit;
   if (![title, sourceLabel, author, createdAt].every(value => typeof value === "string")) return;
-  return { ref, title, sourceLabel, author, createdAt, text: "", files: [] };
+  return { ref, ...wireRef(hit.fileRef), title, sourceLabel, author, createdAt, text: "", files: [] };
 }
 
 export function validPoint(point) {
@@ -279,7 +280,8 @@ function viewMessage(message, environmentId, item, currentThreadId) {
     return { id, ref, role: "assistant", author, text: message.text, eventId,
       createdAt: iso(createdAt), files: [], streaming: false, canReact: false };
   }
-  const files = (attachments ?? []).map(({ id, fileId, name, mimeType, version }) => ({
+  const files = (attachments ?? []).map(({ id, fileId, name, mimeType, version, fileRef }) => ({
+    ...wireRef(fileRef),
     id, fileId, name, mime: mimeType, version, ref: { ...ref, fileId: id },
   }));
   const agent = role === "user" && !context?.guest && !message.scheduledTaskId &&
@@ -670,6 +672,14 @@ export function transcript(projection, environmentId, subject) {
     }
   }
 
+  if (documents.size) for (const message of messages) {
+    for (const file of message.files ?? []) {
+      if (!file.version || !file.fileId) continue;
+      const doc = documents.get(message.ref.threadId + ":" + file.fileId);
+      if (doc) file.latestAttachmentId = doc.versions.get(doc.latest);
+    }
+  }
+
   // Only Tet's last turn can be tried again, with the person's own message. An answer belongs to its closed question.
   if (tet && !run && latest?.status === "failed") {
     const failure = messages.findLast(m => m.error?.runId === latest.id);
@@ -845,7 +855,8 @@ export async function readAttachment(host, ref, { write, signal, version, allowM
     const data = await readAsset(host, relativeUrl, { write, signal, allowMissing });
     if (!data) return null;
     if (!sessionGrantsScope(await client.getSessionState(), AuthOrchestrationReadScope)) throw new Error();
-    return { id: file.id, name: file.name, mime: file.mime, ...data };
+    return { id: file.id, name: file.name, mime: file.mime, ...wireRef(file.fileRef),
+      ...(file.publishedHeight && { fileId: file.fileId, version: file.version, latestAttachmentId: file.latestAttachmentId }), ...data };
   } catch {
     // Signed URLs and server diagnostics must stay out of the view.
     throw new Error("Attachment unavailable or larger than 50 MiB.");

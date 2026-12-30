@@ -237,6 +237,11 @@ test("integration images stay in the Space of the turn that showed them", t => {
   conversation.storeNotice("work", "tet", "integration/a");
   conversation.storeFile("tet", "integration/a", { id: "image-1", name: "photo.png", mime: "image/png", base64: "AAAA" });
   assert.deepEqual(conversation.jobFiles("tet", ["integration/a"], "work").map(file => file.name), ["photo.png"]);
+  conversation.storeNotice("work", "tet", "integration/b");
+  conversation.storeFile("tet", "integration/b", { id: "image-1", name: "photo.png", mime: "image/png", base64: "AAAA" });
+  const [a, b] = conversation.jobFiles("tet", ["integration/a", "integration/b"], "work");
+  assert.notEqual(a.fileRef.itemId, b.fileRef.itemId);
+  assert.deepEqual(conversation.jobFile("tet", "integration/a", a.id, "work").fileRef, a.fileRef);
   assert.deepEqual(conversation.jobFiles("tet", ["integration/a"], "personal"), []);
   assert.throws(() => conversation.jobFile("tet", "integration/a", "job-image-1", "personal"), { status: 404 });
   assert.equal(conversation.jobFile("tet", "integration/a", "job-image-1", "work").name, "photo.png");

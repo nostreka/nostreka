@@ -212,6 +212,8 @@ test("widened MCP resolves documents by stable itemId across renames, verifies s
     const dirEntry = listed.data.find(e => e.name === "archive");
     assert.equal(ideaEntry.itemId, v1.data.itemId);
     assert.equal(ideaEntry.revisionId, v2.data.revisionId);
+    assert.deepEqual(ideaEntry.fileRef, { version: 1, spaceId: spaceName === "personal" ? "personal" : remoteSpace.id,
+      origin: "file", delivery: "unknown", itemId: v1.data.itemId, revisionId: v2.data.revisionId, currentRevisionId: v2.data.revisionId });
     assert.equal("itemId" in dirEntry, false);
 
     // 3. Rename idea.md -> archive/idea-renamed.md and create a different file at the old path idea.md.
@@ -274,6 +276,7 @@ test("widened MCP resolves documents by stable itemId across renames, verifies s
     assert.equal(sourceRev.data.revisionId, v1.data.revisionId);
     assert.equal(sourceRev.data.currentRevisionId, v2.data.revisionId);
     assert.equal(sourceRev.data.isCurrent, false);
+    assert.deepEqual(sourceRev.data.fileRef, { ...ideaEntry.fileRef, revisionId: v1.data.revisionId });
     assert.match(sourceRev.data.text, /Fictional Idea v1/);
 
     const currentRev = await callMcp(origin, token, "read_document", {

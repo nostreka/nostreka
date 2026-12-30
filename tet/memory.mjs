@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { isDeepStrictEqual } from 'node:util';
+import { messageFile, wireRef } from '../shared/file-ref.mjs';
 import { granted } from '../shared/seszat.mjs';
 import { readHosts } from '../shared/transport.mjs';
 import { searchTerms, stem } from '../client/search.mjs';
@@ -42,19 +43,19 @@ function passage(title, sourceLabel, message, before, after) {
   return { ...hit(message), before: before.map(hit), after: after.map(hit) };
 }
 
-function saved(item, project, terms) {
+function saved(item, project, terms, identity) {
   const ref = { source: 'library', environmentId: 'home', threadId: item.id, messageId: item.revisionId };
   if (project) {
     const body = fold(item.text);
     const at = terms.map(term => body.indexOf(term)).find(i => i >= 0) ?? 0;
     const start = Math.max(0, at - 240, item.text.lastIndexOf('\n', at) + 1);
     const line = item.text.slice(0, at).split('\n').length;
-    return { ref, spaceId: item.spaceId, title: `${item.name}:${line}`, sourceLabel: project, files: [], before: [], after: [],
+    return { ref, ...identity, spaceId: item.spaceId, title: `${item.name}:${line}`, sourceLabel: project, files: [], before: [], after: [],
       text: item.text.slice(start, start + 1100), author: '', createdAt: item.createdAt };
   }
-  const files = item.kind === 'note' ? [] : [{ ref, id: item.revisionId, name: item.name,
+  const files = item.kind === 'note' ? [] : [{ ref, ...identity, id: item.revisionId, name: item.name,
     mime: item.mime, sha256: item.sha256, searchable: item.searchable }];
-  return { ref, spaceId: item.spaceId, title: item.name, sourceLabel: 'Spaces', files, before: [], after: [],
+  return { ref, ...identity, spaceId: item.spaceId, title: item.name, sourceLabel: 'Spaces', files, before: [], after: [],
     text: item.text ?? item.statement?.text ?? '', author: item.statement?.author ?? '',
     role: item.statement?.role, createdAt: item.statement?.createdAt ?? item.createdAt };
 }
@@ -73,9 +74,9 @@ function score(hit, terms) {
   return best;
 }
 
-function localHit(row, terms) {
+function localHit(lib, row, terms) {
   if (!row) return null;
-  if (row.item) return saved(row.item, row.project, terms);
+  if (row.item) return saved(row.item, row.project, terms, lib.reference(row.item));
   const label = row.ref.source === 'tet' ? 'Tet' : row.ref.source === 'backup' ? 'Nostreka' : 'ChatGPT';
   return passage(row.title, `${label} · ${row.ref.environmentId}`, row.message, row.before, row.after);
 }
@@ -85,7 +86,7 @@ function localHits(lib, spaceId, queries, thread, around, terms) {
   const hits = new Map();
   for (const query of queries) {
     for (const row of lib.search(spaceId, query, { thread, limit, ...around })) {
-      const hit = localHit(row, terms);
+      const hit = localHit(lib, row, terms);
       hits.set(key(hit.ref), hit);
     }
   }
@@ -138,7 +139,7 @@ function evidenceFor(hits, terms, archived) {
       (start + width < hit.text.length ? '…' : '');
     return { id: id(hit), source: hit.sourceLabel, ...(archived(hit) && { archivedSpace: true }), title: hit.title.slice(0, 180),
       author: hit.author, role: hit.role, createdAt: hit.createdAt, text,
-      files: hit.files.map(({ id, name, missing }) => ({ id, name, missing })),
+      ...wireRef(hit.fileRef), files: hit.files.map(({ id, name, missing, fileRef }) => ({ id, name, missing, ...wireRef(fileRef) })),
       before: hit.before.map(id), after: hit.after.map(id) };
   });
   return { originals, evidence };
@@ -166,8 +167,8 @@ async function context(host, ref, canRead, around, posts) {
   }
   function message(row) {
     const at = { ...ref, messageId: row.messageId };
-    const files = (row.attachments ?? []).map(({ id, name, mimeType }) =>
-      ({ id, name, mime: mimeType, ref: { ...at, fileId: id } })).filter(file => canRead(file.ref));
+    const files = (row.attachments ?? []).map(({ id, name, mimeType, fileRef }) =>
+      ({ id, name, mime: mimeType, ...wireRef(fileRef), ref: { ...at, fileId: id } })).filter(file => canRead(file.ref));
     return { ref: at, files, text: row.text, role: row.role, createdAt: iso(row.createdAt),
       author: row.author ?? '' };
   }
@@ -242,7 +243,13 @@ export function createMemory({ db, contact, lib, hosts, home, embeddings }) {
     const restored = ref => ref.source !== 'backup' || lib.canReadRestored(spaceId, ref);
     // A passage without the messages this Space may not read. The person's own search shows everything in place.
     function permitted(hit) {
-      if (!hit || manual) return hit;
+      if (!hit) return null;
+      for (const row of [hit, ...hit.before, ...hit.after]) {
+        if (row.ref.source === 'library' || !row.files.length) continue;
+        const source = lib.spaceOf(row.ref);
+        row.files = row.files.map(file => messageFile(source, file));
+      }
+      if (manual) return hit;
       const allowed = inContact(hit.ref) ? readable : row => restored(row.ref);
       return allowed(hit) ? { ...hit, before: hit.before.filter(allowed), after: hit.after.filter(allowed) } : null;
     }
@@ -491,7 +498,7 @@ export function createMemory({ db, contact, lib, hosts, home, embeddings }) {
       const byKey = new Map(results.map(hit => [key(hit.ref), hit]));
       const passages = [];
       for (const { ref, semantic, word } of shortlist) {
-        const hit = ref.source === 'seszat' ? byKey.get(key(ref)) : permitted(localHit(lib.readHit(spaceId, ref, around), terms));
+        const hit = ref.source === 'seszat' ? byKey.get(key(ref)) : permitted(localHit(lib, lib.readHit(spaceId, ref, around), terms));
         if (hit && (semantic || startsWithTerm(hit))) passages.push({ hit, first: !manual || word });
       }
       // Conversations matched only by title follow the word matches and precede passages found by meaning alone.
@@ -517,7 +524,7 @@ export function createMemory({ db, contact, lib, hosts, home, embeddings }) {
       }));
       signal?.throwIfAborted();
       return unchanged.every(Boolean) && used.every(hit => hit.ref.source === 'seszat'
-        ? visible(hit) : isDeepStrictEqual(hit, permitted(localHit(lib.readHit(spaceId, hit.ref, around), terms))));
+        ? visible(hit) : isDeepStrictEqual(hit, permitted(localHit(lib, lib.readHit(spaceId, hit.ref, around), terms))));
     }
     return { hits, gaps: [...gaps], partial, missed: [...missed], terms, recheck };
   }

@@ -1,0 +1,85 @@
+// SPDX-License-Identifier: MPL-2.0
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import { DatabaseSync } from "node:sqlite";
+import test from "node:test";
+import { transcript } from "../build/seszat/client/transcript.mjs";
+import { attachmentRef, readFileRef } from "../build/seszat/shared/file-ref.mjs";
+import { createCatalog } from "../build/seszat/tet/catalog.mjs";
+import { createLibrary } from "../build/seszat/tet/library.mjs";
+import { createMemory } from "../build/seszat/tet/memory.mjs";
+
+import examples from "./fixtures/file-ref-v1.json" with { type: "json" };
+
+const example = examples[0];
+
+test("v1 is optional and cannot smuggle a title or a different Space into an attachment", () => {
+  for (const ref of examples) assert.deepEqual(readFileRef(ref), ref);
+  const file = { id: "old", name: "template.pdf" };
+  const legacy = attachmentRef("s1", file);
+  assert.equal(legacy.fileRef.delivery, "unknown");
+  assert.equal(legacy.fileRef.itemId, 'legacy:["s1","attachment","old"]');
+  assert.notEqual(attachmentRef("s1", { ...file, id: "copy" }).fileRef.itemId, legacy.fileRef.itemId);
+  for (const change of [{ version: 2 }, { projectId: "" }, { revisionId: "" }, { delivery: "saved" }, { spaceId: "private" }])
+    assert.deepEqual(attachmentRef("s1", { ...file, fileRef: { ...example, ...change } }), legacy);
+  assert.deepEqual(readFileRef({ ...example, title: "hidden" }), example);
+  assert.equal(readFileRef({ ...example, projectId: "p" }).projectId, "p");
+});
+
+test("the packaged Seszat decoder accepts newer attachments without depending on the new fields", async () => {
+  const resolve = createRequire(new URL("../build/seszat/package.json", import.meta.url)).resolve;
+  const { ChatAttachment } = await import(resolve("@seszat/contracts"));
+  const Schema = await import(resolve("effect/Schema"));
+  const decode = Schema.decodeUnknownSync(ChatAttachment);
+  const old = { type: "file", id: "original", name: "template.pdf", mimeType: "application/pdf", sizeBytes: 9 };
+  assert.deepEqual(decode(old), old);
+  const { fileRef, ...locator } = decode({ ...old, fileRef: example });
+  assert.deepEqual(locator, old);
+  if (fileRef) assert.deepEqual(fileRef, example);
+});
+
+test("old and new publications keep the old byte locator and the message revision", () => {
+  const thread = { id: "local", modelSelection: { model: "test" } };
+  const id = () => "local-" + crypto.randomUUID();
+  const first = id() + "-html", last = id() + "-html", pdf = id() + "-pdf";
+  const page = (attachmentId, title, version) => ({ htmlRender: { attachmentId, title, height: 100, version, fileId: first } });
+  const outputs = [page(first, "Draft", 1), { publishedFile: { id: pdf, name: "A.pdf", mimeType: "application/pdf",
+    sizeBytes: 9, fileRef: example } }, page(last, "Renamed", 2)];
+  const turnItems = outputs.map((output, i) => ({ id: "m" + i, threadId: thread.id, type: "dynamic_tool",
+    status: "completed", toolName: output.htmlRender ? "html_render" : "seszat_attachment_publish",
+    updatedAt: "2026-01-01T00:00:00Z", output }));
+  const { messages } = transcript({ thread, runs: [], runtimeRequests: [], messages: [], turnItems,
+    visibleTurnItems: turnItems.map(item => ({ sourceThreadId: thread.id, sourceItemId: item.id, item })) }, "host");
+  const [draft, file, renamed] = messages.map(message => message.files[0]);
+  assert.equal(file.ref.fileId, pdf);
+  assert.deepEqual(file.fileRef, example);
+  assert.deepEqual(attachmentRef("s1", draft).fileRef,
+    { ...example, itemId: "legacy:" + JSON.stringify(["s1", "html", first]), revisionId: first, currentRevisionId: last, origin: "html", delivery: "unknown" });
+  assert.equal(renamed.fileId, draft.fileId);
+  assert.equal(draft.ref.fileId, first);
+});
+
+test("saved proof and search agree on the exact revision and hide inaccessible titles", async () => {
+  using db = new DatabaseSync(":memory:");
+  const lib = createLibrary(db), catalog = createCatalog(lib, new Map());
+  const memory = createMemory({ lib, hosts: new Map() });
+  const { id: space } = lib.createSpace({ name: "Private", visibleToOthers: false });
+  const ref = { source: "chatgpt", environmentId: "home", threadId: "t1" };
+  lib.importConversation({ ...ref, title: "Source", messages: ["receipt", "renamed"].map((name, i) => ({
+    id: "m" + i, role: "user", author: "You", text: "Evidence", createdAt: new Date().toISOString(),
+    files: [{ id: "f" + i, name: name + ".pdf", mime: "application/pdf", base64: "YQ==" }],
+  })) }, { spaceId: space });
+  const file = i => ({ ...ref, messageId: "m" + i, fileId: "f" + i });
+  const first = lib.save(space, { fileRef: file(0) });
+  const head = lib.save(space, { fileRef: file(1), id: first.id, baseRevisionId: first.revisionId });
+  const old = catalog.document(space, first.id, first.revisionId);
+  assert.deepEqual(old.fileRef, { version: 1, itemId: first.id, spaceId: space, origin: "saved",
+    revisionId: first.revisionId, currentRevisionId: head.revisionId, delivery: "unknown" });
+  assert.deepEqual(lib.item(space, first.id, first.revisionId).fileRef, file(0));
+  const search = reader => memory.search(reader, "receipt", { visibleThreads: [] });
+  const hit = (await search(space)).hits.find(row => row.ref.source === "library");
+  assert.deepEqual(hit.files[0].fileRef, old.fileRef);
+  assert.equal(catalog.library(space).find(row => row.id === first.id).fileRef.revisionId, head.revisionId);
+  assert.throws(() => catalog.document("personal", first.id, first.revisionId), { status: 404 });
+  assert.deepEqual((await search("personal")).hits, []);
+});

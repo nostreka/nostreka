@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { randomUUID } from "node:crypto";
 import { busy, checkReplyModel, contextMessage, fail, granted, liveRef, online, refuseTaken, send } from "../shared/seszat.mjs";
+import { jobRef, wireRef } from "../shared/file-ref.mjs";
 import { readHosts } from "../shared/transport.mjs";
 import { belongsToThread, outgoing, replySelection } from "../client/transcript.mjs";
 import { listThreads } from "./lineage.mjs";
@@ -9,8 +10,8 @@ import { adoptWork, jobRows, jobSummary, reportSchema, settledJob, settleWork, s
 
 export function memoryContext({ answer, citations, gaps }) {
   // The investigation and adjacent excerpts never become a second transcript.
-  return { answer, gaps, citations: citations.map(({ ref, author, createdAt, sourceLabel, title, archivedSpace }) =>
-    ({ ref, author, createdAt, sourceLabel, title, ...(archivedSpace && { archivedSpace }) })) };
+  return { answer, gaps, citations: citations.map(({ ref, fileRef, author, createdAt, sourceLabel, title, archivedSpace }) =>
+    ({ ref, ...wireRef(fileRef), author, createdAt, sourceLabel, title, ...(archivedSpace && { archivedSpace }) })) };
 }
 
 export function createConversations(db, { lib, catalog, hosts, home, memory, changed }) {
@@ -119,11 +120,18 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
   const hidden = (s, threadId, eventId) => s !== undefined && eventId.startsWith("integration/") &&
     !sql.get`SELECT 1 FROM tet_posts p JOIN lib_access a ON a.source=p.spaceId
       WHERE a.reader=${s} AND p.kind='notice' AND p.threadId=${threadId} AND p.messageId=${eventId}`;
+  function noticeRef(threadId, eventId, file, s) {
+    if (s === undefined || !eventId.startsWith("integration/")) return {};
+    const post = sql.get`SELECT spaceId FROM tet_posts WHERE kind='notice' AND threadId=${threadId} AND messageId=${eventId}`;
+    return jobRef(post?.spaceId, eventId, file);
+  }
   function jobFiles(threadId, eventIds, s) {
     const shown = eventIds.filter(id => !hidden(s, threadId, id));
     return sql.all`SELECT eventId,id,name,mime,publishedHeight,version FROM tet_job_files WHERE threadId=${threadId}
       AND eventId IN (SELECT value FROM json_each(${JSON.stringify(shown)})) ORDER BY rowid`
-      .map(({ publishedHeight, version, ...file }) => publishedHeight ? { ...file, publishedHeight, version } : file);
+      .map(({ publishedHeight, version, ...file }) => ({
+        ...file, ...noticeRef(threadId, file.eventId, file, s), ...(publishedHeight && { publishedHeight, version }),
+      }));
   }
   // A matter's result copies go with the matter.
   function forgetFiles(prefix) {
@@ -133,7 +141,7 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
     if (hidden(s, threadId, eventId)) available(null);
     const { id, name, mime, bytes, publishedHeight, version } = available(sql.get`SELECT * FROM tet_job_files
       WHERE threadId=${threadId} AND eventId=${eventId} AND id=${fileId}`);
-    return { id, name, mime, ...(publishedHeight && { publishedHeight, version }), base64: Buffer.from(bytes).toString("base64") };
+    return { id, name, mime, ...noticeRef(threadId, eventId, { id }, s), ...(publishedHeight && { publishedHeight, version }), base64: Buffer.from(bytes).toString("base64") };
   }
   function isContact(ref) {
     return ref?.environmentId === home.environmentId &&

@@ -447,7 +447,8 @@ test("mid-commit permission revocation blocks commit, and restoring access allow
   w.db.prepare("INSERT INTO tet_matters(id, spaceId, kind, origin, data, status) VALUES ('m1','personal','job','{}',?,'delivered')")
     .run(JSON.stringify({ work: { ref: workerRef } }));
   w.conversations.storeFile("contact-1", "matter/m1/run1", {
-    id: "att-1", name: "report.pdf", mime: "application/pdf", base64: b64("report-bytes"),
+    id: "worker-1-11111111-2222-3333-4444-555555555551-html", name: "report.html", mime: "text/html",
+    version: 1, publishedHeight: 300, base64: b64("report-bytes"),
   }, workerRef);
 
   // Move worker thread to hidden Secret right after bytes are stored, before atomic commit.
@@ -457,6 +458,7 @@ test("mid-commit permission revocation blocks commit, and restoring access allow
 
   const blocked = await w.backfill.runOnce();
   assert.equal(blocked.counts.denied, 1);
+  assert.equal(blocked.deliveries.pending, 0);
   assert.equal(blocked.counts.imported, 0);
   assert.equal(w.deliveredItems("personal").length, 0);
   assert.equal(w.deliveredItems(secret.id).length, 0);
@@ -478,9 +480,10 @@ test("tet_job_files deduplicates with Seszat deliveries in both orders and keeps
   w.db.prepare("INSERT INTO tet_matters(id, spaceId, kind, origin, data, status) VALUES ('m-dup','personal','job','{}',?,'delivered')")
     .run(JSON.stringify({ work: { ref: workerRef } }));
 
-  // File A: Tet backfills first, then Seszat sends the same attachmentId.
+  // File A: only a verified first version can be imported from the cached copy.
+  const firstId = "worker-dup-11111111-2222-3333-4444-555555555551-html";
   w.conversations.storeFile("contact-1", "matter/m-dup/r1", {
-    id: "att-A", name: "a.pdf", mime: "application/pdf", base64: b64("bytes-A"),
+    id: firstId, name: "a.html", mime: "text/html", publishedHeight: 300, version: 1, base64: b64("bytes-A"),
   }, workerRef);
 
   // File B: Seszat delivers first, then Tet scans tet_job_files with the same attachmentId.
@@ -517,7 +520,7 @@ test("tet_job_files deduplicates with Seszat deliveries in both orders and keeps
   const aBytes = Buffer.from("bytes-A");
   const replayA = await w.deliveries.call({
     op: "begin", environmentId: "laptop", threadId: "worker-dup", operationId: "seszat-op-A",
-    attachmentId: "att-A", name: "a.pdf", mime: "application/pdf", size: aBytes.length, sha256: sha(aBytes),
+    attachmentId: firstId, name: "a.html", mime: "text/html", size: aBytes.length, sha256: sha(aBytes),
   });
   assert.equal(replayA.state, "confirmed");
   assert.equal(w.deliveredItems("personal").length, 4);

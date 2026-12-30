@@ -130,9 +130,9 @@ export function createHistoryBackfill(db, {
         operationId: "backfill-" + sourceKey.slice(0, 40),
         threadId: work?.threadId ?? threadId, root: root && JSON.stringify(root),
         name: safeName(row.name), mime: safeMime(row.mime), missing: !row.hasBytes,
-        // A numbered copy knows its position but only the worker knows its actual
-        // predecessor, including any versions that were never forwarded to Tet.
-        needsWorker: !notice && (row.version > 1 || meta?.version > 1),
+        // Only a proven first version may start a document here. Legacy copies
+        // without a number can be revisions of files never forwarded to Tet.
+        needsWorker: !notice && (meta?.version ?? row.version) !== 1,
         resolveAccess() {
           if (!exists() || lib.fileHidden(environmentId, attachmentId) || lib.fileHidden(null, rawId)) return { deleted: true };
           if (!lib.spaceOf(contact)) return { denied: "access" };
@@ -328,6 +328,16 @@ export function createHistoryBackfill(db, {
       if (result === "pending") hasPending = true;
       if (processed % batchSize === 0 && processed < maxItems) await new Promise(resolve => setImmediate(resolve));
     }
+
+    // A withdrawn copy must not hold the attachment against the worker's own
+    // delivery. Keep its upload for the normal sweep under a separate key so
+    // restored access can retry the original operation, even while storage is away.
+    const retired = sql.run`UPDATE lib_deliveries SET state='cancelled', key=json_array(key->>0, 'retired-' || uploadId)
+      WHERE state='pending' AND key->>1 IN (
+        SELECT 'backfill-' || substr(sourceKey, 1, 40) FROM lib_backfill_items
+        WHERE state IN ('deleted','denied','unavailable') OR reason='waiting_for_worker'
+      )`;
+    if (retired.changes) await deliveries.sweep();
 
     paused = hasPending;
     return status("*");

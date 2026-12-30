@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -147,6 +147,33 @@ test("a mismatch between the built package and the running copy fails with an er
   assert.match(report.error, /Built test package aaaa11111111.*running copy used bbbb22222222/);
   assert.equal(stopped, true);
   assert.ok(report.scenarios.every(s => s.result === "not_run"));
+});
+
+test("a release replaced during startup cannot claim the selected inputs", async t => {
+  const source = repository(tempDir(t, "source"), { "tet/main.mjs": "" });
+  write(source, "kottos/check.mjs", "changed");
+  const releaseDir = tempDir(t, "release");
+  const pkg = join(releaseDir, "nostreka-ai");
+  const inputs = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  tet/main.mjs\n";
+  const selected = { build: 1, commit: "a" };
+  for (const swap of ["release", "inputs"]) {
+    write(pkg, "release.json", JSON.stringify(selected));
+    write(pkg, "inputs.sha256", inputs);
+    let stopped = false;
+    const report = await checkChange({ source, base: "main", releaseDir, artifactsDir: tempDir(t, "art"),
+      verifyBrowser() {},
+      async startInstance() {
+        const release = swap === "release" ? { build: 2, commit: "b" } : selected;
+        write(pkg, "release.json", JSON.stringify(release));
+        if (swap === "inputs") write(pkg, "inputs.sha256", inputs + "# replaced\n");
+        return { release, origin: "http://127.0.0.1:1", stop: async () => { stopped = true; } };
+      },
+    });
+    assert.equal(stopped, true);
+    assert.equal(report.result, "error", swap);
+    assert.match(report.error, /running release differs/);
+    assert.ok(report.scenarios.every(s => s.result === "not_run"));
+  }
 });
 
 test("replacing the shared test package after manifest read does not affect or pass the running check", async t => {
@@ -329,6 +356,17 @@ test("the change has committed, uncommitted, new and deleted files, but no newer
   assert.deepEqual(change.files, ["a.txt", "b.txt", "c.txt", "zażółć new.txt"]);
   assert.equal(change.uncommitted, true);
   await assert.rejects(readChange(dir, "missing"), /Cannot compare with missing\..*--base/s);
+});
+
+test("a directory replaced by a symlink does not bring its target into the local digest", async t => {
+  const source = repository(tempDir(t, "source"), { "dir/file": "tracked" });
+  const outside = tempDir(t, "outside");
+  write(outside, "file", "one");
+  rmSync(join(source, "dir"), { recursive: true });
+  symlinkSync(outside, join(source, "dir"));
+  const first = await readChange(source, "main");
+  write(outside, "file", "two");
+  assert.equal((await readChange(source, "main")).local_sha256, first.local_sha256);
 });
 
 test("freshness checks the checkout and test independently of the synthetic package commit", async t => {

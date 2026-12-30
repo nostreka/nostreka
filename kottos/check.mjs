@@ -97,11 +97,19 @@ const sha256 = bytes => createHash("sha256").update(bytes).digest("hex");
 // edit that puts a file back to its contents at the merge base. Never follow a changed symlink.
 function localDigest(source, files) {
   const entries = files.map(file => {
-    const path = join(source, file);
+    // Git lists deleted children even when their old parent is now a link or a file.
+    let path = source;
+    const parts = file.split("/");
+    for (const part of parts.slice(0, -1)) {
+      path = join(path, part);
+      if (!lstatSync(path, { throwIfNoEntry: false })?.isDirectory()) return [file, "deleted"];
+    }
+    path = join(path, parts.at(-1));
     const stat = lstatSync(path, { throwIfNoEntry: false });
     if (!stat) return [file, "deleted"];
     if (stat.isSymbolicLink()) return [file, "link", readlinkSync(path)];
     if (stat.isDirectory()) return [file, "directory"];
+    if (!stat.isFile()) return [file, "special"];
     return [file, stat.mode & 0o111, sha256(readFileSync(path))];
   });
   return sha256(JSON.stringify(entries));
@@ -165,11 +173,15 @@ async function choosePackage({ source, files, releaseDir, testPackage, signal })
       if (!existsSync(packageDir)) continue;
       try {
         const expectedTestPackage = readTestPackage(packageDir);
+        const releaseFile = join(packageDir, "release.json");
+        const expectedRelease = !expectedTestPackage && existsSync(releaseFile) ? JSON.parse(readFileSync(releaseFile, "utf8")) : null;
         const { changedWebFiles, inputsDigest } = inspectWorktreeChanges(source, packageDir);
+        if (!expectedTestPackage && !expectedRelease) throw new Error(`Missing release identity in ${packageDir}`);
+        const identity = { packageDir, inputsDigest, expectedTestPackage, expectedRelease };
         // inputs.sha256 lacks some files of the web UI, so a changed product file always gets an overlay.
         return productFiles.length || changedWebFiles.length
-          ? { variant: "overlay", packageDir, overlay: source, inputsDigest, expectedTestPackage, reason: `apart from the web UI, the worktree is the same as ${name}` }
-          : { variant: "package", packageDir, inputsDigest, expectedTestPackage, reason: `the worktree is the same as ${name}` };
+          ? { variant: "overlay", ...identity, overlay: source, reason: `apart from the web UI, the worktree is the same as ${name}` }
+          : { variant: "package", ...identity, reason: `the worktree is the same as ${name}` };
       } catch (error) {
         if (error.code !== "full_build_required") throw error;
       }
@@ -300,14 +312,13 @@ async function withCopy({ source, revision, repository = source, files, record, 
     record.client = "web (Chromium)";
     record.timings_sec.start = seconds(started);
     const { release, test_package: built, overlay } = instance;
-    if (!built && chosen.inputsDigest) {
-      const expected = JSON.parse(readFileSync(join(runPackageDir, "release.json"), "utf8"));
-      if (expected?.commit !== release.commit || expected?.build !== release.build) {
-        throw new Error("The running release differs from the one checked against the worktree.");
-      }
-    }
     assertMatchingPackage(expectedTestPackage, built, runPackageDir);
     const assertUnchanged = () => {
+      const expected = chosen.expectedRelease;
+      if (expected && (built || expected.commit !== release.commit || expected.build !== release.build
+        || sha256(readFileSync(join(runPackageDir, "inputs.sha256"))) !== chosen.inputsDigest)) {
+        throw new Error("The running release differs from the one checked against the worktree.");
+      }
       if (expectedTestPackage && runPackageDir && existsSync(runPackageDir))
         assertMatchingPackage(expectedTestPackage, readTestPackage(runPackageDir), runPackageDir);
     };

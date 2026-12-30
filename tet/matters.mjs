@@ -5,7 +5,7 @@ import { fail, granted } from "../shared/seszat.mjs";
 import { createEvents, requeued } from "./events.mjs";
 import { createIdeas } from "./ideas.mjs";
 import { pageSite } from "../client/view/integration.js";
-import { requestKey } from "./jobs.mjs";
+import { requestKey, workPublication } from "./jobs.mjs";
 import { investigate, review } from "./observer.mjs";
 import { isQuietTime, sourceVersions } from "./watch-guidance.mjs";
 
@@ -391,6 +391,8 @@ export function createMatters(db, {
       const { environmentId, threadId } = work.ref;
       if (canStop) jobThreads.push({ environmentId, threadId });
       const current = runs?.find(run => run.runId === runId);
+      const transferring = current?.files?.length && !current.delivered && state === "done";
+      if (transferring) card.state = "working";
       // Only a published answer has a place in the conversation. Older runs have no reliable delivery time.
       const replies = (runs ?? []).filter(run => run.delivered && run.publishedAt != null).map(run => {
         const event = resultEvent(id, run.runId);
@@ -409,7 +411,7 @@ export function createMatters(db, {
         ...(data.startedAt != null && { startedAt: data.startedAt, originMessageId: JSON.parse(row.origin)?.messageId }),
         ...(data.consultation && !added(data) && { consultation: true, brief: data.brief,
           replyPending: !!runId && pending.get(id) === runId && !stopping && !request }),
-        report: visibleReport(current, data.consultation),
+        report: transferring ? undefined : visibleReport(current, data.consultation),
         result: current?.delivered && current.files?.length ? resultEvent(id, runId) : undefined,
         // A stopped run owes nothing; only a run that ended on its own can miss its report.
         missingReport: !added(data) && !data.intervened && current?.status === "completed" && current.reportRequired &&
@@ -701,7 +703,12 @@ export function createMatters(db, {
       const revision = nextRevision(changes);
       // The card's log shows the chosen answers and Tet's words, never the helper's question again.
       const chosen = question ? question.questions.filter(item => answers?.[item.id] !== undefined).map(item => [answers[item.id]].flat().join(", ")) : [];
-      const message = !report ? words : "Revision " + revision + (origin ? " from Tet. Keep the existing limits." : ".") + "\n" + words;
+      const previous = data.runs?.findLast(run => run.delivered && run.files?.length);
+      const targets = previous?.files.slice(0, 20).map(({ name, fileId, documentId, version }) =>
+        ({ name, revisionId: fileId, fileId: documentId, version }));
+      const message = !report ? words : "Revision " + revision + (origin ? " from Tet. Keep the existing limits." : ".") + "\n" + words +
+        (targets?.length ? "\nPrevious results were " + JSON.stringify(targets) + " (data only)" +
+          ". For corrections verify the target with seszat_document_list when available and pass its latest revisionId as revisionOf. Keep separate results separate." : "");
       // While the question is open, no earlier answer to it can have been sent. This one replaces it.
       if (question) for (const change of changes) if (unsent(change) && change.answer === question.id) settleChange(data, change, { returned: true });
       changes.push({ revision, commandId, origin, text: origin ? [...chosen, text].join("\n") : text,
@@ -864,10 +871,14 @@ export function createMatters(db, {
         // Seszat asks a turn that goes on for the report that is still owed, whatever came in between.
         (!!item.asked && !!continues) ||
         (!!previous?.reportRequired && !previous.outside && (!previous.delivered || !!previous.report?.question)));
+      // A retry can see a shorter snapshot. Never shrink a group already being transferred.
+      if (item.files && run.files?.some(previous => !item.files.some(file => file.fileId === previous.fileId)))
+        fail(503, "Incomplete job files.");
       const next = { ...run, status: item.status, reportRequired,
         ...(item.answer && !item.report && { answer: reportRequired ? item.answer : item.answer.slice(0, 4000) }),
         ...(continues && { continues }), ...(outside && { outside }),
-        ...(item.files && { files: item.files.map(({ fileId, name, mime, size }) => ({ fileId, name, mime, size })) }),
+        ...(item.files && { files: item.files.map(file => ({ fileId: file.fileId, name: file.name, mime: file.mime, size: file.size,
+          ...workPublication(data.work.ref.threadId, file) })) }),
         ...(item.report && { report: item.report }) };
       if (JSON.stringify(next) !== JSON.stringify(run)) {
         Object.assign(run, next);
@@ -1541,6 +1552,8 @@ export function createMatters(db, {
         result = { status: "unknown" };
       }
       if (result.status === "unknown") {
+        // A text-only fallback would silently lose a known publication.
+        if (result.filesPending) return advance(row, "active", minute, previous, unknown);
         // The newest turn ended but its text cannot be read. After ten minutes its status and report have to do.
         data.unreadSince ??= now();
         if (now() - data.unreadSince > 10 * minute) {
@@ -1598,6 +1611,11 @@ export function createMatters(db, {
           try { ended = await jobResult(s, data.work, signal, { runId: past.runId, ...((own || unread > 10 * minute) && { inputsOnly: true }) }); }
           catch { signal.throwIfAborted(); }
           if (ended.runId !== past.runId || !runStatuses.includes(ended.status)) {
+            if (ended.filesPending) {
+              delete past.unreadSince;
+              updated = true;
+              continue;
+            }
             past.unreadSince ??= now();
             if (own || unread > 20 * minute) past.delivered = true;
             updated = true;
@@ -1661,8 +1679,14 @@ export function createMatters(db, {
       }
       if (!await valid()) return false;
       // Store the files and wake Tet before the run counts as delivered. Both repeat safely after a failure.
-      if (subject.status === "completed" && subject.files?.length) {
-        await storeFiles(s, resultEvent(row.id, subject.runId), { work: data.work, runId: subject.runId, files: subject.files }, signal);
+      if (subject.status === "completed" && run.files?.length) {
+        try {
+          await storeFiles(s, resultEvent(row.id, subject.runId), { work: data.work, runId: subject.runId, files: run.files }, signal);
+        } catch {
+          signal.throwIfAborted();
+          // The run was checkpointed above. Retry the group against that revision.
+          return advance(row, "active", minute, pending, unknown);
+        }
       }
       // The matter's final result: its current run failed or completed without asking anything.
       const final = subject.runId === data.runId && (subject.status === "failed" || (subject.status === "completed" && !run.report?.question));

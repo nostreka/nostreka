@@ -284,10 +284,10 @@ export function createBackup(dir, { storageHostId, rootId, libraryRootId }, { cl
     }
   }
 
-  // A restored home can lack the content of a result copy.
+  // A restored home can lack the content of a result copy. A large result is only in the library, as its own version.
   function jobFile(threadId, { eventId, id }) {
     try { return conversation.jobFile(threadId, eventId, id); } catch (error) {
-      if (error.status === 404) return null;
+      if ([404, 413].includes(error.status)) return null;
       throw error;
     }
   }

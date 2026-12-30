@@ -6,7 +6,7 @@ import { readHosts } from "../shared/transport.mjs";
 import { belongsToThread, outgoing, replySelection } from "../client/transcript.mjs";
 import { listThreads } from "./lineage.mjs";
 import { available } from "./catalog.mjs";
-import { adoptWork, jobRows, jobSummary, reportSchema, settledJob, settleWork, stopWork, workBrief, workResult, writeWork, writtenMessage } from "./jobs.mjs";
+import { adoptWork, jobRows, jobSummary, reportSchema, settledJob, settleWork, stopWork, workBrief, workPublication, workResult, writeWork, writtenMessage } from "./jobs.mjs";
 
 export function memoryContext({ answer, citations, gaps }) {
   // The investigation and adjacent excerpts never become a second transcript.
@@ -21,6 +21,12 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
     CREATE TABLE IF NOT EXISTS tet_job_files (
       threadId TEXT, eventId TEXT, id TEXT, name TEXT, mime TEXT, bytes BLOB, publishedHeight INTEGER, version INTEGER,
       PRIMARY KEY(threadId,eventId,id));
+    -- Older homes insert all eight columns positionally. Keep the receipt separately.
+    CREATE TABLE IF NOT EXISTS tet_job_publications (
+      threadId TEXT, eventId TEXT, id TEXT, publication TEXT NOT NULL, PRIMARY KEY(threadId,eventId,id));
+    CREATE TRIGGER IF NOT EXISTS tet_drop_publication AFTER DELETE ON tet_job_files BEGIN
+      DELETE FROM tet_job_publications WHERE threadId=old.threadId AND eventId=old.eventId AND id=old.id;
+    END;
     CREATE TABLE IF NOT EXISTS tet_work (environmentId TEXT, threadId TEXT, runId TEXT,
       PRIMARY KEY(environmentId,threadId));
     CREATE TABLE IF NOT EXISTS tet_posts (commandId TEXT PRIMARY KEY, spaceId TEXT, kind TEXT,
@@ -97,16 +103,23 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
   // so a contact can reopen the result after the worker goes offline.
   // A copy is kept only while its sources exist: the Tet conversation and, for a matter, its thread.
   // The check and the insert are one statement, so a removal during the fetch always wins.
-  function storeFile(threadId, eventId, { id, name, mime, base64, publishedHeight, version }, source) {
+  function storeFile(threadId, eventId, file, source) {
+    const { id, name, mime, base64, publishedHeight, version } = file;
+    const publication = source && workPublication(source.threadId, { ...file, fileId: id });
     const page = mime === "text/html" && source && belongsToThread(id, source.threadId) &&
       Number.isInteger(publishedHeight) && publishedHeight >= 80 && publishedHeight <= 2000 &&
       Number.isSafeInteger(version) && version > 0;
     const keys = JSON.stringify([liveRef(home.environmentId, threadId), ...(source ? [liveRef(source.environmentId, source.threadId)] : [])]
       .map(ref => JSON.stringify(ref)));
     const stored = sql.run`INSERT OR IGNORE INTO tet_job_files
-      SELECT ${threadId},${eventId},${"job-" + id},${name},${mime},${Buffer.from(base64, "base64")},
+      (threadId,eventId,id,name,mime,bytes,publishedHeight,version)
+      SELECT ${threadId},${eventId},${"job-" + id},${name},${mime},${publication?.fullSizeBytes ? null : Buffer.from(base64, "base64")},
         ${page ? publishedHeight : null},${page ? version : null}
       WHERE NOT EXISTS (SELECT 1 FROM lib_removed WHERE key IN (SELECT value FROM json_each(${keys})))`;
+    if (publication && Object.keys(publication).length) {
+      sql.run`INSERT OR IGNORE INTO tet_job_publications SELECT threadId,eventId,id,${JSON.stringify(publication)}
+        FROM tet_job_files WHERE threadId=${threadId} AND eventId=${eventId} AND id=${"job-" + id}`;
+    }
     if (!stored.changes && sql.get`SELECT 1 FROM lib_removed WHERE key IN (SELECT value FROM json_each(${keys}))`) {
       fail(410, "The conversation was removed.");
     }
@@ -129,10 +142,10 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
   const deleted = id => id.startsWith("job-") && lib?.fileHidden?.(null, id.slice(4));
   function jobFiles(threadId, eventIds, s) {
     const shown = eventIds.filter(id => !hidden(s, threadId, id));
-    return sql.all`SELECT eventId,id,name,mime,publishedHeight,version FROM tet_job_files WHERE threadId=${threadId}
-      AND eventId IN (SELECT value FROM json_each(${JSON.stringify(shown)})) ORDER BY rowid`
-      .filter(file => !deleted(file.id)).map(({ publishedHeight, version, ...file }) => ({
-        ...file, ...noticeRef(threadId, file.eventId, file, s), ...(publishedHeight && { publishedHeight, version }),
+    return sql.all`SELECT eventId,id,name,mime,publishedHeight,version,publication FROM tet_job_files LEFT JOIN tet_job_publications USING(threadId,eventId,id) WHERE threadId=${threadId}
+      AND eventId IN (SELECT value FROM json_each(${JSON.stringify(shown)})) ORDER BY tet_job_files.rowid`
+      .filter(file => !deleted(file.id)).map(({ publishedHeight, version, publication, ...file }) => ({
+        ...file, ...JSON.parse(publication), ...noticeRef(threadId, file.eventId, file, s), ...(publishedHeight && { publishedHeight, version }),
       }));
   }
   // A matter's result copies go with the matter.
@@ -141,9 +154,13 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
   }
   function jobFile(threadId, eventId, fileId, s) {
     if (hidden(s, threadId, eventId) || deleted(fileId)) available(null);
-    const { id, name, mime, bytes, publishedHeight, version } = available(sql.get`SELECT * FROM tet_job_files
-      WHERE threadId=${threadId} AND eventId=${eventId} AND id=${fileId} AND bytes IS NOT NULL`);
-    return { id, name, mime, ...noticeRef(threadId, eventId, { id }, s), ...(publishedHeight && { publishedHeight, version }), base64: Buffer.from(bytes).toString("base64") };
+    const { id, name, mime, bytes, publishedHeight, version, publication } = available(sql.get`SELECT * FROM tet_job_files LEFT JOIN tet_job_publications USING(threadId,eventId,id)
+      WHERE threadId=${threadId} AND eventId=${eventId} AND id=${fileId}`);
+    const published = JSON.parse(publication);
+    // A restore can also lack the content.
+    if (bytes == null) published?.fullSizeBytes ? fail(413, "Open this large result in Files after delivery.") : available(null);
+    return { id, name, mime, ...published, ...noticeRef(threadId, eventId, { id }, s),
+      ...(publishedHeight && { publishedHeight, version }), base64: Buffer.from(bytes).toString("base64") };
   }
   function isContact(ref) {
     return ref?.environmentId === home.environmentId &&
@@ -361,7 +378,7 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
       context.push(["selection", "Shared selection", { text: quote || "", ...(source && { source }) }]);
     }
     if (preview) context.push(["selection", "Preview feedback", preview]);
-    if (kind === "work" && params.requireResult) text = workBrief(text, messageId, files, params.consultation);
+    if (kind === "work" && params.requireResult) text = workBrief(text, messageId, files, params.consultation, s);
     const message = contextMessage(text, context);
     if (kind === "work" && params.requireResult) message.outputSchema = reportSchema;
     message.attachments = await outgoing(files, home, signal);

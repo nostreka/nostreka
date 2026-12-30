@@ -9,7 +9,7 @@ import { DatabaseSync } from "node:sqlite";
 import { pipeline } from "node:stream/promises";
 import { legacyRef } from "../shared/file-ref.mjs";
 import { createFileLinks } from "./file-links.mjs";
-import { createBackupPoints } from "./backup-points.mjs";
+import { createBackupPoints, quickXor } from "./backup-points.mjs";
 import { createLibraryFiles } from "./library-files.mjs";
 import { moveToSystemTrash } from "./system-trash.mjs";
 
@@ -368,6 +368,7 @@ export function createSpaceFiles(db, options = {}) {
       ino TEXT NOT NULL,
       updatedAt TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS lib_space_restore(spaceId TEXT PRIMARY KEY, rootId TEXT, point TEXT);
     CREATE TABLE IF NOT EXISTS lib_space_files (
       spaceId TEXT NOT NULL REFERENCES lib_spaces(id) ON DELETE CASCADE,
       relPath TEXT NOT NULL,
@@ -1750,11 +1751,13 @@ export function createSpaceFiles(db, options = {}) {
     const mime = mimeForPath(relPath);
     if (dataless) {
       if (pre?.moved || !existing || existing.deleted || !existing.dataless || existing.diskMtimeNs !== stamp || existing.diskSize !== size) {
-        const itemId = existing && !existing.deleted ? existing.itemId : randomUUID();
+        // Keep the last known revision for recovery. Only matching hydrated bytes can confirm it.
+        const known = existing && !existing.deleted ? existing : null;
+        const itemId = known?.itemId ?? randomUUID();
         sql.run`INSERT INTO lib_space_files(spaceId, relPath, itemId, revisionId, diskMtimeNs, diskSize, sha256, mime, kind, searchable, dataless, words, updatedAt, deleted, changeSeq)
-          VALUES (${space.id}, ${relPath}, ${itemId}, ${extRevision(st)}, ${stamp}, ${size}, NULL, ${mime}, 'document', 'name', 1, '', ${timestamp}, 0, ${bumpSeq()})
+          VALUES (${space.id}, ${relPath}, ${itemId}, ${known?.revisionId ?? extRevision(st)}, ${stamp}, ${size}, ${known?.sha256 ?? null}, ${mime}, 'document', 'name', 1, '', ${timestamp}, 0, ${bumpSeq()})
           ON CONFLICT(spaceId, relPath) DO UPDATE SET itemId=excluded.itemId, revisionId=excluded.revisionId, diskMtimeNs=excluded.diskMtimeNs,
-            diskSize=excluded.diskSize, sha256=NULL, mime=excluded.mime, dataless=1, words='', updatedAt=excluded.updatedAt,
+            diskSize=excluded.diskSize, sha256=excluded.sha256, mime=excluded.mime, dataless=1, words='', updatedAt=excluded.updatedAt,
             deleted=0, changeSeq=excluded.changeSeq`;
         invalidateVectors(itemId);
         return true;
@@ -1775,8 +1778,8 @@ export function createSpaceFiles(db, options = {}) {
       if (statUnchanged && !pre?.moved && !pre?.preReadSha) return false;
       const bytes = pre?.preReadBytes ?? readFileNoFollow(fs, fullPath, { maxBytes: MAX_TEXT_BYTES }).bytes;
       const sha256 = pre?.preReadSha ?? sha256Buffer(bytes);
-      const sameContent = existing && !existing.deleted && !existing.dataless && existing.mime === mime && existing.sha256 === sha256;
-      if (sameContent && !pre?.moved) {
+      const sameContent = existing && !existing.deleted && existing.mime === mime && existing.sha256 === sha256;
+      if (sameContent && !existing.dataless && !pre?.moved) {
         // Content unchanged: refresh stat stamp only; never bump updatedAt, revisionId, or changeSeq.
         if (existing.diskMtimeNs !== stamp || existing.diskSize !== size) {
           sql.run`UPDATE lib_space_files SET diskMtimeNs=${stamp}, diskSize=${size}
@@ -3330,23 +3333,23 @@ export function createSpaceFiles(db, options = {}) {
   }
 
   // Reconcile disk directory against lib_space_files (lstat-only on unchanged / dataless / binary).
-  function reconcileSpace(space) {
+  function reconcileSpace(space, { strict = false } = {}) {
     let resolved;
     try { resolved = resolveSpaceDir(space, { requireWritable: false }); }
-    catch { return false; }
+    catch (error) { if (strict) throw error; return false; }
     const { spaceDir } = resolved;
     const seen = new Set();
     let changed = false;
 
     function walk(dir, prefix) {
       let names;
-      try { names = fs.readdirSync(dir); } catch { return; }
+      try { names = fs.readdirSync(dir); } catch (error) { if (strict) throw error; return; }
       for (const rawName of names) {
         const name = rawName.normalize("NFC");
         if (isIgnoredName(name) || isConflictName(name)) continue;
         const full = join(dir, rawName);
         let st;
-        try { st = fs.lstatSync(full, { bigint: true }); } catch { continue; }
+        try { st = fs.lstatSync(full, { bigint: true }); } catch (error) { if (strict) throw error; continue; }
         if (st.isSymbolicLink()) continue;
         const relPath = prefix ? `${prefix}/${name}` : name;
         if (seen.has(relPath)) continue;
@@ -3715,7 +3718,94 @@ export function createSpaceFiles(db, options = {}) {
   const links = createFileLinks(db, { stat, openRange, rootCapacity, effectiveBinding, freePath, startUpload, uploadStatus,
     appendUploadChunk, commitUpload, abortUpload }, { now, onChange });
 
-  const points = createBackupPoints(db, { backupRoots, libraryRoots, verify: verifyApprovedRoot, lock: withUploadLock, fs });
+  // Match by location, never by content alone. Two documents may have identical bytes.
+  const pathHash = (space, path) => sha256Buffer(JSON.stringify([effectiveBinding(space).storageRootId, space.folderName, path]));
+
+  const cloudHashes = new Map();
+  async function spaceIndex(parent, forCloud = false) {
+    const files = [], scanned = new Set(), unavailable = new Set();
+    for (const space of sql.all`SELECT * FROM lib_spaces WHERE folderName IS NOT NULL`) {
+      const binding = effectiveBinding(space);
+      if (!isLocalHost(binding.storageHostId)) continue;
+      const root = roots.get(binding.storageRootId);
+      if (root && !isSameOrInside(root.path, parent)) continue;
+      let spaceDir;
+      try {
+        ({ spaceDir } = resolveSpaceDir(space));
+        reconcileSpace(space, { strict: true });
+      } catch (error) {
+        if (error.status !== 404 && error.status !== 503 && error.code !== "ENOENT") throw error;
+        unavailable.add(space.id);
+        continue;
+      }
+      scanned.add(space.id);
+      for (const row of sql.all`SELECT relPath,itemId,revisionId,sha256,diskMtimeNs,diskSize,dataless FROM lib_space_files
+          WHERE spaceId=${space.id} AND deleted=0`) {
+        const { relPath, itemId, revisionId } = row;
+        // Ordinary scans leave large and binary files unopened.
+        let { sha256 } = row;
+        if (!row.dataless && !sha256) {
+          const { fullPath } = resolveTargetPath(spaceDir, relPath, { mustExist: true });
+          sha256 = await sha256File(fs, fullPath);
+          check(diskStamp(fs.lstatSync(fullPath, { bigint: true })) === row.diskMtimeNs, 409, "Space file changed during backup.");
+          sql.run`UPDATE lib_space_files SET sha256=${sha256} WHERE spaceId=${space.id} AND relPath=${relPath}
+            AND diskMtimeNs=${row.diskMtimeNs} AND revisionId=${revisionId}`;
+        }
+        const path = join(spaceDir, relPath).slice(parent.length + 1).normalize("NFC");
+        if (!row.dataless && forCloud && !cloudHashes.has(sha256)) {
+          const { fullPath } = resolveTargetPath(spaceDir, relPath, { mustExist: true });
+          const xor = quickXor();
+          for await (const bytes of fs.createReadStream(fullPath, { fd: openNoFollow(fs, fullPath), autoClose: true })) xor.update(bytes);
+          check(diskStamp(fs.lstatSync(fullPath, { bigint: true })) === row.diskMtimeNs, 409, "Space file changed during backup.");
+          cloudHashes.set(sha256, xor.digest());
+        }
+        files.push({ spaceId: space.id, pathHash: pathHash(space, relPath), syncHash: sha256Buffer(path),
+          treeHash: sha256Buffer(path.split("/", 1)[0]), itemId, revisionId, sha256,
+          ...(row.dataless ? { dataless: true } : forCloud && { cloud: [path, row.diskSize, cloudHashes.get(sha256)] }) });
+      }
+    }
+    return { files, scanned, unavailable };
+  }
+
+  function pendingRestore(spaceId) {
+    return sql.get`SELECT rootId,point FROM lib_space_restore WHERE spaceId=${spaceId}`;
+  }
+
+  function finishRestore(spaceId) {
+    sql.run`DELETE FROM lib_space_restore WHERE spaceId=${spaceId}`;
+  }
+
+  // Many Spaces can share one large manifest. Parse it once during registration.
+  let recovery;
+  function restoreSpace(space, { rootId, point }) {
+    const { realPath } = verifyApprovedRoot(backupRoots.get(rootId));
+    const folder = join(realPath, "points");
+    const match = /^\d{8}T\d{6}Z-([a-f0-9]{16})\.json$/.exec(point);
+    check(match && fs.lstatSync(folder).isDirectory(), 400, "Invalid recovery point.");
+    const path = join(folder, point);
+    if (recovery?.path !== path) {
+      const { bytes } = readFileNoFollow(fs, path);
+      check(sha256Buffer(bytes).startsWith(match[1]), 409, "Damaged recovery point.");
+      recovery = { path, spaces: Map.groupBy(JSON.parse(bytes).spaceFiles, row => row.spaceId) };
+    }
+    const { spaceDir } = resolveSpaceDir(space);
+    reconcileSpace(space);
+    // A retry must not roll back a recovered revision or assign a moved item's ID a second time.
+    const known = new Set(sql.all`SELECT itemId FROM lib_space_files WHERE spaceId=${space.id}`.map(row => row.itemId));
+    const saved = new Map((recovery.spaces.get(space.id) ?? []).filter(row => !known.has(row.itemId)).map(row => [row.pathHash, row]));
+    for (const row of sql.all`SELECT relPath,sha256 FROM lib_space_files WHERE spaceId=${space.id} AND deleted=0 AND dataless=0`) {
+      const old = saved.get(pathHash(space, row.relPath));
+      if (!old) continue;
+      saved.delete(old.pathHash);
+      const sha = row.sha256 ?? sha256FileSync(fs, resolveTargetPath(spaceDir, row.relPath, { mustExist: true }).fullPath);
+      sql.run`UPDATE lib_space_files SET itemId=${old.itemId}, sha256=${sha},
+        revisionId=CASE WHEN ${sha}=${old.sha256} THEN ${old.revisionId} ELSE revisionId END
+        WHERE spaceId=${space.id} AND relPath=${row.relPath}`;
+    }
+    return saved.size;
+  }
+
+  const points = createBackupPoints(db, { backupRoots, libraryRoots, verify: verifyApprovedRoot, lock: withUploadLock, fs, spaceIndex });
   const library = createLibraryFiles(db, { roots: libraryRoots, verify: verifyApprovedRoot, lock: withUploadLock, sha256File, fs, now, points });
 
   return {
@@ -3726,7 +3816,7 @@ export function createSpaceFiles(db, options = {}) {
     writeBackup,
     backupFiles,
     pruneBackup,
-    points,
+    points, pendingRestore, finishRestore, restoreSpace,
     roots: listApprovedRoots,
     hasRoot: rootId => roots.has(rootId),
     hasHostRoot,

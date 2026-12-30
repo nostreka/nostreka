@@ -52,7 +52,7 @@ function openStore(t, dir, hostId, synced) {
 
 // A home that keeps nothing itself, a storage host whose folder a sync client carries to OneDrive, and a laptop with
 // the conversations. `cloud` is what has arrived there.
-function world(t, { library = true } = {}) {
+function world(t, { library = true, local = false, isDataless } = {}) {
   t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-30T12:00:00Z") });
   t.mock.method(console, "warn", () => {});
   const dir = fs.mkdtempSync(join(tempRoot, "world-")), synced = join(dir, "Nostreka"), tet = join(dir, "tet");
@@ -60,11 +60,13 @@ function world(t, { library = true } = {}) {
   using ledger = new DatabaseSync(join(tet, "tasks/tasks.db"));
   ledger.exec("CREATE TABLE issues(title); INSERT INTO issues VALUES ('Shelter')");
   const w = { dir, synced, tet, cloud: new Map(), threads: new Map(), laptop: { environmentId: "laptop", name: "Laptop", ready: true }, elsewhere: {} };
-  const nas = openStore(t, dir, "nas", synced);
-  w.nas = nas;
+  const root = (id, name) => ({ id, path: join(synced, name), stagingDir: join(dir, "staging", name) });
+  if (local) for (const name of ["Spaces", "Backup", "Library"]) fs.mkdirSync(join(synced, name), { recursive: true });
   const db = w.db = new DatabaseSync(join(tet, "tet.sqlite"));
   db.exec("PRAGMA journal_mode=WAL");
-  const lib = w.lib = createLibrary(db, undefined, { storage: { tetDir: tet, localHostId: "home", nostrekaHome: null, seszatHome: null } });
+  const lib = w.lib = createLibrary(db, undefined, { storage: { tetDir: tet, localHostId: local ? "nas" : "home", nostrekaHome: null, seszatHome: null,
+    ...(local && { isDataless, roots: [root("bulk", "Spaces")], backupRoots: [root("backup", "Backup")], libraryRoots: [root("library", "Library")] }) } });
+  const nas = w.nas = local ? lib.spaceFiles : openStore(t, dir, "nas", synced);
   t.after(() => { lib.spaceFiles.close(); db.close(); });
   db.prepare("UPDATE lib_spaces SET storageHostId='nas', storageRootId='bulk'").run();
   createConversations(db, { lib, hosts: new Map(), home: { environmentId: "home" }, changed() {} });
@@ -139,6 +141,324 @@ function rebuild(t, w, { hostId = "new-nas", cloud = w.cloud, point } = {}) {
   };
   return result;
 }
+
+for (const local of [false, true]) test(`Space document links survive a folder-only restore on ${local ? "Tet" : "another storage host"}`, async t => {
+  const w = world(t, { local }), space = w.lib.space("personal");
+  if (local) w.nas.ensureSpaceFolder(space);
+  else await w.nas.ensureSpace(space, { exclusive: false });
+  const plan = await w.nas.write(space, "private-plan.md", { text: "same" });
+  const twin = await w.nas.write(space, "second.md", { text: "same" });
+  const changed = await w.nas.write(space, "edited.md", { text: "before" });
+  const moved = await w.nas.write(space, "moved.md", { text: "moved" });
+  const folder = join(w.synced, "Spaces", space.folderName);
+  fs.writeFileSync(join(folder, "photo.bin"), "binary");
+  const link = `nostreka://document/${space.id}/${plan.itemId}/${plan.revisionId}`;
+  using tasks = new DatabaseSync(join(w.tet, "tasks/tasks.db"));
+  tasks.prepare("UPDATE issues SET title=?").run(link);
+  assert.equal((await w.run()).error, null);
+  const [point] = w.points();
+  assert.equal(point.spaceFiles.length, 5);
+  const binary = point.spaceFiles.find(row => row.sha256 === sha("binary"));
+  assert.ok(binary);
+  assert.ok(!JSON.stringify(point).includes("private-plan.md"));
+  fs.renameSync(join(folder, "moved.md"), join(folder, "elsewhere.md"));
+  fs.writeFileSync(join(folder, "edited.md"), "after");
+  w.sync();
+  const copy = rebuild(t, w);
+  assert.equal(copy.status, 1);
+  assert.match(copy.stderr, /Missing or moved Space files: 1/);
+  using ledger = new DatabaseSync(join(copy.tet, "tasks/tasks.db"));
+  const [, itemId, revisionId] = new URL(ledger.prepare("SELECT title FROM issues").get().title).pathname.slice(1).split("/");
+  if (local) {
+    using db = new DatabaseSync(join(copy.tet, "tet.sqlite"));
+    const root = (id, name) => ({ id, path: join(copy.synced, name), stagingDir: join(copy.dir, "stage", name) });
+    const lib = createLibrary(db, undefined, { storage: { tetDir: copy.tet, localHostId: "new-nas",
+      roots: [root("bulk", "Spaces")], backupRoots: [root("backup", "Backup")] } });
+    try {
+      const sp = lib.space(space.id);
+      assert.equal(lib.spaceFiles.read(sp, undefined, { itemId, revisionId }).text, "same");
+      assert.equal(lib.spaceFiles.read(sp, undefined, { itemId: changed.itemId }).text, "after");
+    } finally { lib.spaceFiles.close(); }
+    return;
+  }
+  const { client, lib } = copy.open();
+  const [sp] = lib.uncreatedSpaces();
+  const result = await client.ensureSpace(sp, { exclusive: false, restore: lib.spaceFiles.pendingRestore(sp.id) });
+  assert.deepEqual([result.restored, result.missing], [false, 1]);
+  const read = (itemId, revisionId) => client.read(sp, undefined, { itemId, revisionId });
+  assert.equal((await read(binary.itemId, binary.revisionId)).path, "photo.bin");
+  assert.equal((await read(itemId, revisionId)).path, "private-plan.md");
+  assert.equal((await read(twin.itemId, twin.revisionId)).path, "second.md");
+  assert.equal((await read(changed.itemId)).text, "after");
+  await assert.rejects(read(changed.itemId, changed.revisionId));
+  await assert.rejects(read(moved.itemId));
+});
+
+test("synchronized edits, moves and removals keep recovery points current", async t => {
+  const w = world(t, { local: true }), sp = w.lib.space("personal");
+  const folder = w.nas.ensureSpaceFolder(sp);
+  for (const name of ["plan.md", "old.md", "move.md"]) await w.nas.write(sp, name, { text: "original" });
+  await w.run();
+  const check = async () => {
+    w.pass(3_600_001);
+    const { points, error } = await w.run();
+    assert.equal(error, null);
+    assert.deepEqual([points.missing, points.cloud.missing, points.cloud.at], [0, 0, points.at]);
+    return points.at;
+  };
+  w.sync();
+  const first = await check();
+  fs.writeFileSync(join(folder, "plan.md"), "revision");
+  fs.unlinkSync(join(folder, "old.md"));
+  fs.renameSync(join(folder, "move.md"), join(folder, "moved.md"));
+  w.sync();
+  assert.equal(await check(), first);
+
+  // The host changed again but OneDrive still has the preceding bytes.
+  fs.writeFileSync(join(folder, "plan.md"), "unsynced");
+  w.pass(3_600_001);
+  const lag = (await w.run()).points;
+  assert.deepEqual([lag.missing, lag.cloud.missing, lag.cloud.at], [0, 1, null]);
+  w.sync();
+  assert.equal(await check(), first);
+
+  let previous = first;
+  for (let i = 0; i < 5; i++) {
+    w.pass();
+    const current = (await w.run()).points;
+    assert.equal(current.cloud.at, previous);
+    assert.ok(current.at > previous);
+    assert.deepEqual(w.points().map(p => Date.parse(p.createdAt)), [previous, current.at]);
+    w.sync();
+    fs.writeFileSync(join(folder, "plan.md"), "revision " + i);
+    w.sync();
+    previous = await check();
+    assert.deepEqual(w.points().map(p => Date.parse(p.createdAt)), [current.at]);
+  }
+});
+
+test("an unavailable Space folder or storage root does not look like a file removal", async t => {
+  const w = world(t, { local: true }), sp = w.lib.space("personal");
+  const folder = w.nas.ensureSpaceFolder(sp);
+  await w.nas.write(sp, "plan.md", { text: "plan" });
+  await w.run();
+  w.sync();
+  w.pass(3_600_001);
+  let whole = (await w.run()).points.cloud.at;
+  assert.ok(whole);
+  for (const path of [folder, dirname(folder)]) {
+    fs.renameSync(path, path + "-offline");
+    w.pass(3_600_001);
+    const missing = (await w.run()).points;
+    assert.deepEqual([missing.missing, missing.cloud.at], [1, null]);
+    w.pass();
+    const next = await w.run();
+    assert.equal(next.points.missing, 1);
+    assert.ok(w.points().some(point => Date.parse(point.createdAt) === whole));
+    fs.renameSync(path + "-offline", path);
+    w.sync();
+    w.pass(3_600_001);
+    const back = (await w.run()).points;
+    assert.deepEqual([back.missing, back.cloud.at], [0, back.at]);
+    whole = back.at;
+  }
+});
+
+test("a delayed Space folder keeps the point incomplete and registration can resume", async t => {
+  const w = world(t), sp = w.lib.space("personal");
+  await w.nas.ensureSpace(sp, { exclusive: false });
+  const doc = await w.nas.write(sp, "late.md", { text: "original" });
+  await w.run();
+  w.sync(name => !name.startsWith("Spaces/"));
+  w.pass(3_600_001);
+  const partial = (await w.run()).points;
+  assert.deepEqual([partial.missing, partial.cloud.at, partial.cloud.missing], [0, null, 1]);
+  const copy = rebuild(t, w);
+  assert.equal(copy.status, 1);
+  assert.match(copy.stderr, /Missing or moved Space files: 1/);
+  const { lib, client } = copy.open();
+  const register = () => client.ensureSpace(sp, { exclusive: false, restore: lib.spaceFiles.pendingRestore(sp.id) });
+  assert.equal((await register()).restored, false);
+  const path = join("Spaces", sp.folderName, "late.md");
+  w.cloud.set(path, Buffer.from("modified"));
+  w.pass(3_600_001);
+  assert.equal((await w.run()).points.cloud.missing, 1);
+  w.sync();
+  w.pass(3_600_001);
+  assert.equal((await w.run()).points.cloud.at, partial.at);
+  fs.writeFileSync(join(copy.synced, path), w.cloud.get(path));
+  assert.equal(copy.run().status, 0);
+  assert.equal((await register()).restored, true);
+  assert.equal((await client.read(sp, undefined, { itemId: doc.itemId, revisionId: doc.revisionId })).text, "original");
+  const edit = await client.write(sp, "late.md", { text: "changed", baseRevisionId: doc.revisionId });
+  const reverted = await client.write(sp, "late.md", { text: "original", baseRevisionId: edit.revisionId });
+  await register();
+  assert.equal((await client.read(sp, undefined, { itemId: doc.itemId })).revisionId, reverted.revisionId);
+});
+
+test("losing an older point's content on both sides cannot displace the last whole point", async t => {
+  const w = world(t);
+  w.say("one", "whole");
+  await w.run();
+  w.sync();
+  w.pass(3_600_001);
+  const whole = (await w.run()).points.cloud.at;
+  const bytes = randomBytes(30);
+  w.say("one", "second", bytes);
+  w.pass();
+  await w.run();
+  w.sync();
+  const path = "Library/files/" + sha(bytes);
+  fs.unlinkSync(join(w.synced, path));
+  w.cloud.delete(path);
+  w.laptop.ready = false;
+  w.pass(3_600_001);
+  const second = (await w.run()).points;
+  assert.deepEqual([second.missing, second.cloud.at, second.cloud.missing], [1, whole, 1]);
+  w.pass();
+  assert.equal((await w.run()).points.cloud.at, whole);
+  assert.equal(Date.parse(w.points()[0].createdAt), whole);
+});
+
+test("a failed listing keeps the last conversation, a confirmed empty listing retires it", async t => {
+  const w = world(t);
+  w.say("last", "remember");
+  await w.run();
+  w.sync();
+  const orphan = [...w.cloud].find(([name]) => name.startsWith("Backup/conversations/"));
+  w.threads.clear();
+  w.laptop.ready = false;
+  w.pass();
+  await w.run();
+  assert.equal(w.points().at(-1).conversations.length, 1);
+  w.laptop.ready = true;
+  w.pass();
+  await w.run();
+  assert.equal(w.points().at(-1).conversations.length, 0);
+  w.sync();
+  const cloud = new Map(w.cloud);
+  for (const name of [...cloud.keys()].filter(key => key.startsWith("Backup/points/")).sort().slice(0, -1)) cloud.delete(name);
+  cloud.set(...orphan);
+  assert.equal(rebuild(t, w, { cloud }).open().lib.threads("personal").length, 0);
+});
+
+test("a retry stays on the original databases and refuses an unrelated destination", async t => {
+  const w = world(t);
+  w.say("one", "original");
+  await w.run();
+  w.sync();
+  const copy = rebuild(t, w);
+  assert.equal(copy.status, 0, copy.stderr);
+  w.pass();
+  w.say("one", "later");
+  await w.run();
+  w.sync();
+  fs.cpSync(w.synced, copy.synced, { recursive: true });
+  const again = copy.run();
+  assert.equal(again.status, 0, again.stderr);
+  assert.ok(again.stdout.includes(w.points()[0].createdAt));
+  const latest = walk(join(copy.synced, "Backup/points")).at(-1);
+  const other = spawnSync(process.execPath, ["--preserve-symlinks", "--preserve-symlinks-main", "build/seszat/tet/restore.mjs",
+    join(copy.synced, "Backup/points", latest), copy.tet, "new-nas"], { encoding: "utf8" });
+  assert.equal(other.status, 1);
+  assert.match(other.stderr, /original recovery point/);
+  fs.unlinkSync(join(copy.tet, "restore-point.json"));
+  const before = fs.readFileSync(join(copy.tet, "tet.sqlite"));
+  const refused = copy.run();
+  assert.equal(refused.status, 1);
+  assert.match(refused.stderr, /Existing databases/);
+  assert.deepEqual(fs.readFileSync(join(copy.tet, "tet.sqlite")), before);
+});
+
+test("retrying a partial restore removes conversations retired since, keeping saved files", async t => {
+  const w = world(t), sp = w.lib.space("personal"), bytes = randomBytes(100);
+  await w.nas.ensureSpace(sp, { exclusive: false });
+  await w.nas.write(sp, "late.md", { text: "late" });
+  w.say("removed", "Magnolia", bytes);
+  w.say("kept", "Garden");
+  await w.run();
+  w.sync(name => !name.startsWith("Spaces/"));
+  const copy = rebuild(t, w);
+  assert.equal(copy.status, 1);
+  const { lib } = copy.open();
+  const ref = { source: "backup", environmentId: "laptop", threadId: "removed" };
+  const [message] = lib.open("personal", ref).messages;
+  const saved = lib.save("personal", { fileRef: { ...ref, messageId: message.id, fileId: message.files[0].id } });
+  w.threads.delete("removed");
+  w.pass();
+  await w.run();
+  fs.cpSync(w.synced, copy.synced, { recursive: true });
+  const again = copy.run();
+  assert.equal(again.status, 0, again.stderr);
+  assert.deepEqual(lib.threads("personal").map(row => row.ref.threadId), ["kept"]);
+  assert.equal(lib.item("personal", saved.id).base64, bytes.toString("base64"));
+});
+
+test("one point retires more conversations than sync can remove in a single pass", async t => {
+  const w = world(t, { local: true });
+  for (let i = 0; i < 205; i++) w.say("thread" + i, "old");
+  assert.equal((await w.run()).error, null);
+  assert.equal(w.points()[0].conversations.length, 205);
+  w.threads.clear();
+  w.pass();
+  assert.equal((await w.run()).error, null);
+  const latest = w.points().at(-1);
+  assert.equal(latest.deletedThreads.length, 205);
+  assert.equal(latest.conversations.length, 0);
+  w.sync();
+  const copy = rebuild(t, w);
+  assert.equal(copy.status, 0, copy.stderr);
+  assert.equal(copy.open().lib.threads("personal").length, 0);
+  w.pass(3_600_001);
+  await w.run();
+  assert.ok(walk(join(w.synced, "Backup/conversations")).length >= 5);
+  await w.run();
+  assert.equal(walk(join(w.synced, "Backup/conversations")).length, 0);
+});
+
+test("a cloud-only Space document keeps its link without certifying an unverified point", async t => {
+  let offline = false;
+  const w = world(t, { local: true, isDataless: path => offline && path.endsWith("plan.md") });
+  const sp = w.lib.space("personal");
+  w.nas.ensureSpaceFolder(sp);
+  const plan = await w.nas.write(sp, "plan.md", { text: "unchanged" });
+  await w.run();
+  w.sync();
+  w.pass(3_600_001);
+  const whole = (await w.run()).points.cloud.at;
+  assert.ok(whole);
+  offline = true;
+  for (let day = 0; day < 4; day++) {
+    w.pass();
+    const status = (await w.run()).points;
+    assert.equal(status.missing, 1);
+    w.sync();
+    w.pass(3_600_001);
+    const checked = (await w.run()).points;
+    assert.equal(checked.cloud.missing, 1);
+    assert.notEqual(checked.cloud.at, checked.at);
+    assert.ok(w.points().some(point => Date.parse(point.createdAt) === whole));
+  }
+  const [file] = w.points().at(-1).spaceFiles;
+  assert.deepEqual(w.points().at(-1).missing, ["spaces/" + file.syncHash]);
+  assert.deepEqual([file.itemId, file.revisionId, file.sha256], [plan.itemId, plan.revisionId, sha("unchanged")]);
+  const copy = rebuild(t, w);
+  assert.equal(copy.status, 0, copy.stderr);
+  const { lib, client } = copy.open();
+  await client.ensureSpace(sp, { exclusive: false, restore: lib.spaceFiles.pendingRestore(sp.id) });
+  assert.equal((await client.read(sp, undefined, { itemId: plan.itemId, revisionId: plan.revisionId })).text, "unchanged");
+  // No cloud connection: the normal three-day rotation must still spare the last verified point.
+  for (let i = 0; i < 4; i++) {
+    w.pass();
+    assert.equal((await w.run(false)).points.missing, 1);
+  }
+  assert.ok(w.points().some(point => Date.parse(point.createdAt) === whole));
+  offline = false;
+  w.sync();
+  w.pass(3_600_001);
+  const verified = (await w.run()).points;
+  assert.deepEqual([verified.missing, verified.cloud.at], [0, verified.at]);
+});
 
 test("QuickXorHash matches OneDrive's", () => {
   // From Microsoft's reference implementation, as published in rclone's tests.
@@ -503,12 +823,13 @@ test("a restore includes what conversations said after the last point", async t 
   assert.deepEqual(["bloom", "Lilies", "Timber"].map(word => lib.search("personal", word).length), [1, 1, 1]);
   assert.equal(lib.open("personal", { source: "backup", environmentId: "laptop", threadId: "shed" }).messages[0].files[0].missing, false);
   // The next point no longer has a deleted conversation. A copy that sync has not removed yet changes nothing.
-  const stale = [...w.cloud].filter(([name]) => name.startsWith("Backup/"));
+  const stale = [...w.cloud].filter(([name]) => name.startsWith("Backup/conversations/"));
   w.threads.delete("garden");
   w.pass();
   await w.run();
   w.sync();
   const cloud = new Map([...stale, ...w.cloud]);
+  for (const name of [...cloud.keys()].filter(key => key.startsWith("Backup/points/")).sort().slice(0, -1)) cloud.delete(name);
   assert.deepEqual(rebuild(t, w, { cloud }).open().lib.threads("personal").map(row => row.ref.threadId).sort(), ["pond", "shed"]);
 });
 

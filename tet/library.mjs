@@ -188,6 +188,11 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
       const sp = spaceInfo(row);
       try {
         if (spaceFiles.ensureSpaceFolder(sp)) {
+          const restore = spaceFiles.pendingRestore(sp.id);
+          if (restore) {
+            if (spaceFiles.restoreSpace(sp, restore)) continue;
+            spaceFiles.finishRestore(sp.id);
+          }
           sql.run`UPDATE lib_spaces SET folderCreated=1 WHERE id=${row.id}`;
         }
       } catch {

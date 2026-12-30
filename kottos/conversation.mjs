@@ -627,7 +627,7 @@ export async function runConversationSuite({
     };
   } catch (error) {
     if (kottosSession) {
-      await kottosSession.close({ result: "fail", ...evidence() }).catch(() => {});
+      await kottosSession.close({ result: signal?.aborted ? "canceled" : "fail", ...evidence() }).catch(() => {});
     }
     throw error;
   } finally {

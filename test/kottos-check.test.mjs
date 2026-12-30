@@ -223,7 +223,7 @@ test("a check on another machine falls back here, and a lost connection is no re
   const dir = repository(tempDir(t, "host"), { "tet/space-files.mjs": "export const x = 1;\n" });
   write(dir, "tet/space-files.mjs", "export const x = 2;\n");
   const test_package = { revision: "aaaa11111111", inputs_sha256: "1111" };
-  const run = (openOnHost, startInstance) => checkChange({
+  const run = (openOnHost, startInstance, signal) => checkChange({ signal,
     source: dir, base: "main", artifactsDir: tempDir(t, "art"), testPackage: join(tempDir(t, "pkg"), "nostreka-ai"),
     verifyBrowser: async () => {}, buildPackage: async () => test_package, host: "user@host", openOnHost, startInstance,
     buildThere: async () => { throw Object.assign(new Error("pnpm is missing"), { code: "build_unavailable" }); },
@@ -249,6 +249,16 @@ test("a check on another machine falls back here, and a lost connection is no re
   assert.ok(lost.scenarios.every(s => s.result === "not_run"));
   assert.deepEqual(closed, { result: "fail" });
   assert.match(formatReport(lost), /Ran on: `user@host`[^]*Left behind: The copy on user@host was not closed/);
+
+  // An interruption is no failure of the change, also in the evidence of the session.
+  const stopping = new AbortController();
+  const stopped = await run(async () => ({
+    origin: "http://127.0.0.1:1", sessionId: "ses_1",
+    readInstance: async () => { stopping.abort(new Error("Interrupted by SIGTERM.")); return { release: {}, test_package }; },
+    close: async options => { closed = options; },
+  }), () => assert.fail("started here"), stopping.signal);
+  assert.equal(stopped.result, "interrupted");
+  assert.deepEqual(closed, { result: "canceled" });
 });
 
 test("a full package is built on the other machine, and here only when that one is unavailable", async t => {

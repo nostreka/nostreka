@@ -236,7 +236,7 @@ async function withCopy({ source, revision, repository = source, files, record, 
     if (host) {
       try {
         const opened = await openOnHost({ host, source, ...(image ? { image } : { packageDir: runPackageDir, overlay: chosen.overlay }), signal });
-        instance = { stop: () => opened.close({ result: passed ? "pass" : "fail" }) };
+        instance = { stop: () => opened.close({ result: passed ? "pass" : signal?.aborted ? "canceled" : "fail" }) };
         Object.assign(instance, await opened.readInstance(), { origin: opened.origin, remote: opened.remote, target: { host, session: opened.sessionId } });
         record.ran_on = host;
       } catch (error) {

@@ -357,6 +357,93 @@ test("a restore includes what conversations said after the last point", async t 
   assert.deepEqual(rebuild(t, w, { cloud }).open().lib.threads("personal").map(row => row.ref.threadId).sort(), ["pond", "shed"]);
 });
 
+// Catches a hash shown as the content it stands for, and a restored home that can never write a point again.
+test("a home restored without some content shows it as missing and goes on exporting", async t => {
+  const w = world(t);
+  const [photo, result, intact] = [randomBytes(4000), randomBytes(4100), randomBytes(4200)];
+  const chat = { source: "chatgpt", environmentId: "archive", threadId: "chat", messageId: "m" };
+  w.lib.importConversation({ ...chat, title: "Chat", messages: [{ id: "m", role: "user", author: "Me", createdAt, text: "Look",
+    files: [photo, intact].map((bytes, i) => ({ id: "f" + i, name: "IMG.jpg", mime: "image/jpeg", base64: bytes.toString("base64") })) }] });
+  const [evidence, kept] = [0, 1].map(i => w.lib.save("personal", { fileRef: { ...chat, fileId: "f" + i } }));
+  // A document from before Space folders, which a start moves into one.
+  const older = w.lib.save("personal", { fileRef: { ...chat, fileId: "f0" } });
+  assert.equal(older.id, evidence.id);
+  w.db.prepare("INSERT INTO lib_revisions(id,revisionId,spaceId,data,bytes) VALUES ('doc','doc-1','personal',?,?)")
+    .run(JSON.stringify({ id: "doc", revisionId: "doc-1", kind: "document", name: "Plan.jpg", mime: "image/jpeg", sha256: sha(photo), searchable: "name" }), photo);
+  w.db.prepare("INSERT INTO tet_job_files(threadId,eventId,id,name,mime,bytes) VALUES ('tet','e','job-1','a.jpg','image/jpeg',?)").run(result);
+  await w.run();
+  w.sync();
+  const cloud = new Map(w.cloud), lost = [photo, result].map(bytes => "Library/files/" + sha(bytes));
+  for (const name of lost) cloud.delete(name);
+  const clean = rebuild(t, w, { cloud });
+  assert.equal(clean.status, 1);
+  for (const name of lost) assert.ok(clean.stderr.includes(basename(name)));
+  const { db, lib, client } = clean.open();
+  const conversation = createConversations(db, { lib, hosts: new Map(), home: { environmentId: "home" }, changed() {} });
+  assert.equal(lib.item("personal", evidence.id).base64, undefined);
+  assert.equal(lib.item("personal", kept.id).base64, intact.toString("base64"));
+  assert.throws(() => conversation.jobFile("tet", "e", "job-1"), { status: 404 });
+  assert.equal(db.prepare("SELECT count(*) n FROM lib_revisions WHERE id='doc' AND bytes IS NULL").get().n, 1);
+  assert.equal(walk(join(clean.synced, "Spaces")).length + walk(join(clean.tet, "spaces")).length, 0);
+  const setting = { storageHostId: "new-nas", rootId: "backup", libraryRootId: "library" };
+  const work = { list: () => [], storage: { list: () => [], call: (_, run) => run(client) } };
+  const points = () => walk(join(clean.synced, "Backup/points"));
+  for (let i = 0; i < 2; i++) {
+    w.pass();
+    const before = points();
+    const backup = createBackup(clean.tet, setting, { hosts: new Map(), work, lib, changed() {} });
+    await backup.start();
+    await backup.close();
+    assert.equal(backup.status().error, null);
+    const [added] = points().filter(name => !before.includes(name));
+    assert.deepEqual(JSON.parse(fs.readFileSync(join(clean.synced, "Backup/points", added), "utf8")).missing, lost.map(name => "files/" + basename(name)).sort());
+  }
+  // The content turns up later. The same command fills it in.
+  for (const name of lost) fs.writeFileSync(join(clean.synced, name), w.cloud.get(name));
+  const again = clean.run();
+  assert.equal(again.status, 0, again.stderr);
+  assert.equal(lib.item("personal", evidence.id).base64, photo.toString("base64"));
+  assert.equal(conversation.jobFile("tet", "e", "job-1").base64, result.toString("base64"));
+});
+
+// Catches a cleanup that judges content by its age or by points alone, while a newer conversation relies on it.
+test("content a conversation uses again after the newest point survives cleanup and deletion", async t => {
+  const w = world(t);
+  const [photo, quote] = [randomBytes(4000), randomBytes(4100)];
+  const held = bytes => fs.existsSync(join(w.synced, "Library/files", sha(bytes)));
+  w.say("first", "Magnolia", photo);
+  await w.run();
+  w.threads.delete("first");
+  w.say("other", "Lilies");
+  w.pass();
+  await w.run();
+  w.sync();
+  const { fileRef } = await w.deliver(quote);
+  w.say("second", "Again", photo, quote);
+  w.pass(3_600_001);
+  await w.run();
+  assert.deepEqual([w.points().length, held(photo)], [1, true]);
+  w.deliveries.trash.remove("personal", { id: fileRef.itemId, revisionId: fileRef.revisionId });
+  w.deliveries.trash.purge("personal", { id: fileRef.itemId });
+  await w.deliveries.trash.sweep();
+  assert.ok(held(quote));
+  w.sync();
+  const clean = rebuild(t, w);
+  assert.equal(clean.status, 0, clean.stderr);
+  // Sync brought the record before its file.
+  const cloud = new Map(w.cloud);
+  cloud.delete("Library/files/" + sha(photo));
+  const early = rebuild(t, w, { cloud });
+  assert.equal(early.status, 1);
+  assert.ok(early.stderr.includes("files/" + sha(photo)));
+  // A file the person deleted is no loss.
+  w.lib.hideFile({ environmentId: "laptop", attachmentId: "second-file-0", sha256: sha(photo) });
+  w.pass();
+  await w.run();
+  w.sync();
+  assert.equal(rebuild(t, w).status, 0);
+});
+
 // Catches content deleted for good that breaks the points still naming it, or that never goes.
 test("content deleted for good stays until no point needs it", async t => {
   const w = world(t);

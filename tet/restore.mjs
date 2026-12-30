@@ -3,7 +3,7 @@ import { createHash, hash } from "node:crypto";
 import { chmodSync, closeSync, copyFileSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { neededBy } from "./backup-points.mjs";
+import { CONTENT_KEYS, neededBy } from "./backup-points.mjs";
 import { createLibrary } from "./library.mjs";
 
 function readFile(files, sha256) {
@@ -177,11 +177,19 @@ function restorePoint(root, dir, points, storageHost, chosen) {
     db.prepare("UPDATE lib_deliveries SET hostId=?, rootId=? WHERE hostId<>''").run(host, point.libraryRootId);
   // The Space folders are in the same synchronized folder, so they come back on the same host.
   db.prepare("UPDATE lib_spaces SET storageHostId=? WHERE storageHostId=?").run(host, point.storageHostId);
-  for (const table of ["lib_revisions", "tet_job_files"]) {
+  // The point holds a hash in place of each content. One that stays missing moves to its own table, so that nothing
+  // takes the hash for the content. The next export names it, and a later run can still fill it.
+  db.exec("CREATE TABLE IF NOT EXISTS lib_missing_content(source TEXT, key TEXT, sha256 TEXT NOT NULL, PRIMARY KEY(source,key))");
+  for (const [table, key] of Object.entries(CONTENT_KEYS)) {
     if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(table)) continue;
-    const put = db.prepare(`UPDATE ${table} SET bytes=? WHERE rowid=?`);
-    for (const { row, sha256 } of db.prepare(`SELECT rowid row, bytes sha256 FROM ${table} WHERE typeof(bytes)='text'`).all())
-      if (objects.intact(library, "files/" + sha256)) put.run(readFile(files, sha256), row);
+    db.exec(`INSERT OR REPLACE INTO lib_missing_content SELECT '${table}', ${key}, bytes FROM ${table} WHERE typeof(bytes)='text';
+      UPDATE ${table} SET bytes=NULL WHERE typeof(bytes)='text'`);
+    const put = db.prepare(`UPDATE ${table} SET bytes=? WHERE ${key}=?`);
+    for (const { key: row, sha256 } of db.prepare("SELECT key, sha256 FROM lib_missing_content WHERE source=?").all(table)) {
+      if (!objects.intact(library, "files/" + sha256)) continue;
+      put.run(readFile(files, sha256), row);
+      db.prepare("DELETE FROM lib_missing_content WHERE source=? AND key=?").run(table, row);
+    }
   }
   db.exec("COMMIT");
   restoreFiles(db, files);
@@ -210,9 +218,14 @@ function restorePoint(root, dir, points, storageHost, chosen) {
     }
     if (hash("sha256", JSON.stringify([record.environmentId, record.threadId])) !== key) throw new Error("Thread identity mismatch.");
     for (const file of conversationFiles(record.messages)) {
-      if (!lib.fileHidden(record.environmentId, file.id) && objects.intact(library, "files/" + file.sha256)) {
+      // What the person deleted is no loss.
+      const hidden = lib.fileHidden(record.environmentId, file.id);
+      if (!hidden && objects.intact(library, "files/" + file.sha256)) {
         file.base64 = readFile(files, file.sha256).toString("base64");
-      } else file.missing = true;
+        continue;
+      }
+      file.missing = true;
+      if (!hidden) lost.push("files/" + file.sha256);
     }
     importRecord(db, lib, record);
     count++;

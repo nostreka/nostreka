@@ -49,6 +49,9 @@ export function quickXor() {
   };
 }
 
+// Rows outside imported history whose content a point keeps in the library, and what identifies them.
+export const CONTENT_KEYS = { lib_revisions: "revisionId", tet_job_files: "json_array(threadId,eventId,id)" };
+
 // What a manifest needs, as paths inside the two folders.
 export const neededBy = ({ databases, conversations, files }) => [
   ...Object.values(databases).map(sha => "databases/" + sha),
@@ -159,6 +162,18 @@ export function createBackupPoints(db, { backupRoots, libraryRoots, verify, lock
     return Promise.all(held.map(async ({ name, writtenAt }) => ({ name, writtenAt, ...await manifest(at, name) })));
   }
 
+  // The next point does not exist yet, but conversations exported since the newest one already rely on their files.
+  // The export doesn't send content again that is here, so its age says nothing.
+  async function filesSince(at, newest) {
+    const files = new Set();
+    for (const { path, writtenAt } of await entries(at, ["conversations"])) {
+      if (newest && (writtenAt < newest.writtenAt || newest.needs.has("conversations/" + basename(path)))) continue;
+      const { messages } = JSON.parse(await fs.promises.readFile(path, "utf8"));
+      for (const file of messages.flatMap(message => message.files)) if (file.sha256) files.add(file.sha256);
+    }
+    return files;
+  }
+
   async function read(ids, what, name) {
     const at = folders(ids);
     if (what === "point") return (await manifest(at, name)).value;
@@ -210,13 +225,14 @@ export function createBackupPoints(db, { backupRoots, libraryRoots, verify, lock
   // Content the export brought here itself, or that a permanent deletion left for it to remove.
   const own = (rootId, sha256) => sql.run`INSERT OR IGNORE INTO lib_backup_content VALUES (${rootId}, ${sha256})`;
 
-  // Whether a point still needs this content. If so, the export removes it once no point does.
+  // Whether a point or a conversation exported since still needs this content. If so, the export removes it later.
   async function keeps(libraryRootId, sha256) {
     const library = verify(libraryRoots.get(libraryRootId));
     for (const root of backupRoots.values()) {
       const backup = verify(root);
       if (dirname(backup.realPath) !== dirname(library.realPath)) continue;
-      if ((await pointsOf({ backup, library })).some(({ value, needs }) => value.library === basename(library.realPath) && needs.has("files/" + sha256))) {
+      const at = { backup, library }, points = await pointsOf(at);
+      if (points.some(({ needs }) => needs.has("files/" + sha256)) || (await filesSince(at, points.at(-1))).has(sha256)) {
         own(libraryRootId, sha256);
         return true;
       }
@@ -236,6 +252,7 @@ export function createBackupPoints(db, { backupRoots, libraryRoots, verify, lock
       };
       for (const { name } of points) if (!keep.includes(name)) await remove("points", name);
       const needed = new Set(points.filter(({ name }) => keep.includes(name)).flatMap(({ needs }) => [...needs]));
+      for (const sha of await filesSince(at, newest)) needed.add("files/" + sha);
       // Anything newer can belong to the next point.
       for (const { kind, name, writtenAt } of await entries(at, ["databases", "conversations", "files"])) {
         if (removed.length >= MAX_REMOVED) break;

@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { Worker } from "node:worker_threads";
 import { liveRef } from "../shared/seszat.mjs";
+import { CONTENT_KEYS } from "./backup-points.mjs";
 import { readBackup } from "./backup-read.mjs";
 
 const hour = 3_600_000, day = 24 * hour;
@@ -144,7 +145,10 @@ export function createBackup(dir, { storageHostId, rootId, libraryRootId }, { cl
       .map(({ hostId, rootId, ...row }) => ({ ...row, stored: { hostId, rootId } }));
     const files = [...rows("lib_files", `SELECT DISTINCT file.value->>'sha256' sha256 FROM lib_files f JOIN lib_messages m USING(seq),
         json_each(m.body,'$.files') file WHERE f.bytes IS NULL AND file.value->>'id'=f.id`),
-      ...["lib_revisions", "tet_job_files"].flatMap(table => rows(table, `SELECT DISTINCT bytes sha256 FROM ${table} WHERE typeof(bytes)='text'`))]
+      ...Object.entries(CONTENT_KEYS).flatMap(([table, key]) => [
+        ...rows(table, `SELECT DISTINCT bytes sha256 FROM ${table} WHERE typeof(bytes)='text'`),
+        // An earlier restore did not find these.
+        ...rows("lib_missing_content", `SELECT DISTINCT sha256 FROM lib_missing_content JOIN ${table} ON ${key}=key WHERE source='${table}' AND bytes IS NULL`)])]
       .map(row => row.sha256);
     const spaces = rows("lib_spaces", "SELECT id, seesOthers, visibleToOthers, archived FROM lib_spaces");
     const deleted = rows("lib_deleted_items", "SELECT id, spaceId, state, deletedAt FROM lib_deleted_items");
@@ -280,6 +284,14 @@ export function createBackup(dir, { storageHostId, rootId, libraryRootId }, { cl
     }
   }
 
+  // A restored home can lack the content of a result copy.
+  function jobFile(threadId, { eventId, id }) {
+    try { return conversation.jobFile(threadId, eventId, id); } catch (error) {
+      if (error.status === 404) return null;
+      throw error;
+    }
+  }
+
   async function exportThread(store, environmentId, row, spaceId, read) {
     const { id: threadId, title, createdAt, archived } = row;
     const { name, seesOthers, visibleToOthers } = lib.space(spaceId);
@@ -295,7 +307,7 @@ export function createBackup(dir, { storageHostId, rootId, libraryRootId }, { cl
     for (const message of messages) {
       for (const file of message.files) {
         const source = lib.fileHidden(environmentId, file.id) ? null : file.eventId && hosts.has(environmentId)
-          ? conversation.jobFile(threadId, file.eventId, file.id)
+          ? jobFile(threadId, file)
           : await read("backupFile", { threadId: file.threadId, messageId: message.id, fileId: file.id });
         delete file.eventId;
         delete file.threadId;

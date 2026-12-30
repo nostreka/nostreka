@@ -142,7 +142,7 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
   function jobFile(threadId, eventId, fileId, s) {
     if (hidden(s, threadId, eventId) || deleted(fileId)) available(null);
     const { id, name, mime, bytes, publishedHeight, version } = available(sql.get`SELECT * FROM tet_job_files
-      WHERE threadId=${threadId} AND eventId=${eventId} AND id=${fileId}`);
+      WHERE threadId=${threadId} AND eventId=${eventId} AND id=${fileId} AND bytes IS NOT NULL`);
     return { id, name, mime, ...noticeRef(threadId, eventId, { id }, s), ...(publishedHeight && { publishedHeight, version }), base64: Buffer.from(bytes).toString("base64") };
   }
   function isContact(ref) {

@@ -3435,6 +3435,8 @@ export function createSpaceFiles(db, options = {}) {
           const latestRow = revisions[revisions.length - 1];
           const latestData = JSON.parse(latestRow.data);
           if (latestData.fileRef || latestData.statement) { skipped++; continue; }
+          // A restore can lack a version's content. An empty file must not take its place.
+          if (revisions.some(row => row.bytes === null && JSON.parse(row.data).sha256)) { skipped++; continue; }
 
           const latestBytes = latestData.kind === "note"
             ? Buffer.from(latestData.text ?? "", "utf8")

@@ -61,7 +61,7 @@ export function createDeliveries(db, { rootId, lib, storage, resolve, rootOf = (
 
   // Access is asked again at every step. A lost one is an answer the computer can show, not an outage.
   function choose(caller, space) {
-    try { return resolve(caller, space); } catch (error) {
+    try { return (caller.resolve ?? resolve)(caller, space); } catch (error) {
       if ([403, 404].includes(error.status)) return null;
       throw error;
     }
@@ -135,7 +135,7 @@ export function createDeliveries(db, { rootId, lib, storage, resolve, rootOf = (
     const { hostId, rootId } = entry.stored;
     const input = JSON.stringify({ sha256: entry.sha256, size: entry.size });
     sql.run`INSERT INTO lib_deliveries(key, root, attachmentId, threadId, uploadId, digest, input, spaceId, hostId, rootId, state, createdAt, itemId, revisionId, version)
-      VALUES (${key}, ${rootOf(caller)}, ${attachmentId}, ${caller.threadId}, ${randomBytes(32).toString("base64url")}, ${digest}, ${input},
+      VALUES (${key}, ${(caller.rootOf ?? rootOf)(caller)}, ${attachmentId}, ${caller.threadId}, ${randomBytes(32).toString("base64url")}, ${digest}, ${input},
         ${entry.spaceId}, ${hostId}, ${rootId}, 'confirmed', ${new Date().toISOString()}, ${entry.id}, ${entry.revisionId}, ${entry.version})`;
     return confirmed(find(key), caller);
   }
@@ -174,7 +174,7 @@ export function createDeliveries(db, { rootId, lib, storage, resolve, rootOf = (
     if (!row) {
       const { storageHostId } = lib.spaceFiles.effectiveBinding(lib.space(spaceId));
       sql.run`INSERT INTO lib_deliveries(key, root, attachmentId, threadId, uploadId, digest, input, spaceId, hostId, rootId, createdAt)
-        VALUES (${key}, ${rootOf(caller)}, ${attachmentId}, ${caller.threadId}, ${randomBytes(32).toString("base64url")}, ${digest}, ${JSON.stringify(input)}, ${spaceId}, ${storageHostId}, ${rootId}, ${new Date().toISOString()})`;
+        VALUES (${key}, ${(caller.rootOf ?? rootOf)(caller)}, ${attachmentId}, ${caller.threadId}, ${randomBytes(32).toString("base64url")}, ${digest}, ${JSON.stringify(input)}, ${spaceId}, ${storageHostId}, ${rootId}, ${new Date().toISOString()})`;
       row = find(key);
     }
     const { uploadId, hostId } = row;
@@ -203,8 +203,10 @@ export function createDeliveries(db, { rootId, lib, storage, resolve, rootOf = (
   async function commit(caller, p) {
     const row = mine(caller, p);
     const input = JSON.parse(row.input);
-    const root = row.root ?? rootOf(caller);
-    const early = settled(row, caller) ?? target(caller, input, row.spaceId).refused;
+    const root = row.root ?? (caller.rootOf ?? rootOf)(caller);
+    const early = settled(row, caller)
+      ?? (row.attachmentId && lib.fileHidden(caller.environmentId, row.attachmentId) ? failed("deleted", "This file was deleted.") : null)
+      ?? target(caller, input, row.spaceId).refused;
     if (early) return early;
     const { stored, offset, damaged, full } = await delivered(row.hostId, client => client.libraryStore(row.uploadId));
     if (full) return full;
@@ -215,6 +217,7 @@ export function createDeliveries(db, { rootId, lib, storage, resolve, rootOf = (
       const fresh = find(row.key);
       const done = settled(fresh, caller);
       if (done) return done;
+      if (fresh.attachmentId && lib.fileHidden(caller.environmentId, fresh.attachmentId)) return failed("deleted", "This file was deleted.");
       const { refused, spaceId, current } = target(caller, input, row.spaceId);
       if (refused) return refused;
       let entry = current;
@@ -332,10 +335,11 @@ export function createDeliveries(db, { rootId, lib, storage, resolve, rootOf = (
       const { fileRef, ...rest } = file;
       return { ...rest, delivery: { operationId, state: "failed", reason: result.reason ?? "access" } };
     },
-    async call(p) {
+    async call(p, overrides) {
       if (typeof p.op !== "string" || !Object.hasOwn(operations, p.op)) fail(400, "Unknown delivery operation.");
       const caller = { op: p.op, environmentId: p.environmentId, threadId: p.threadId ?? null,
-        parentThreadId: p.parentThreadId ?? null, messageId: p.messageId ?? null, spaceId: p.spaceId ?? null };
+        parentThreadId: p.parentThreadId ?? null, messageId: p.messageId ?? null, spaceId: p.spaceId ?? null,
+        historyId: p.historyId, ...overrides };
       const answer = await operations[p.op](caller, p);
       if (["begin", "commit", "reuse", "cancel"].includes(p.op)) rememberFailure(caller, p, answer);
       return answer;

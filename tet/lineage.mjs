@@ -72,19 +72,42 @@ export async function loadThreads(hosts, refs) {
   if (failed) throw failed.reason;
 }
 
-export function sourceThread(hosts, ref, removed) {
+export function sourceThread(hosts, ref, removed, missing) {
   if (ref.source !== "seszat") return ref;
   let current = ref;
   const seen = new Set();
   for (;;) {
     const host = hosts.get(current.environmentId);
     // A client may reserve a brand-new thread before it exists on its host.
-    if (!known(host, current.threadId)) return current === ref ? undefined : null;
+    if (!known(host, current.threadId)) {
+      if (missing) return missing(current, host);
+      return current === ref ? undefined : null;
+    }
     const parent = host.lineage.parents.get(current.threadId);
     if (parent === false) return current;
     if (!parent || seen.has(parent) || removed?.(parent)) return null;
     seen.add(parent);
     current = parent;
+  }
+}
+
+// A known foreign or deleted thread ends the walk. An unknown ancestor may
+// simply be on a computer that is still reconnecting. Never guess its Space.
+export function historyRoot(hosts, ref) {
+  return sourceThread(hosts, ref, undefined, (_, host) => {
+    if (host && !granted(host)) return null;
+    fail(503, "Waiting for the source computer.");
+  });
+}
+
+export async function loadHistoryRoot(hosts, ref) {
+  const tried = new Set();
+  for (;;) {
+    let next;
+    sourceThread(hosts, ref, undefined, missing => { next = missing; });
+    if (!next || tried.has(next.environmentId)) return historyRoot(hosts, ref);
+    tried.add(next.environmentId);
+    await loadThreads(hosts, [next]);
   }
 }
 

@@ -546,6 +546,7 @@ test("deleting, restoring and purging an imported file applies to its archived m
     const listed = messages => messages.flatMap(message => message.files.map(file => file.name));
     assert.deepEqual(listed(w.lib.page("personal", ref).messages), names);
     assert.deepEqual(listed(w.lib.open("personal", ref).messages), names);
+    assert.equal(w.lib.search("personal", "m1.png", { thread: ref }).length, m1 ? 1 : 0);
     const [hit] = w.lib.search("personal", "Photo m1", { thread: ref });
     assert.deepEqual(listed([hit.message, ...hit.after]), names);
   };

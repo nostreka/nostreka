@@ -94,6 +94,17 @@ export function createDeliveries(db, { rootId, lib, storage, resolve, rootOf = (
     if (row.state !== "pending") return failed("cancelled", "This delivery was cancelled.");
   }
 
+  // An existing version still needs a receipt for this operation. The attachment and
+  // its source conversation count when the person later chooses what to delete.
+  function recordVersion(caller, key, digest, attachmentId, entry) {
+    const { hostId, rootId } = entry.stored;
+    const input = JSON.stringify({ sha256: entry.sha256, size: entry.size });
+    sql.run`INSERT INTO lib_deliveries(key, root, attachmentId, threadId, uploadId, digest, input, spaceId, hostId, rootId, state, createdAt, itemId, revisionId, version)
+      VALUES (${key}, ${(caller.rootOf ?? rootOf)(caller)}, ${attachmentId}, ${caller.threadId}, ${randomBytes(32).toString("base64url")}, ${digest}, ${input},
+        ${entry.spaceId}, ${hostId}, ${rootId}, 'confirmed', ${new Date().toISOString()}, ${entry.id}, ${entry.revisionId}, ${entry.version})`;
+    return confirmed(find(key), caller);
+  }
+
   async function begin(caller, p) {
     const key = keyOf(p);
     const { space, name, mime, size, sha256, itemId = null, baseRevisionId = null, attachmentId = null } = p;
@@ -114,7 +125,12 @@ export function createDeliveries(db, { rootId, lib, storage, resolve, rootOf = (
       // One attachment is one document, whichever way it was handed over first.
       const twin = sql.get`SELECT * FROM lib_deliveries WHERE attachmentId=${attachmentId} AND key->>0=${p.environmentId} AND key<>${key}
         AND state IN ('pending','confirmed') ORDER BY state LIMIT 1`;
-      if (twin?.state === "confirmed") return confirmed(twin, caller);
+      if (twin?.state === "confirmed") {
+        const receipt = confirmed(twin, caller);
+        if (receipt.state !== "confirmed") return receipt;
+        if (receipt.sha256 !== sha256 || receipt.size !== size) return failed("reused", "This attachment has different content.");
+        return recordVersion(caller, key, digest, attachmentId, lib.item(receipt.fileRef.spaceId, twin.itemId, twin.revisionId));
+      }
       if (twin) fail(503, "This file is already on its way.");
     }
     const chosen = row ? { id: row.spaceId } : choose(caller, space);

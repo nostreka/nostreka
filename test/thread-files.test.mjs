@@ -35,7 +35,8 @@ async function world(t) {
   for (const name of ["Library", "tet"]) fs.mkdirSync(join(dir, name));
   rows.home = [];
   rows.laptop = [thread("talk"), thread("child", { parentThreadId: "talk", relationshipToParent: "subagent", rootThreadId: "talk" }),
-    thread("grandchild", { parentThreadId: "child", relationshipToParent: "subagent", rootThreadId: "talk" }), thread("other")];
+    thread("grandchild", { parentThreadId: "child", relationshipToParent: "subagent", rootThreadId: "talk" }), thread("other"),
+    { ...thread("delegated"), delegatedFrom: { environmentId: "home", threadId: "parent" } }];
   const host = environmentId => ({ environmentId, name: environmentId, url: "http://127.0.0.1:1", auth: { type: "bearer", token: "x" } });
   const home = createHome(join(dir, "tet/tet.sqlite"), { owner: "local:home", homeEnvironmentId: "home", library: { rootId: "library" },
     libraryRoots: [{ id: "library", path: join(dir, "Library"), stagingDir: join(dir, "staging") }], hosts: [host("home"), host("laptop")] }, () => {});
@@ -201,4 +202,31 @@ test("Seszat hands over an attachment before deleting it and learns which ones t
   assert.deepEqual(await (await ask("")).json(), { removed: ["talk-1-pdf"] });
   assert.equal((await ask("", { method: "PUT", body: "x" })).status, 405);
   assert.equal(createHash("sha256").update("photo").digest("hex"), fs.readdirSync(join(w.dir, "Library/files"))[0]);
+});
+
+test("history waits for a remote parent at begin and commit and follows its Space", async t => {
+  const w = await world(t);
+  const space = await secret(w);
+  const parent = { ...w.ref("parent"), environmentId: "home" };
+  w.home.db.prepare("INSERT INTO lib_threads(key,spaceId) VALUES (?,?)").run(JSON.stringify(parent), space);
+  const bytes = Buffer.from("data");
+  const upload = (op, extra = {}) => w.call("spaceFilesDelivery", {
+    op, environmentId: "laptop", threadId: "delegated", operationId: "remote-parent",
+    historyId: "old-file", attachmentId: "old-file", name: "history.pdf", mime: "application/pdf",
+    size: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex"), ...extra,
+  });
+  await assert.rejects(upload("begin"), { status: 503 });
+  rows.home = [thread("parent")];
+  assert.equal((await upload("begin")).state, "pending");
+  await upload("chunk", { offset: 0, base64: bytes.toString("base64") });
+  rows.home = [];
+  await assert.rejects(w.call("threadFiles", { ref: parent }), { status: 404 });
+  await assert.rejects(upload("commit"), { status: 503 });
+  rows.home = [thread("parent")];
+  const receipt = await upload("commit");
+  assert.equal(receipt.fileRef.spaceId, space);
+  assert.deepEqual(await w.names(), []);
+  rows.home = [{ ...thread("parent"), ownerSubject: "another" }];
+  await assert.rejects(w.call("threadFiles", { ref: parent }), { status: 404 });
+  assert.equal((await upload("commit")).reason, "access");
 });

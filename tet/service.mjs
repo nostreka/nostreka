@@ -33,7 +33,7 @@ import { parallel } from "../shared/parallel.mjs";
 import { changedParts } from "../shared/parts.mjs";
 import { heldProjects } from "../shared/spaces.mjs";
 import { createLibrary, documentType, MAX_DESCRIPTION, OWNER, projectDocument, sees } from "./library.mjs";
-import { forkedFrom, listed, listThreads, loadThreads, ownsThread, sourceThread } from "./lineage.mjs";
+import { forkedFrom, historyRoot, loadHistoryRoot, listed, listThreads, loadThreads, ownsThread, sourceThread } from "./lineage.mjs";
 import { createEmbeddings } from "./embeddings.mjs";
 import { createMemory } from "./memory.mjs";
 import { createFollowUps } from "./schedules.mjs";
@@ -338,7 +338,7 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
       // current source again inside commit, including any removed ancestor.
       if (caller.historyId) {
         const ref = liveRef(environmentId, threadId);
-        if (!sourceThread(readers, ref)) return null;
+        if (!historyRoot(readers, ref)) return null;
         const id = lib.spaceOf(messageId ? { ...ref, messageId, fileId: caller.historyId } : ref);
         return id && (!space || space === id) ? lib.spaces().find(row => row.id === id) : null;
       }
@@ -1308,10 +1308,7 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
         if (!deliveries) fail(503, "Files from conversations are not kept here yet.");
         if (p.historyId && ["begin", "commit", "reuse"].includes(p.op)) {
           const ref = liveRef(p.environmentId, p.threadId);
-          if (!conversation.isContact(ref)) {
-            await loadThreads(readers, [ref]);
-            if (sourceThread(readers, ref) === undefined) fail(503, "Waiting for the source computer.");
-          }
+          if (!conversation.isContact(ref)) await loadHistoryRoot(readers, ref);
         }
         return deliveries.call(p);
       }

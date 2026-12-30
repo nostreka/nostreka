@@ -17,6 +17,8 @@ import { serveStorage, storageClient } from "../build/seszat/shared/storage-prot
 import { createStorageStore } from "../build/seszat/storage/store.mjs";
 import { createDeliveries } from "../build/seszat/tet/deliveries.mjs";
 import { createLibrary } from "../build/seszat/tet/library.mjs";
+import { createConversations } from "../build/seszat/tet/conversations.mjs";
+import { createHistoryBackfill } from "../build/seszat/tet/history-backfill.mjs";
 import { createHome } from "../build/seszat/tet/service.mjs";
 
 const tempRoot = fs.mkdtempSync(join(tmpdir(), "nostreka-deliveries-"));
@@ -123,6 +125,43 @@ function world(t, { fs: fsImpl, local = false } = {}) {
 }
 
 const bytesOf = async (w, { fileRef }) => w.deliveries.bytes(w.lib.item("personal", fileRef.itemId, fileRef.revisionId));
+
+for (const first of ["Tet", "worker"]) test(`HTML history stays one document when ${first} gets there first`, async t => {
+  const w = world(t, { local: true });
+  const conversation = createConversations(w.db, { lib: w.lib, home: { environmentId: "home" } });
+  const worker = { source: "seszat", environmentId: "laptop", threadId: thread };
+  w.lib.assign(worker, "personal");
+  w.db.exec("CREATE TABLE tet_matters(id TEXT PRIMARY KEY, spaceId TEXT, data TEXT)");
+  w.db.prepare("INSERT INTO tet_matters VALUES ('task','personal',?)").run(JSON.stringify({ work: { ref: worker } }));
+  const history = createHistoryBackfill(w.db, { homeEnvironmentId: "home", lib: w.lib, deliveries: w.deliveries });
+  const pages = [1, 2].map(version => {
+    const id = thread + "-11111111-2222-3333-4444-55555555555" + version + "-html";
+    const bytes = Buffer.from("body-" + version);
+    const name = "page-" + version + ".html";
+    conversation.storeFile("contact", "matter/task/" + version, {
+      id, name, mime: "text/html", publishedHeight: 300, version, base64: bytes.toString("base64"),
+    }, worker);
+    return { bytes, input: { history: "1", attachmentId: id, name, mime: "text/html" } };
+  });
+  if (first === "Tet") {
+    const { counts } = await history.runOnce();
+    assert.equal(counts.pending, 1);
+    assert.equal(w.rows().length, 1);
+  }
+  await w.capture("worker-1", pages[0].bytes, pages[0].input);
+  await w.settled("worker-1");
+  w.startOutbox();
+  const base = (await w.outbox.status("worker-1", me)).fileRef;
+  await w.capture("worker-2", pages[1].bytes, { ...pages[1].input, itemId: base.itemId, baseRevisionId: base.revisionId });
+  const updated = await w.settled("worker-2");
+  assert.equal((await history.runOnce()).counts.imported, 2);
+  assert.deepEqual(w.rows().map(row => [row.id, row.version]), [[base.itemId, 1], [base.itemId, 2]]);
+  w.hidden = true;
+  assert.equal((await w.outbox.status("worker-1", me)).reason, "access");
+  w.hidden = false;
+  w.deliveries.trash.remove("personal", { id: base.itemId, revisionId: updated.fileRef.revisionId });
+  assert.equal((await w.outbox.status("worker-1", me)).reason, "deleted");
+});
 
 test("history keeps the source on restart and checks again after storage accepts the bytes", async t => {
   const w = world(t);

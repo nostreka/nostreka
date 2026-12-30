@@ -480,14 +480,11 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
     return fileHidden(environmentId, attachmentId);
   }
   // Archived messages as they read now, without the files deleted from the library.
-  function readMessages(rows) {
-    const messages = rows.map(row => JSON.parse(row.body));
-    if (!messages.some(message => message.files.length)) return messages;
-    const hidden = new Set(hiddenFiles().map(file => file.fileId));
-    if (!hidden.size) return messages;
-    return messages.map(message => ({ ...message, files: message.files.filter(file =>
-      !hidden.has(archiveAttachment({ ...message.ref, fileId: file.id }).attachmentId)) }));
+  function visibleMessage(message) {
+    const files = message.files.filter(file => !originalHidden({ ...message.ref, fileId: file.id }));
+    return files.length === message.files.length ? message : { ...message, files };
   }
+  const readMessages = rows => rows.map(row => visibleMessage(JSON.parse(row.body)));
   const allowed = (s, target) => Boolean(valid(s) && target &&
     sql.get`SELECT 1 FROM lib_access WHERE reader=${s} AND source=${target}`);
 
@@ -1396,16 +1393,30 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
     const long = words.filter(word => [...word].length >= 3);
     const short = words.filter(word => [...word].length < 3);
     const match = [...long.length ? ['lib_search MATCH ?'] : [], ...short.map(() => 'instr(words,?)')].join(' AND ');
-    const rows = itemId ? [] : db.prepare(`SELECT t.info,t.spaceId,m.thread,m.body,m.position FROM lib_messages m
+    const rows = itemId ? [] : db.prepare(`SELECT t.info,t.spaceId,m.thread,m.body,m.position,m.seq FROM lib_messages m
       JOIN lib_threads t ON t.key=m.thread JOIN lib_search ON lib_search.rowid=m.seq
       WHERE t.spaceId IN (SELECT source FROM lib_access WHERE reader=?) AND (? IS NULL OR t.key=?)
-        AND ${match} ORDER BY m.body->>'createdAt' DESC LIMIT ?`)
-      .all(s, key, key, ...long.length ? [long.map(word => `"${word.replaceAll('"', '""')}"`).join(' ')] : [],
-        ...short, limit);
+        AND ${match} ORDER BY m.body->>'createdAt' DESC`)
+      .iterate(s, key, key, ...long.length ? [long.map(word => `"${word.replaceAll('"', '""')}"`).join(' ')] : [],
+        ...short);
     const matched = new Set();
     for (const row of rows) {
+      if (hits.length >= limit) break;
+      const original = JSON.parse(row.body);
+      const message = visibleMessage(original);
+      // A match in the original index can come entirely from a deleted attachment.
+      if (message !== original) {
+        const visible = [message.id, message.author, message.text];
+        for (const file of message.files) {
+          visible.push(file.id, file.name);
+          if (file.searchable === 'text') {
+            const rowFile = sql.get`SELECT bytes FROM lib_files WHERE seq=${row.seq} AND id=${file.id}`;
+            if (rowFile?.bytes) visible.push(Buffer.from(rowFile.bytes).toString('utf8'));
+          }
+        }
+        if (!contains(fold(visible.join('\n')))) continue;
+      }
       matched.add(row.thread);
-      const [message] = readMessages([row]);
       hits.push({ ...JSON.parse(row.info), spaceId: row.spaceId, ref: message.ref, message,
         createdAt: message.createdAt, ...passage(row.thread, row.position, before, after) });
     }

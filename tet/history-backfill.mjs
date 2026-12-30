@@ -4,6 +4,7 @@
 // and never scans ~/keep, fetches URLs, or rewrites historical messages.
 import { createHash } from "node:crypto";
 import { liveRef } from "../shared/seszat.mjs";
+import { archiveAttachment, jobSourceKey } from "./history-ids.mjs";
 import { EMPTY_SHA256 } from "./library-files.mjs";
 
 const CHUNK_BYTES = 2 * 1024 * 1024;
@@ -66,11 +67,10 @@ export function createHistoryBackfill(db, {
       const ref = JSON.parse(row.threadKey);
       const file = JSON.parse(row.fileJson);
       if (!file?.id) continue;
-      const sourceKey = sha256Hex(JSON.stringify(["archive", row.threadKey, row.messageId, file.id]));
-      const environmentId = `${ref.source}:${ref.environmentId}`;
-      const attachmentId = sourceKey;
       const msgRef = { ...ref, messageId: row.messageId };
       const fileRef = { ...msgRef, fileId: file.id };
+      const { environmentId, attachmentId } = archiveAttachment(fileRef);
+      const sourceKey = attachmentId;
       const hasChain = typeof file.fileId === "string" && file.fileId.length > 0 && Number.isSafeInteger(file.version) && file.version >= 1;
 
       items.push({
@@ -107,7 +107,7 @@ export function createHistoryBackfill(db, {
     // A worker copy keeps its original attachment identity. An integration can reuse
     // an image ID on every notice, so only the notice plus ID identifies that copy.
     const publications = hasTable("tet_job_publications");
-    for (const row of sql.all`SELECT threadId,eventId,id,name,mime,bytes IS NOT NULL hasBytes FROM tet_job_files ORDER BY rowid`) {
+    for (const row of sql.all`SELECT threadId,eventId,id,name,mime,version,bytes IS NOT NULL hasBytes FROM tet_job_files ORDER BY rowid`) {
       const { threadId, eventId, id } = row;
       const publication = publications && sql.get`SELECT publication FROM tet_job_publications
         WHERE threadId=${threadId} AND eventId=${eventId} AND id=${id}`;
@@ -121,7 +121,7 @@ export function createHistoryBackfill(db, {
       const rawId = id.replace(/^job-/, "");
       const contact = liveRef(homeEnvironmentId, threadId);
       const environmentId = work?.environmentId ?? homeEnvironmentId;
-      const sourceKey = sha256Hex(JSON.stringify(["job", threadId, eventId, id]));
+      const sourceKey = jobSourceKey(threadId, eventId, id);
       const attachmentId = notice ? sourceKey : rawId;
       const root = work?.threadId && work.environmentId ? liveRef(work.environmentId, work.threadId) : null;
       const exists = () => sql.get`SELECT 1 FROM tet_job_files WHERE threadId=${threadId} AND eventId=${eventId} AND id=${id}`;
@@ -130,8 +130,9 @@ export function createHistoryBackfill(db, {
         operationId: "backfill-" + sourceKey.slice(0, 40),
         threadId: work?.threadId ?? threadId, root: root && JSON.stringify(root),
         name: safeName(row.name), mime: safeMime(row.mime), missing: !row.hasBytes,
-        chainKey: root && meta?.documentId && meta.version ? JSON.stringify([root, meta.documentId]) : null,
-        chainVersion: meta?.version,
+        // A numbered copy knows its position but only the worker knows its actual
+        // predecessor, including any versions that were never forwarded to Tet.
+        needsWorker: !notice && (row.version > 1 || meta?.version > 1),
         resolveAccess() {
           if (!exists() || lib.fileHidden(environmentId, attachmentId) || lib.fileHidden(null, rawId)) return { deleted: true };
           if (!lib.spaceOf(contact)) return { denied: "access" };
@@ -195,7 +196,7 @@ export function createHistoryBackfill(db, {
     }
 
     // Lazy single-file byte read after access/deletion checks pass.
-    const bytes = item.missing ? null : item.readBytes(spaceId);
+    const bytes = item.missing || item.needsWorker ? null : item.readBytes(spaceId);
     if (!bytes) {
       // If bytes are absent locally (e.g. already delivered by Seszat), check if a confirmed twin exists.
       const twin = item.attachmentId && sql.get`SELECT itemId, revisionId, spaceId FROM lib_deliveries
@@ -204,6 +205,10 @@ export function createHistoryBackfill(db, {
         if (item.chainKey) chainHeads.set(item.chainKey, { itemId: twin.itemId, revisionId: twin.revisionId, spaceId: twin.spaceId });
         recordItem({ sourceKey: item.sourceKey, sourceKind: item.sourceKind, spaceId: twin.spaceId, state: "imported", itemId: twin.itemId, revisionId: twin.revisionId });
         return "imported";
+      }
+      if (item.needsWorker) {
+        recordItem({ sourceKey: item.sourceKey, sourceKind: item.sourceKind, spaceId, state: "pending", reason: "waiting_for_worker" });
+        return "pending";
       }
       recordItem({ sourceKey: item.sourceKey, sourceKind: item.sourceKind, spaceId, state: "unavailable", reason: "missing_source" });
       return "unavailable";

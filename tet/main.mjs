@@ -9,6 +9,7 @@ import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { fail } from "../shared/seszat.mjs";
 import { addonRoutes, isAddonRoute } from "../shared/addons.mjs";
+import { createDeliveryOutbox } from "../shared/delivery-outbox.mjs";
 import { createAgentFilesBackend, handleAgentFilesHttp, isPreferencesRoute } from "../shared/agent-files.mjs";
 import { credential } from "./credentials.mjs";
 import { grantDigest, openDevices, readConfig } from "./devices.mjs";
@@ -75,7 +76,7 @@ async function main(path) {
 
   async function call(method, spaceId, params, signal, ownerRequest = false) {
     if ([
-      "getGuidance", "editGuidance", "syncSnapshot", "agentEditGuidance", "tasksProxy", "spaceFilesResolve", "spaceFilesHomeOp",
+      "getGuidance", "editGuidance", "syncSnapshot", "agentEditGuidance", "tasksProxy", "spaceFilesResolve", "spaceFilesHomeOp", "spaceFilesDelivery",
       "integrationsFind", "integrationsCall", "integrationsTransfer", "agentListSpaces", "agentSpaceStatus", "agentContextAccess", "agentLookupContext", "agentSpaceReport", "agentEditSpace", "agentMoveToSpace", "agentHandOverPull", "agentClaimPull", "agentPullStatus", "agentRecordReview", "agentReadModelPolicy", "agentEditModelPolicy", "recordFrictionReport", "agentNextReports", "agentAssessReport", "agentDocumentSource", "placeThread", "addonState", "seszatPreferences", "undoGuidance", "resolveGuidanceProposal",
       "importRepoSource", "removeRepoSource", "listGitSources", "attachGitSource", "updateGitSourceScope", "refreshGitSource", "detachGitSource",
     ].includes(method) && !ownerRequest) {
@@ -96,7 +97,7 @@ async function main(path) {
   const owner = new DatabaseSync(database + ".lock", { timeout: 0 });
   owner.exec("BEGIN EXCLUSIVE");
 
-  let home, tasksDaemon, localTasksFile, stopManaged;
+  let home, tasksDaemon, localTasksFile, stopManaged, outbox;
   const servers = [];
   let closing;
   async function close() {
@@ -108,6 +109,7 @@ async function main(path) {
         server.closeAllConnections();
       }
       changed();
+      outbox?.close();
       await stopManaged?.();
       if (home) await home.close();
       if (tasksDaemon) await tasksDaemon.close();
@@ -316,7 +318,12 @@ async function main(path) {
       const callHome = (method, params, signal = new AbortController().signal) =>
         call(method, "personal", { ...params, environmentId: home.homeEnvironmentId }, signal, true);
       const resolveSpace = ({ signal, ...params }) => callHome("spaceFilesResolve", params, signal);
+      const storageAt = (hostId, run) => home.workHosts.storage.call(hostId, run);
+      outbox = createDeliveryOutbox({ dir: join(tetDir, "deliveries"), storage: storageAt,
+        home: (params, signal) => callHome("spaceFilesDelivery", params, signal) });
       const localFilesBackend = createAgentFilesBackend({
+        deliveries: outbox,
+        storage: storageAt,
         resolveSpace,
         listSpaces: resolveSpace,
         getRemoteStorage(hostId) {
@@ -382,6 +389,7 @@ async function main(path) {
     }
 
     home.start();
+    void outbox?.wake();
     process.once("SIGTERM", close);
     process.once("SIGINT", close);
     console.log("Tet is listening.");

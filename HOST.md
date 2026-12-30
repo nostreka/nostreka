@@ -963,6 +963,40 @@ All IDs are nonempty strings. A record may also identify a project with `project
 - For a legacy `attachment` or `html`, use `"legacy:" + JSON.stringify([spaceId, origin, legacyId])` as the item ID. The attachment ID identifies the revision. Only an explicit HTML chain supplies a shared file ID. Tet removes its cache prefix `job-` for identity and scopes repeated integration image IDs by event. Retain the old ID for byte reads.
 - Absent, malformed and unknown versions fall back to the original record. Older readers can ignore the extra field. The possible delivery states are `unknown`, `pending`, `confirmed` and `failed`. Legacy records always map to `unknown`. Read support alone neither enables publication nor establishes durable storage.
 
+### Keep files from conversations
+
+Off by default. Once enabled, a file handed over on a computer becomes a numbered version that no longer depends on that computer. Before enabling it, check the capacity, a restore and the backup of the new folder. The [backup](#back-up-and-restore-a-tet-home) of a Tet home contains the catalog of these versions without their content.
+
+Declare a private folder on each storage host under `libraryRoots`, with staging on the same filesystem. It must lie outside every Space folder and backup root. Earlier versions ignore the list.
+
+```json
+{ "libraryRoots": [{ "id": "library", "path": "/data/library", "stagingDir": "/data/.library-staging", "mountPath": "/data" }] }
+```
+
+Then name that root in the home's private configuration and restart the home. A home that stores files itself also needs `libraryRoots` there. The home's storage grant needs the Tet home mark described under the backup.
+
+```json
+{ "library": { "rootId": "library" } }
+```
+
+- The computer first keeps its own copy in `userdata/secrets/deliveries` and answers `pending`. It holds that copy through restarts and outages until the home answers `confirmed`. A failed delivery keeps it until somebody retries or cancels.
+- The home opens an upload for one exact file on the Space's storage host. The computer sends the bytes there directly, using its own storage grant. An interrupted transfer continues where it stopped.
+- The storage host verifies the content and writes it to disk under its SHA-256. The home then checks access, deletion, the base version and the operation ID again, and allocates the version in the same transaction.
+- Repeating an operation returns its own version, or `deleted` or `access` once it is gone for that conversation. A stale base returns `conflict` with the current revision and changes nothing.
+- Nothing is removed because of its age. A cancelled delivery loses its unfinished upload. Stored content stays, even when no version refers to it.
+
+A computer's files bridge offers this to its host. Only the conversation that handed a file over can see, retry or cancel its delivery. Name it in `X-Seszat-Thread-Id`. `GET /files/deliveries` tells whether the home keeps files.
+
+| Request | Effect |
+| --- | --- |
+| `PUT /files/deliveries/<operation ID>?name=&mime=` | Hands over the body as a new document. Add `space` for another Space, or `itemId` with `baseRevisionId` for a new version. |
+| `GET /files/deliveries/<operation ID>` | `pending`, with the `reason` `storage_full` while a disk is full, `failed` with a `reason`, or `confirmed` with `version` and [`fileRef`](#file-references-on-reads). The home answers for a confirmed one, so the request fails while it is away. |
+| `POST /files/deliveries/<operation ID>/retry` | Tries a failed delivery again |
+| `DELETE /files/deliveries/<operation ID>` | Cancels an unconfirmed delivery and drops the copy |
+| `GET /files/content?itemId=&revisionId=` | Streams one exact version and breaks off before the end if its content is damaged |
+
+To stop, remove `library` and keep `libraryRoots`. New files are refused and waiting ones stay on their computers. Confirmed versions stay in the catalog, but opening them needs the setting again.
+
 ### Ideas from Tet
 
 Tet offers ideas in Personal. To choose other Spaces, list them in the home configuration with their actual Space IDs. The list replaces the default. An empty list leaves no Space for ideas and hides the switch.

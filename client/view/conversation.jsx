@@ -6,7 +6,7 @@ import { ArrowDown, ArrowLeft, ChevronDown, Ellipsis, Eye, Files, Folder, Layers
 import { makeWorkspaceFileDropHandlers } from "../t3/workspaceFileDrop";
 import { useTimelineFollow } from "../t3/useTimelineFollow";
 import { date, flash, hostError, report, request, run, sendLater, t } from "./ui.js";
-import { currentSpace, notifications, onlySpaces } from "./spaces.js";
+import { chooseThreadProject, currentSpace, notifications, onlySpaces } from "./spaces.js";
 import { spaceLabel } from "./integration.js";
 import { withGuidance } from "./guidance-data.js";
 import { BackgroundCommands } from "./background-commands.jsx";
@@ -69,6 +69,8 @@ function Header({ state, details, select, canDetail, preview, toggle, focus, pan
     details && state.readOnly && state.model,
     state.archived && t("Archived", "Archiwum")].filter(Boolean).join(" · ");
   const space = !tet && state.threadId && (state.libraryAvailable || !!state.spaceMove) && currentSpace(state);
+  const assignedProject = !tet && state.projectsVersion === 1 && space && state.spaceProjectId
+    ? state.spaces?.find(s => s.id === state.spaceProjectId && s.parentId === space.id) : null;
   // Beside no other Space it is named only on a narrow page, like on the phone.
   const lone = !!space && !space.archived && onlySpaces(state.spaceMove?.spaces ?? state.spaces).filter(s => !s.archived).length < 2;
   const busy = state.running || state.requests.length > 0;
@@ -114,6 +116,11 @@ function Header({ state, details, select, canDetail, preview, toggle, focus, pan
           disabled={offline}
           onClick={e => run(e.currentTarget, () => request("openSpace", { spaceId: space.id }))}>
           <Layers /><span className="truncate">{spaceLabel(space, t)}</span>
+        </button>}
+        {!lost && assignedProject && <button className="thread-space" title={t("Change project: ", "Zmień projekt: ") + assignedProject.name}
+          disabled={offline || state.readOnly || !!state.parentThreadId}
+          onClick={() => chooseThreadProject(state)}>
+          <Folder /><span className="truncate">{assignedProject.name}</span>
         </button>}
         {!lost && (space || (tet && state.libraryAvailable)) && !tetPopover && <button className="thread-files" title={t("Files of this Space", "Pliki tego Space")}
           aria-label={t("Files", "Pliki")} disabled={offline || state.homeOffline}

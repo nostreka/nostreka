@@ -3,7 +3,7 @@ import { button, confirm, dialog, el, field, notice, request, t } from "./ui.js"
 import { moveTitle, moveBlock, openHandoff } from "./request-cards.jsx";
 import { memoryTitle, showMemory } from "./memory.js";
 import { guidanceAction } from "./guidance.js";
-import { chooseSpace, onlySpaces, showReminders } from "./spaces.js";
+import { chooseSpace, chooseThreadProject, onlySpaces, showReminders } from "./spaces.js";
 
 export const connectProvider = t("Connect a provider", "Połącz dostawcę");
 
@@ -195,6 +195,9 @@ export function menu(state, focus, more = []) {
       if (tet && state.workHosts?.length) add(t("Start a task in a thread", "Zacznij zadanie w wątku"), "add", () => task(t("New task", "Nowe zadanie"), t("Start task", "Zacznij"), "startWork", null, state.workHosts));
       if (!threadMenu && !tet && !(state.threadId && state.parentThreadId)) {
         add(!state.threadId ? t("Choose or create a Space", "Wybierz lub utwórz Space") : t("Move to…", "Przenieś do…"), "spaces", () => chooseSpace(state));
+      }
+      if (!tet && !state.parentThreadId && state.projectsVersion === 1) {
+        add(state.spaceProjectId ? t("Change project…", "Zmień projekt…") : t("Continue as a project…", "Kontynuuj jako projekt…"), "folder", () => chooseThreadProject(state));
       }
     }
   } else if (!threadMenu && state.spaceMove && !tet && !state.offline && !state.readOnly && !state.parentThreadId &&

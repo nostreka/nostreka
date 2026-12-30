@@ -1813,7 +1813,7 @@ async function sendFromSpace(active, { method, params, operationId }) {
   const call = async id => (await post("call", { id, method, params, operationId }, signal)).value;
   if (method === "send") return call(active.starter);
   const environmentId = (method === "sendOutcome" ? params : params.repeat)?.ref.environmentId ?? active.startOn;
-  const route = { environmentId, spaceId: holder(active.pending?.spaceId ?? active.route.spaceId) };
+  const route = { environmentId, spaceId: holder(active.pending?.spaceId ?? active.route.spaceId), ...(active.startProject && { spaceProjectId: active.startProject }) };
   portal?.target(route);
   const { value } = await post("open", { ...route, starts: true, ...modes(environmentId) }, signal);
   let kept = false;
@@ -1839,12 +1839,13 @@ function recover(active) {
 }
 
 // Starts a thread with exactly this text. The draft of a new thread in this Space stays as it is.
-async function startThread(environmentId, text, spaceId) {
+async function startThread(environmentId, text, spaceId, spaceProjectId = null) {
   const active = view;
   if (starting.has(active.draft)) throw uncertain();
   starting.add(active.draft);
   active.startOn = environmentId;
   active.startIn = spaceId;
+  active.startProject = spaceProjectId;
   showField();
   const earlier = active.pending?.checkpoint ? active.pending : null;
   let sent;
@@ -3172,9 +3173,11 @@ bind(async (method, params) => {
     case "startThread": {
       // An unconfirmed text goes out again to the same computer and Space, which accepts it once.
       const { checkpoint, edited, spaceId } = active.pending ?? {};
-      if (checkpoint && !edited) return startThread(checkpoint.ref.environmentId, params.text, spaceId ?? active.route.spaceId);
+      const resolvedSpace = current.all ? params.spaceId : active.route.spaceId;
+      const spaceProjectId = params.spaceProjectId ?? (nav.spaces.find(s => s.id === resolvedSpace)?.parentId ? resolvedSpace : null);
+      if (checkpoint && !edited) return startThread(checkpoint.ref.environmentId, params.text, spaceId ?? active.route.spaceId, spaceProjectId);
       const chosen = current.all ? params.spaceId : active.route.spaceId;
-      await newConversation(chosen, environmentId => startThread(environmentId, params.text, chosen));
+      await newConversation(chosen, environmentId => startThread(environmentId, params.text, chosen, spaceProjectId));
       return;
     }
     case "openHandoff": {

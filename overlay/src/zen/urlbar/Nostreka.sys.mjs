@@ -1546,7 +1546,7 @@ async function handle(entry, method, params, current = () => valid(entry)) {
       saveDraft(entry, { text: String(params.text || ""), spaceId: params.spaceId });
       return showField(view);
     }
-    if (method === "startThread" && view.mode === "space") return startThread(win, tab, view, params.text, view.all ? params.spaceId : spaceId);
+    if (method === "startThread" && view.mode === "space") return startThread(win, tab, view, params.text, view.all ? params.spaceId : spaceId, params.spaceProjectId ?? null);
     if (method === "peekThreads" && view.mode === "space") {
       const { environmentId, threadIds } = params;
       const shown = new Set(activity(entry).threads.filter(row => row.environmentId === environmentId).map(row => row.threadId));
@@ -2175,8 +2175,9 @@ async function listedThread(win, owner, threadId, spaceId, method, params) {
 
 // Starts a thread with exactly this text. The Space keeps the text and its pending message until the computer has it,
 // and no other draft changes.
-async function startThread(win, tab, view, text, spaceId) {
+async function startThread(win, tab, view, text, spaceId, spaceProjectId = null) {
   if (!listedSpace(spaceId)) throw new Error("Space unavailable");
+  const resolvedProjectId = spaceProjectId ?? (listedSpace(spaceId)?.parentId ? spaceId : null);
   const field = spaceField(view), id = key(field);
   if (sendingFields.has(id)) throw Object.assign(new Error("This view cannot send now."), { userSafe: true, status: 409 });
   const earlier = fieldPending(field);
@@ -2192,7 +2193,7 @@ async function startThread(win, tab, view, text, spaceId) {
   sendingFields.set(id, text);
   showField(field);
   try {
-    ref = await offScreen(win, { environmentId, projectId: again ? again.projectId : projectFor(owner)?.id ?? null, spaceId: again?.spaceId ?? holder(spaceId),
+    ref = await offScreen(win, { environmentId, projectId: again ? again.projectId : projectFor(owner)?.id ?? null, spaceId: again?.spaceId ?? holder(spaceId), spaceProjectId: resolvedProjectId,
       choice: again?.choice ?? null, chatModes: choices("chatModes"), autoTiers: choices("autoTiers"), pending: again }, async id => {
       // It may have arrived although the reply was lost.
       const arrived = again && await broker("call", { id, method: "sendOutcome", params: again });

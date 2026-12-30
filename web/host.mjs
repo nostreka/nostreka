@@ -316,7 +316,7 @@ export function connect({ hosts, tet, storageHosts, standaloneLibrary, remote = 
     const waiting = thread?.workState == null ? thread?.pendingRuntimeRequest : thread.workState === "waiting";
     const inbox = { contact, unread: catalog?.unread ?? 0, notices: catalog?.notices, waitingJobs: catalog?.waitingJobs,
       integrationActions: catalog?.integrationActions?.filter(a => a.origin),
-      integrationSignIns: catalog?.integrationSignIns, fileDeliveryVersion: catalog?.fileDeliveryVersion, lookupOff: catalog?.lookupOff,
+      integrationSignIns: catalog?.integrationSignIns, fileDeliveryVersion: catalog?.fileDeliveryVersion, projectsVersion: catalog?.projectsVersion, lookupOff: catalog?.lookupOff,
       taskLinks: catalog?.taskLinks, decisions: catalog?.decisions, decisionsPartial: catalog?.decisionsPartial,
       contactWaiting: waiting ?? catalog?.contactWaiting, contactPresence: catalog?.contactPresence };
     if (homeOnly) return { environments: [], threads: [], home: !!catalog, homeId: catalog?.homeEnvironmentId, ...inbox,
@@ -602,7 +602,7 @@ export function connect({ hosts, tet, storageHosts, standaloneLibrary, remote = 
       case "spaceFilesUploadCommit": case "spaceFilesUploadAbort":
       case "spaceFilesUndoList": case "spaceFilesUndoRead": case "spaceFilesUndoRestore":
       case "steerWork": case "stopWork": case "watch": case "pause": case "resume": case "cancel":
-      case "helper": case "readNotification": case "createSpace": case "editSpace": case "spaceDeletePreview": case "deleteSpace":
+      case "helper": case "readNotification": case "createSpace": case "createProject": case "setThreadProject": case "previewProjectMove": case "editSpace": case "spaceDeletePreview": case "deleteSpace":
       case "previewMove": case "move": case "moveSaved": case "saveFile": case "saveNote": case "undoSave":
         return call(method, params);
       default: fail(400, "Unknown conversation action.");

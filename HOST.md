@@ -1016,6 +1016,16 @@ Set `"documentSearch": true` in the home's private configuration and restart the
 - With a query the answer has `content`: `files` counts the versions of PDF and Word documents in reach and `searched` those whose text was searched. The rest are `pending`, `withoutText` (probably scans), `unreadable` (damaged or protected with a password), `tooLarge` (over 20 MiB), `cloudOnly` or `queryTooShort`. Any of these sets `incomplete` and adds a gap with the source `content`. `blankPages` counts pages without text in searched files and does not.
 - Files that are only in the cloud are never downloaded for this. The text of a changed, deleted or hidden document stops matching at once. The home removes it from the file on its next pass.
 
+##### Optional projects for conversations
+
+Set `"projects": true` in the home's private configuration and restart the home to enable optional repository-free projects and persistent project assignment on threads. It is off by default; before it is enabled no `projectId` column is added to `lib_threads` and existing behavior is unchanged.
+
+- When enabled, `catalog` advertises `projectsVersion: 1`, and thread `assignments` and `history` include optional `projectId` entries.
+- `createProject({ name, parentId?, description? })` creates a repository-free project in the chosen Space (preserving spaces and Unicode/Polish characters).
+- `setThreadProject({ ref, projectId })` assigns, changes, or detaches (`null`) a project on a conversation in its current Space without moving the conversation, changing `placedBy`, copying history, or uploading files to a synced folder. Tet's single conversation is refused.
+- `previewProjectMove({ id, parentId })` previews access changes (`readers`), moving threads, and `detachedThreads` before moving a project between Spaces; pass its `preview` digest to `editSpace` to recheck at commit.
+- On startup and after every move, the home clears any `projectId` whose project no longer belongs to the thread's Space, including after changes made by an older release.
+
 Once the home keeps deliveries, the owner's devices can correct their history. `fileHistory({ id, revisionId? })` returns the current revision, numbered versions and corrections with `canUndo`. Each change takes a fresh `operationId` (8 to 128 letters, digits, underscores or hyphens). Reuse it for retries.
 
 | Method | Effect |

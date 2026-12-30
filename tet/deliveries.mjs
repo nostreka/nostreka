@@ -91,7 +91,16 @@ export function createDeliveries(db, { rootId, lib, storage, resolve, rootOf = (
     if (!entry) return failed("deleted", "This version was deleted.");
     if (!reach(caller, entry.spaceId)) return noAccess();
     const { name, mime, size, sha256, version } = entry;
-    return { state: "confirmed", ...lib.reference(entry), version, name, mime, size, sha256 };
+    const ref = lib.reference(entry);
+    let projectId = null;
+    if (row.root) {
+      try {
+        const rootRef = JSON.parse(row.root);
+        const assigned = lib.projectOf?.(rootRef);
+        if (assigned && lib.space(assigned).parentId === entry.spaceId) projectId = assigned;
+      } catch { /* ignore */ }
+    }
+    return { state: "confirmed", ...ref, ...(projectId && { fileRef: { ...ref.fileRef, projectId } }), version, name, mime, size, sha256 };
   }
 
   function settled(row, caller) {

@@ -6,7 +6,7 @@ import { allSpaces, heldSpaces, pageLost, pageNeed, pageSite, threadKey, threadL
 import { details } from "./project.js";
 import { spaceFiles } from "./space-files.js";
 import { spaceTopics } from "./space-topics.js";
-import { currentSpace } from "./spaces.js";
+import { currentSpace, newProjectDialog } from "./spaces.js";
 import { storageView } from "./storage.js";
 import { stageMark, taskBoard } from "./task-board.js";
 import { createTask } from "./task-create.js";
@@ -180,7 +180,7 @@ export function spacePage(main) {
     starting = true;
     drawField();
     // The shell clears the draft once the computer has the text. A lost reply is told by the note.
-    try { await request("startThread", { spaceId: all ? target.value : space.id, text }); }
+    try { await request("startThread", { spaceId: all ? target.value : space.id, ...(isProject && { spaceProjectId: space.id }), text }); }
     catch (error) { if (!state.unconfirmed) throw error; }
     finally {
       starting = false;
@@ -548,6 +548,7 @@ export function spacePage(main) {
   // An unconfirmed text in the field keeps the thread it is meant for, so nothing else may start from here.
   const canStart = () => !space.parentId && !starting && !sending && !state.unconfirmed;
   const handOver = ({ project, ref, title }) => request("startThread", { spaceId: holderOf(project ?? space.id),
+    ...((project ?? (isProject ? space.id : null)) && { spaceProjectId: project ?? space.id }),
     text: t("Take on the task ", "Zajmij się zadaniem ") + `${state.spaces.find(s => s.id === project)?.kataProject}#${ref}: ${title}` });
 
   const segments = tabs.map(([key, label]) => {
@@ -657,11 +658,14 @@ export function spacePage(main) {
   const projectRows = keyed(projectRow), quietRows = keyed(projectRow);
   const quietLabel = el("summary", "");
   const quiet = el("details", "", quietLabel, quietRows.list);
-  projects.node.append(projectRows.list, quiet);
+  const newProjectButton = button(t("New project", "Nowy projekt"), () => newProjectDialog(state, space.id), "space-more", "add");
+  projects.node.append(projectRows.list, quiet, newProjectButton);
   function drawProjects() {
     // On the page of all Spaces the line of each one leads to its projects.
     const inside = isProject || all ? [] : state.spaces.filter(s => s.parentId === space.id);
-    projects.node.hidden = !inside.length;
+    const canCreateProject = !isProject && !all && !space.archived && state.projectsVersion === 1;
+    newProjectButton.hidden = !canCreateProject;
+    projects.node.hidden = !inside.length && !canCreateProject;
     const counts = new Map(tasks?.projects.map(row => [row.id, row.open]));
     const active = new Set(state.activeProjects);
     // Quiet are the ones without open tasks. Before the tasks arrive, the ones no thread or decision touches.

@@ -215,8 +215,32 @@ function edit(state, space, afterCreate) {
     const params = { name: name.value.trim(), description: description.value.trim(), ...switches() };
     if (!params.name) throw new Error(t("Enter a Space name.", "Podaj nazwę Space."));
     // A project in a Space follows its switches and refuses its own.
-    if (holder?.value) await request("editSpace", { id: space.id, description: params.description, parentId: holder.value });
-    else if (space) await request("editSpace", { id: space.id, ...params });
+    if (holder?.value) {
+      let preview;
+      if (holder.value !== space.parentId) {
+        const plan = await request("previewProjectMove", { id: space.id, parentId: holder.value });
+        preview = plan.preview;
+        if (plan.readers?.length || plan.detachedThreads > 0) {
+          const lines = [];
+          if (plan.readers?.length) {
+            lines.push(el("p", "warning", t("New access: ", "Nowy dostęp: ") + plan.readers.join(", ")));
+          }
+          if (plan.detachedThreads > 0) {
+            lines.push(el("p", "muted", t(
+              `${plan.detachedThreads} manually placed thread(s) will stay in the current Space and detach from this project.`,
+              `Wątki pozostające w obecnym Space zostaną odpięte od projektu: ${plan.detachedThreads}.`,
+            )));
+          }
+          const ok = await new Promise(resolve => {
+            const dlg = confirm(t("Move project to another Space?", "Przenieść projekt do innego Space?"), lines,
+              t("Move project", "Przenieś projekt"), () => resolve(true));
+            dlg.addEventListener("close", () => resolve(false), { once: true });
+          });
+          if (!ok) return;
+        }
+      }
+      await request("editSpace", { id: space.id, description: params.description, parentId: holder.value, ...(preview && { preview }) });
+    } else if (space) await request("editSpace", { id: space.id, ...params });
     else {
       const created = await (afterCreate ? requestMove : request)("createSpace", params);
       if (afterCreate) await afterCreate(created);
@@ -227,6 +251,56 @@ function edit(state, space, afterCreate) {
       box.close();
       deleteSpaceFlow(space);
     }, "danger"));
+  }
+}
+
+export function newProjectDialog(state, spaceId, onCreated) {
+  const space = state.spaces.find(s => s.id === spaceId);
+  const name = field(t("Project name", "Nazwa projektu"), false, "");
+  const hint = el("small", "muted", t(
+    "A project keeps conversations, files and decisions about one subject together. Files here are available to agents who have access to this Space.",
+    "Projekt zbiera razem rozmowy, pliki i ustalenia na jeden temat. Pliki tutaj są dostępne dla agentów mających dostęp do tego Space.",
+  ));
+  confirm(t("New project", "Nowy projekt") + (space ? ` · ${spaceLabel(space, t)}` : ""), [name, hint], t("Create", "Utwórz"), async () => {
+    const trimmed = name.value.trim();
+    if (!trimmed) throw new Error(t("Enter a project name.", "Podaj nazwę projektu."));
+    const created = await request("createProject", { name: trimmed, parentId: spaceId });
+    if (onCreated) await onCreated(created);
+  });
+}
+
+export function chooseThreadProject(state) {
+  const space = currentSpace(state);
+  if (!space) return;
+  const projects = state.spaces.filter(s => s.parentId === space.id && !s.archived)
+    .sort((a, b) => a.name.localeCompare(b.name));
+  const currentId = state.spaceProjectId ?? null;
+  const choices = el("div", "choices");
+  const box = dialog(currentId ? t("Change project", "Zmień projekt") : t("Continue as a project", "Kontynuuj jako projekt"),
+    el("p", "muted", t(
+      "Choose an existing project in this Space or create a new one. Your conversation stays in this Space and no files are copied.",
+      "Wybierz istniejący projekt w tym Space lub utwórz nowy. Rozmowa zostaje w tym Space i żadne pliki nie są kopiowane.",
+    )),
+    choices);
+  for (const project of projects) {
+    const row = button(project.name + (project.id === currentId ? t(" · Current", " · Obecny") : ""), async () => {
+      if (project.id !== currentId) await request("setThreadProject", { projectId: project.id });
+      box.close();
+    }, "choice", "folder");
+    if (project.id === currentId) row.disabled = true;
+    choices.append(row);
+  }
+  choices.append(button(t("New project…", "Nowy projekt…"), () => {
+    box.close();
+    newProjectDialog(state, space.id, async created => {
+      await request("setThreadProject", { projectId: created.id });
+    });
+  }, "choice", "add"));
+  if (currentId) {
+    choices.append(button(t("Remove from project", "Odepnij projekt"), async () => {
+      await request("setThreadProject", { projectId: null });
+      box.close();
+    }, "choice"));
   }
 }
 
@@ -257,6 +331,7 @@ function reachLines(plan, name) {
       { text: t("No other Space gains access", "Żaden inny Space nie zyska dostępu") },
     unavailable.length && line(t("The thread loses access to: ", "Wątek straci dostęp do: "),
       t("Saved items the thread loses access to: ", "Zapisane rzeczy, do których wątek straci dostęp: "), unavailable),
+    plan.clearsProject && { text: t("Detaches project: ", "Odepnie projekt: ") + plan.clearsProject },
     matter && { text: matter, warning: !plan.matter.continues },
   ].filter(Boolean);
 }

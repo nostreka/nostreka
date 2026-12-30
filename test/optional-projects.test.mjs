@@ -1,0 +1,225 @@
+// SPDX-License-Identifier: MPL-2.0
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import fs from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import test from "node:test";
+import { createCatalog } from "../build/seszat/tet/catalog.mjs";
+import { createDeliveries } from "../build/seszat/tet/deliveries.mjs";
+import { createFileSearch } from "../build/seszat/tet/file-search.mjs";
+import { createLibrary } from "../build/seszat/tet/library.mjs";
+
+const thread = (threadId, environmentId = "work") => ({ source: "seszat", environmentId, threadId });
+
+test("before projects are enabled, no schema migration runs on lib_threads and normal threads still work", () => {
+  const db = new DatabaseSync(":memory:");
+  const lib = createLibrary(db);
+  const cols = db.prepare("PRAGMA table_info(lib_threads)").all().map(c => c.name);
+  assert.equal(cols.includes("projectId"), false);
+
+  lib.assign(thread("t-1"), "personal");
+  assert.equal(lib.spaceOf(thread("t-1")), "personal");
+  assert.equal(lib.projectOf(thread("t-1")), null);
+  assert.throws(() => lib.setThreadProject(thread("t-1"), "proj-1"), { status: 503 });
+});
+
+test("repository-free projects with Polish names, persistent assignment independent of placedBy, change and detach", () => {
+  const db = new DatabaseSync(":memory:");
+  const lib = createLibrary(db, ref => ref, { projects: true });
+
+  const wiata = lib.createProject({ name: "Budowa wiaty — żółć i gęślą jaźń", parentId: "personal" });
+  const dach = lib.createProject({ name: "Dachówka i rynny", parentId: "personal" });
+  assert.equal(wiata.parentId, "personal");
+  assert.equal(wiata.name, "Budowa wiaty — żółć i gęślą jaźń");
+  assert.equal(wiata.seesOthers, true);
+  assert.equal(wiata.visibleToOthers, true);
+
+  const workSpace = lib.createSpace({ name: "Praca", seesOthers: true, visibleToOthers: false });
+  const workProj = lib.createProject({ name: "Projekt w Pracy", parentId: workSpace.id });
+  assert.equal(workProj.visibleToOthers, false);
+
+  // Thread in Personal with placedBy = null stays in Personal, placedBy remains null.
+  const t1 = thread("t-polish");
+  lib.setThreadProject(t1, wiata.id);
+  assert.equal(lib.spaceOf(t1), "personal");
+  assert.equal(lib.projectOf(t1), wiata.id);
+  const row1 = db.prepare("SELECT spaceId, placedBy, projectId FROM lib_threads WHERE key=?").get(JSON.stringify(t1));
+  assert.equal(row1.spaceId, "personal");
+  assert.equal(row1.placedBy, null);
+  assert.equal(row1.projectId, wiata.id);
+  // Assigning a project stops auto-routing from moving the thread out of Personal.
+  assert.equal(lib.unplaced(t1), false);
+
+  // Cannot assign a project from another Space.
+  assert.throws(() => lib.setThreadProject(t1, workProj.id), { status: 409 });
+
+  // Change project in the same Space and then detach; placedBy stays null.
+  lib.setThreadProject(t1, dach.id);
+  assert.equal(lib.projectOf(t1), dach.id);
+  lib.setThreadProject(t1, null);
+  assert.equal(lib.projectOf(t1), null);
+  const rowAfterDetach = db.prepare("SELECT spaceId, placedBy, projectId FROM lib_threads WHERE key=?").get(JSON.stringify(t1));
+  assert.equal(rowAfterDetach.placedBy, null);
+  assert.equal(rowAfterDetach.projectId, null);
+
+  // Manual Space placement (placedBy = 'person') is preserved when setting/detaching a project.
+  const t2 = thread("t-manual");
+  lib.assign(t2, workSpace.id);
+  lib.setThreadProject(t2, workProj.id);
+  assert.equal(lib.projectOf(t2), workProj.id);
+  assert.equal(db.prepare("SELECT placedBy FROM lib_threads WHERE key=?").get(JSON.stringify(t2)).placedBy, "person");
+  lib.setThreadProject(t2, null);
+  assert.equal(db.prepare("SELECT placedBy FROM lib_threads WHERE key=?").get(JSON.stringify(t2)).placedBy, "person");
+});
+
+test("starting from a project sets context inherited by continuations, handoffs and subagents", () => {
+  const db = new DatabaseSync(":memory:");
+  const parents = new Map();
+  const sourceOf = ref => parents.get(ref.threadId) ?? ref;
+  const lib = createLibrary(db, sourceOf, { projects: true });
+
+  const wiata = lib.createProject({ name: "Budowa wiaty", parentId: "personal" });
+
+  // Start directly from the project: Space is Personal, projectId is wiata.
+  const root = thread("root-1");
+  lib.assign(root, wiata.id);
+  assert.equal(lib.spaceOf(root), "personal");
+  assert.equal(lib.projectOf(root), wiata.id);
+
+  // Subagent inherits both Space and projectId via sourceThread.
+  const sub = thread("sub-1");
+  parents.set("sub-1", root);
+  assert.equal(lib.spaceOf(sub), "personal");
+  assert.equal(lib.projectOf(sub), wiata.id);
+  assert.throws(() => lib.setThreadProject(sub, null), { status: 409 });
+
+  // Handoff to another computer inherits projectId.
+  const handoff = lib.reserveHandoff("personal", root, "laptop");
+  assert.equal(lib.projectOf({ source: "seszat", environmentId: "laptop", threadId: handoff.threadId }), wiata.id);
+
+  // Archived conversation continuation inherits projectId.
+  const archived = { source: "chatgpt", environmentId: "import", threadId: "chat-1" };
+  lib.importConversation({ ...archived, title: "Wiaty", messages: [{ id: "m1", role: "user", author: "Kacper", createdAt: "2026-12-30T10:00:00Z", text: "Wiata" }] });
+  lib.setThreadProject(archived, wiata.id);
+  const live = lib.linkContinuation(archived, thread("cont-1"));
+  assert.equal(lib.projectOf(live), wiata.id);
+  assert.equal(lib.assignments().find(a => a.ref.threadId === "cont-1")?.projectId, wiata.id);
+});
+
+test("moving threads and projects across Spaces with different visibility previews reach, preserves manual placement, and cleans invalid assignments even after older apps", () => {
+  const db = new DatabaseSync(":memory:");
+  const lib = createLibrary(db, ref => ref, { projects: true });
+  const catalog = createCatalog(lib, new Map(), new Map());
+
+  const hidden = lib.createSpace({ name: "Prywatne", seesOthers: false, visibleToOthers: false });
+  const visible = lib.createSpace({ name: "Wspólne", seesOthers: true, visibleToOthers: true });
+  const proj = lib.createProject({ name: "Sprawa sądowa", parentId: hidden.id });
+
+  const manualThread = thread("t-manual");
+  lib.assign(manualThread, hidden.id, proj.id); // placedBy = 'person' (non-personal Space)
+  assert.equal(lib.projectOf(manualThread), proj.id);
+
+  // Moving thread to another Space reports clearsProject in preview and clears projectId on commit.
+  const threadMovePreview = lib.move(manualThread, visible.id, { commit: false });
+  assert.equal(threadMovePreview.clearsProject, "Sprawa sądowa");
+  assert.ok(threadMovePreview.gained.some(s => s.id === "personal"));
+  lib.move(manualThread, visible.id, { commit: true });
+  assert.equal(lib.spaceOf(manualThread), visible.id);
+  assert.equal(lib.projectOf(manualThread), null);
+
+  // Reassign a manually placed thread in hidden and preview moving the project from hidden -> visible.
+  const tStay = thread("t-stay");
+  lib.assign(tStay, hidden.id, proj.id);
+  const projPreview = catalog.previewProjectMove(proj.id, visible.id);
+  assert.ok(projPreview.readers.includes("Personal"));
+  assert.equal(projPreview.detachedThreads, 1);
+  assert.equal(projPreview.movingThreads, 0);
+
+  // Moving project from hidden -> visible leaves manually placed thread in hidden and clears its projectId.
+  lib.updateSpace(proj.id, { parentId: visible.id });
+  assert.equal(lib.spaceOf(tStay), hidden.id);
+  assert.equal(lib.projectOf(tStay), null);
+
+  // Old-app simulation: move a thread in SQLite directly without clearing projectId, then restart library.
+  const tOld = thread("t-old-app");
+  lib.assign(tOld, visible.id, proj.id);
+  assert.equal(lib.projectOf(tOld), proj.id);
+  db.prepare("UPDATE lib_threads SET spaceId=? WHERE key=?").run(hidden.id, JSON.stringify(tOld));
+  // Reopen library (simulating restart after an older app modified lib_threads).
+  const lib2 = createLibrary(db, ref => ref, { projects: true });
+  assert.equal(lib2.spaceOf(tOld), hidden.id);
+  assert.equal(lib2.projectOf(tOld), null);
+});
+
+test("delivered files appear in the assigned project via association without copying to the project folder", async () => {
+  const dir = fs.mkdtempSync(join(tmpdir(), "nostreka-opt-proj-"));
+  try {
+    const db = new DatabaseSync(":memory:");
+    const spacesRoot = join(dir, "Spaces");
+    const libRoot = join(dir, "Library");
+    fs.mkdirSync(spacesRoot, { recursive: true });
+    fs.mkdirSync(libRoot, { recursive: true });
+    const lib = createLibrary(db, ref => ref, {
+      projects: true,
+      storage: {
+        tetDir: join(dir, "tet"),
+        localHostId: "home",
+        nostrekaHome: null,
+        seszatHome: null,
+        roots: [{ id: "bulk", path: spacesRoot, stagingDir: join(dir, "s-stage") }],
+        libraryRoots: [{ id: "library", path: libRoot, stagingDir: join(dir, "l-stage") }],
+      },
+    });
+
+    const wiata = lib.createProject({ name: "Budowa wiaty", parentId: "personal" });
+    const t = thread("t-wiata", "home");
+    lib.assign(t, "personal");
+
+    const deliveries = createDeliveries(db, {
+      rootId: "library",
+      lib,
+      storage: null,
+      resolve: () => lib.space("personal"),
+      rootOf: ({ environmentId, threadId }) => JSON.stringify(thread(threadId, environmentId)),
+    });
+
+    const payload = Buffer.from("Kosztorys drewna na wiatę");
+    const sha256 = createHash("sha256").update(payload).digest("hex");
+    const caller = { environmentId: "home", threadId: "t-wiata", op: "begin" };
+    const begun = await deliveries.call({ ...caller, operationId: "op-wiata-0001", name: "kosztorys.pdf", mime: "application/pdf", size: payload.length, sha256 });
+    assert.equal(begun.state, "pending");
+    await deliveries.call({ ...caller, op: "chunk", operationId: "op-wiata-0001", offset: 0, base64: payload.toString("base64") });
+    const committed = await deliveries.call({ ...caller, op: "commit", operationId: "op-wiata-0001" });
+    assert.equal(committed.state, "confirmed");
+    assert.equal(committed.fileRef.projectId, undefined);
+
+    const search = createFileSearch(db, { lib, readers: new Map(), storage: null, deliveries, contact: () => false });
+
+    // Before assigning the project, searching the project does NOT show the Personal thread's file.
+    const before = await search(() => ({ reader: wiata.id, spaces: [wiata], visible: () => true }), { query: "" }, new AbortController().signal);
+    assert.equal(before.items.length, 0);
+
+    // Assign the thread to the project: no files copied to project folder, yet the delivery is immediately visible in project search!
+    lib.setThreadProject(t, wiata.id);
+    const projectFolder = join(spacesRoot, wiata.folderName);
+    const diskFiles = fs.existsSync(projectFolder) ? fs.readdirSync(projectFolder) : [];
+    assert.equal(diskFiles.length, 0);
+
+    const after = await search(() => ({ reader: wiata.id, spaces: [wiata], visible: () => true }), { query: "" }, new AbortController().signal);
+    assert.equal(after.items.length, 1);
+    assert.equal(after.items[0].name, "kosztorys.pdf");
+    assert.equal(after.items[0].projectId, wiata.id);
+    assert.equal(after.items[0].fileRef.projectId, wiata.id);
+
+    // Detaching removes it from the project view while keeping it in Personal.
+    lib.setThreadProject(t, null);
+    const detached = await search(() => ({ reader: wiata.id, spaces: [wiata], visible: () => true }), { query: "" }, new AbortController().signal);
+    assert.equal(detached.items.length, 0);
+    const inPersonal = await search(() => ({ reader: "personal", spaces: [lib.space("personal")], visible: () => true }), { query: "" }, new AbortController().signal);
+    assert.equal(inPersonal.items.length, 1);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

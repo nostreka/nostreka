@@ -210,7 +210,7 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
     return { ...page, live, cursor };
   }
 
-  function reserve(s, kind, commandId, origin, preparing = false, replaces) {
+  function reserve(s, kind, commandId, origin, preparing = false, replaces, projectId = null) {
     if (typeof commandId !== "string" || !/^[\da-f-]{36}$/i.test(commandId)) fail(400, "Invalid command ID.");
     if (kind === "archive") {
       available(["chatgpt", "backup"].includes(origin?.source) && lib.spaceOf(origin) === s);
@@ -231,7 +231,7 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
     else {
       ref = liveRef(home.environmentId);
       if (kind === "archive") ref = lib.linkContinuation(origin, ref, replaces);
-      lib.assign(ref, s);
+      lib.assign(ref, s, projectId);
     }
     post = { commandId, threadId: ref.threadId, messageId: randomUUID() };
     sql.run`INSERT INTO tet_posts(commandId,spaceId,kind,threadId,messageId)
@@ -239,9 +239,9 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
     return post;
   }
 
-  function prepare(s, { kind, commandId, origin, replaces }) {
+  function prepare(s, { kind, commandId, origin, replaces, projectId = null }) {
     online(hosts, home.environmentId);
-    const { threadId, messageId } = reserve(s, kind, commandId, origin, true, replaces);
+    const { threadId, messageId } = reserve(s, kind, commandId, origin, true, replaces, projectId);
     return { ref: liveRef(home.environmentId, threadId), messageId };
   }
 
@@ -320,7 +320,7 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
     const targetRunId = kind === "archive" ? params.targetRunId : undefined;
     const asking = params.askMemory;
     if (asking) memory.requireGeneration();
-    const receipt = reserve(s, kind, commandId, origin);
+    const receipt = reserve(s, kind, commandId, origin, false, undefined, params.projectId ?? null);
     const { threadId, messageId } = receipt;
     const ref = liveRef(home.environmentId, threadId);
     if (kind === "work") params.onReserved?.(ref);

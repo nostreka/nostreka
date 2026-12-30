@@ -358,7 +358,7 @@ export function portalNavigation(executors, homes, names) {
     add({ environmentId: homeId, originRef: row.ref, title: row.title, date: row.createdAt, spaceId: row.spaceId, archived: true },
       !!row.live && lost(moves?.get(key(row.live))));
   }
-  return { environments, threads, home: !!home, homeId, fileDeliveryVersion: home?.nav.fileDeliveryVersion, contact, split: home?.route.host, unread, notices,
+  return { environments, threads, home: !!home, homeId, fileDeliveryVersion: home?.nav.fileDeliveryVersion, projectsVersion: home?.nav.projectsVersion, contact, split: home?.route.host, unread, notices,
     spaces, assignments, history, files, feeds, taskLinks, decisions, decisionsPartial, contactWaiting, contactPresence, waitingJobs, integrationActions, integrationSignIns, lookupOff,
     defaultEnvironmentId: executors.length === 1 ? environments[0]?.environmentId ?? null : null };
 }

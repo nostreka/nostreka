@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
 import { constants, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { homedir, hostname, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
@@ -20,6 +20,7 @@ import {
   waitForCondition,
   withTracedPage,
 } from "./playwright.mjs";
+import { buildOnHost } from "./host-build.mjs";
 import { buildWebOverlay, isPrebuiltOverlayBundle } from "./overlay.mjs";
 import { IMAGE_FILES, promotedBuild } from "./promote.mjs";
 import { onHost, writeProviderConfig } from "./remote.mjs";
@@ -432,6 +433,13 @@ export async function openKottosSession({
   };
 }
 
+/** Tells whose copy it is on a machine that many worktrees share: the branch and the computer. */
+async function sessionOwner(worktree) {
+  const git = async (...args) => (await execFileAsync("git", ["-C", worktree, ...args])).stdout.trim();
+  const branch = await git("symbolic-ref", "--short", "HEAD").catch(() => git("rev-parse", "--short", "HEAD")).catch(() => "unknown");
+  return `${branch} on ${hostname()}`;
+}
+
 /** Runs kottos for a copy on another machine. Paths in its answers belong to that machine. */
 async function kottosOnHost(kottosBin, host, args, signal) {
   try {
@@ -449,9 +457,11 @@ async function kottosOnHost(kottosBin, host, args, signal) {
  * Opens a copy on another machine, or connects to one that already runs there (`session`).
  * The default package runs from the host's own nostreka@latest. Any other package is sent there first,
  * and so is the default one when an overlay was made for it and the host has another release.
+ * `build` is a worktree to build there instead, and `image` one that was built there before.
  */
-export async function openHostSession({ kottosBin = "kottos", host, session: existing, packageDir = defaultPackageDir, overlay, signal }) {
+export async function openHostSession({ kottosBin = "kottos", host, session: existing, packageDir = defaultPackageDir, overlay, build, image: built, signal }) {
   signal?.throwIfAborted();
+  if (overlay && (build || built)) throw new Error("A package that was built on the host already has the web UI of its worktree.");
   const run = (...args) => kottosOnHost(kottosBin, host, args, signal);
   const temp = mkdtempSync(join(tmpdir(), "kottos-host-"));
   let session;
@@ -461,7 +471,9 @@ export async function openHostSession({ kottosBin = "kottos", host, session: exi
     } else {
       let ref = "nostreka@latest";
       const builtFor = overlay && JSON.parse(readFileSync(join(packageDir, "release.json"), "utf8"))?.build;
-      if (canonical(packageDir) !== canonical(defaultPackageDir) || (overlay && (await promotedBuild(run))?.build !== builtFor)) {
+      if (build) built = (await buildOnHost({ host, source: build, signal })).image;
+      if (built) ref = `nostreka@${built}`;
+      else if (canonical(packageDir) !== canonical(defaultPackageDir) || (overlay && (await promotedBuild(run))?.build !== builtFor)) {
         const image = join(temp, "image");
         cpSync(canonical(packageDir), join(image, ".release/nostreka-ai"), {
           recursive: true, verbatimSymlinks: true, mode: constants.COPYFILE_FICLONE,
@@ -469,7 +481,7 @@ export async function openHostSession({ kottosBin = "kottos", host, session: exi
         for (const file of IMAGE_FILES) copyFileSync(join(kottosDir, file), join(image, file));
         ref = `nostreka@${(await run("image", "add", image)).image.id}`;
       }
-      const args = ["open", ref];
+      const args = ["open", ref, "--owner", await sessionOwner(build ?? overlay ?? kottosDir)];
       if (overlay) {
         // Only the built web UI travels, not the worktree with its dependencies and private files.
         let bundle = resolve(overlay);

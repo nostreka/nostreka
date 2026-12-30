@@ -8,6 +8,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs, promisify, stripVTControlCharacters } from "node:util";
 import { openHostSession, runConversationSuite, startStandaloneNostreka } from "./conversation.mjs";
+import { buildOnHost } from "./host-build.mjs";
 import { inspectWorktreeChanges, isSupportedOverlayFile } from "./overlay.mjs";
 import { buildTestPackage, readTestPackage } from "./package.mjs";
 import { launchBrowser } from "./playwright.mjs";
@@ -160,12 +161,12 @@ export function assertMatchingPackage(expected, actual, packageDir) {
 }
 
 // The other machine cannot take the check. Anything else, such as a copy that does not start, is a result.
-const HOST_UNAVAILABLE = new Set(["connection_failed", "remote_unavailable", "incompatible_protocol", "forwarding_refused", "busy", "ENOENT"]);
+const HOST_UNAVAILABLE = new Set(["connection_failed", "remote_unavailable", "incompatible_protocol", "forwarding_refused", "busy", "build_unavailable", "ENOENT"]);
 
 /** Runs the whole check. It always returns a report, also after an error or an interruption. */
 export async function checkChange({ source, base = "origin/main", artifactsDir, uncovered, signal, host, openOnHost = openHostSession,
   releaseDir = here(".release"), testPackage = here(".test/nostreka-ai"),
-  buildPackage = buildTestPackage, startInstance = startStandaloneNostreka,
+  buildPackage = buildTestPackage, buildThere = buildOnHost, startInstance = startStandaloneNostreka,
   verifyBrowser = async () => (await launchBrowser()).close() }) {
   let change;
   try {
@@ -198,42 +199,73 @@ export async function checkChange({ source, base = "origin/main", artifactsDir, 
     report.build_mode = chosen.variant;
     report.package = { reason: chosen.reason };
     let expectedTestPackage = chosen.expectedTestPackage ?? null;
-    if (chosen.variant === "full_package") {
+    const unavailable = error => {
+      if (signal?.aborted || !HOST_UNAVAILABLE.has(error.code)) throw error;
+      report.host_unavailable = readable(error);
+      console.error(`Going on here instead. ${report.host_unavailable}`);
+      // A machine that only lacks the tools for a build can still run the copy.
+      if (error.code !== "build_unavailable") host = null;
+    };
+    const timed = async run => {
       const started = Date.now();
-      console.error(`Building a full test package: ${chosen.reason}.`);
-      expectedTestPackage = await buildPackage({ source: change.source, out: testPackage, signal });
+      const result = await run();
       report.timings_sec.build = seconds(started);
+      return result;
+    };
+    const buildHere = () => timed(() => buildPackage({ source: change.source, out: testPackage, signal }));
+    let image = null;
+    if (chosen.variant === "full_package") {
+      console.error(`Building a full test package: ${chosen.reason}.`);
+      if (host) {
+        try {
+          ({ image, ...expectedTestPackage } = await timed(() => buildThere({ host, source: change.source, signal })));
+          report.built_on = host;
+        } catch (error) {
+          unavailable(error);
+        }
+      }
+      if (!image) expectedTestPackage = await buildHere();
     }
 
-    let runPackageDir = chosen.packageDir;
-    if (expectedTestPackage && existsSync(chosen.packageDir)) {
+    // What runs on the host was built from the same snapshot, so there is no package here.
+    let runPackageDir = image ? null : chosen.packageDir;
+    const keepPackage = async () => {
+      if (!expectedTestPackage || !existsSync(chosen.packageDir)) return;
       assertMatchingPackage(expectedTestPackage, readTestPackage(chosen.packageDir), chosen.packageDir);
       pkgTemp = mkdtempSync(join(tmpdir(), "kottos-check-pkg-"));
       runPackageDir = join(pkgTemp, "nostreka-ai");
       await execFileAsync("cp", ["-a", "--reflink=auto", chosen.packageDir, runPackageDir], { signal });
       assertMatchingPackage(expectedTestPackage, readTestPackage(runPackageDir), chosen.packageDir);
       assertMatchingPackage(expectedTestPackage, readTestPackage(chosen.packageDir), chosen.packageDir);
-    }
+    };
+    if (!image) await keepPackage();
 
     data = mkdtempSync(join(tmpdir(), "kottos-check-"));
-    const started = Date.now();
+    let started = Date.now();
     if (host) {
       try {
-        const opened = await openOnHost({ host, packageDir: runPackageDir, overlay: chosen.overlay, signal });
+        const opened = await openOnHost({ host, ...(image ? { image } : { packageDir: runPackageDir, overlay: chosen.overlay }), signal });
         instance = { stop: () => opened.close({ result: report.result === "passed" ? "pass" : "fail" }) };
         Object.assign(instance, await opened.readInstance(), { origin: opened.origin, target: { host, session: opened.sessionId } });
         report.ran_on = host;
       } catch (error) {
-        if (signal?.aborted || instance || !HOST_UNAVAILABLE.has(error.code)) throw error;
-        report.host_unavailable = readable(error);
-        console.error(`Running here instead. ${report.host_unavailable}`);
+        if (instance) throw error;
+        unavailable(error);
+        if (image) {
+          image = null;
+          delete report.built_on;
+          expectedTestPackage = await buildHere();
+          runPackageDir = chosen.packageDir;
+          await keepPackage();
+          started = Date.now();
+        }
       }
     }
     instance ??= await startInstance({ data, packageDir: runPackageDir, overlay: chosen.overlay, signal });
     report.timings_sec.start = seconds(started);
     const { release, test_package: built, overlay } = instance;
     assertMatchingPackage(expectedTestPackage, built, runPackageDir);
-    if (expectedTestPackage && existsSync(runPackageDir)) {
+    if (expectedTestPackage && runPackageDir && existsSync(runPackageDir)) {
       assertMatchingPackage(expectedTestPackage, readTestPackage(runPackageDir), runPackageDir);
     }
     Object.assign(report.package, built ? { test_revision: built.revision } : { release_build: release.build, release_commit: release.commit },
@@ -246,7 +278,7 @@ export async function checkChange({ source, base = "origin/main", artifactsDir, 
       console.error(`${scenario.id}: ${scenario.checks}`);
       try {
         await runConversationSuite({ scenarios: [scenario.id], ...(instance.target ?? { origin: instance.origin, data: instance.data }),
-          packageDir: runPackageDir, artifactsDir, signal });
+          packageDir: runPackageDir ?? undefined, artifactsDir, signal });
         scenario.result = "passed";
       } catch (error) {
         // A lost connection says nothing about the change.
@@ -259,7 +291,7 @@ export async function checkChange({ source, base = "origin/main", artifactsDir, 
       scenario.seconds = seconds(began);
     }
     signal?.throwIfAborted();
-    if (expectedTestPackage && existsSync(runPackageDir)) {
+    if (expectedTestPackage && runPackageDir && existsSync(runPackageDir)) {
       assertMatchingPackage(expectedTestPackage, readTestPackage(runPackageDir), runPackageDir);
     }
     report.result = report.scenarios.every(({ result }) => result === "passed") ? "passed" : "failed";
@@ -305,8 +337,11 @@ export function formatReport(report) {
     const base = test_revision ? `test package \`${short(test_revision)}\`` : release_commit ? `release build ${release_build} (\`${short(release_commit)}\`)` : "not started";
     lines.push(`- Variant: \`${report.build_mode}\`, ${base}${overlay_sha256 ? `, web UI \`${short(overlay_sha256)}\`` : ""}. Reason: ${reason}.`);
   }
+  const why = report.host_unavailable && ` ${report.host_unavailable.split("\n")[0]}`;
   if (report.ran_on) lines.push(`- Ran on: \`${report.ran_on}\``);
-  if (report.host_unavailable) lines.push(`- Ran on: this computer, because the other one was unavailable. ${report.host_unavailable.split("\n")[0]}`);
+  else if (why) lines.push(`- Ran on: this computer, because the other one was unavailable.${why}`);
+  if (report.built_on) lines.push(`- Built on: \`${report.built_on}\``);
+  else if (report.ran_on && why) lines.push(`- Built on: this computer, because the other one cannot build.${why}`);
   if (report.cleanup) lines.push(`- Left behind: ${report.cleanup.split("\n")[0]}`);
   const times = Object.entries(report.timings_sec).map(([name, value]) => `${name} ${value} s`);
   if (times.length) lines.push(`- Time: ${times.join(", ")}`);

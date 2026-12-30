@@ -11,17 +11,29 @@ const nostrekaScript = fileURLToPath(new URL("nostreka.mjs", import.meta.url));
 
 const quote = arg => `'${String(arg).replaceAll("'", `'\\''`)}'`;
 
-/** Runs a shell command on the host and returns its output. Arguments are quoted. */
-export async function onHost(host, command, args = [], { input = "", timeout = 30_000, signal } = {}) {
+/**
+ * Runs a shell command on the host and returns its output. Arguments are quoted.
+ * With `keepOpen` its input ends only with the connection. `log` also gets its messages as they come.
+ */
+export async function onHost(host, command, args = [], { input = "", keepOpen = false, log, timeout = 30_000, signal } = {}) {
   const line = [command, ...args.map(quote)].join(" ");
-  const child = spawn("ssh", ["-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "--", host, line], { timeout, signal });
+  const child = spawn("ssh", ["-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15",
+    "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=3", "--", host, line], { timeout, signal });
   let stdout = "", stderr = "";
   child.stdout.setEncoding("utf8").on("data", text => { stdout += text; });
-  child.stderr.setEncoding("utf8").on("data", text => { stderr += text; });
+  child.stderr.setEncoding("utf8").on("data", text => {
+    stderr = (stderr + text).slice(-20_000);
+    log?.write(text);
+  });
   child.stdin.on("error", () => {}); // The exit code says why the other side stopped reading.
-  child.stdin.end(input);
+  if (keepOpen) child.stdin.write(input);
+  else child.stdin.end(input);
   const [code] = await once(child, "close");
-  if (code !== 0) throw new Error(`A command on ${host} failed: ${stderr.trim() || `exit code ${code}`}`);
+  if (code !== 0) {
+    // ssh itself fails with 255, and PREPARE in host-build.mjs reports missing tools with 69.
+    throw Object.assign(new Error(`A command on ${host} failed: ${stderr.trim().split("\n").slice(-15).join("\n") || `exit code ${code}`}`),
+      { code: { 255: "connection_failed", 69: "build_unavailable" }[code] });
+  }
   return stdout;
 }
 

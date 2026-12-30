@@ -3,13 +3,14 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { buildTestPackage, readTestPackage } from "../kottos/package.mjs";
+import { buildOnHost } from "../kottos/host-build.mjs";
+import { buildTestPackage, readTestPackage, snapshot } from "../kottos/package.mjs";
 
 const script = fileURLToPath(new URL("../kottos/package.mjs", import.meta.url));
 const options = { skip: process.platform !== "linux" && "Test packages are built on Linux." };
@@ -27,6 +28,10 @@ if [[ -e broken ]]; then exit 3; fi
 mkdir -p build/seszat
 if [[ -n \${NOSTREKA_AI_BUILD-}\${NOSTREKA_AI_UPDATE_KEY-} ]]; then echo '{"build":1}'; else echo null; fi > build/seszat/release.json
 cp -R tet build/seszat/
+# Like Cargo, it compiles only what is newer than its last result.
+compiled=$CARGO_TARGET_DIR/compiled
+if [[ ! -e $compiled || tet/main.mjs -nt $compiled ]]; then sleep 0.3; cp tet/main.mjs "$compiled"; fi
+cp "$compiled" build/seszat/host
 sha256sum tet/* > build/seszat/inputs.sha256
 echo "$NOSTREKA_REVISION" > build/seszat/NOTICE
 `;
@@ -88,6 +93,17 @@ test("a test package holds the uncommitted worktree under its own revision", opt
   assert.notEqual(changed.revision, clean.revision);
 });
 
+test("builds at the same time never take each other's compiled host", options, async t => {
+  const { dir, source } = setup(t);
+  const revisions = [];
+  for (const name of ["one", "two", "three"]) {
+    write(source, { "tet/main.mjs": `${name}\n` });
+    revisions.push((await snapshot(source, join(dir, `index-${name}`))).revision);
+  }
+  const built = await Promise.all(revisions.map((revision, i) => buildTestPackage({ source, revision, out: join(dir, `out-${i}`) })));
+  assert.deepEqual(built.map(({ package: out }) => readFileSync(join(out, "host"), "utf8")), ["one\n", "two\n", "three\n"]);
+});
+
 test("other directories are never replaced", options, async t => {
   const { dir, source, out } = setup(t);
   write(out, { "mine.txt": "keep" });
@@ -121,6 +137,58 @@ test("a failed or interrupted build keeps the previous package and leaves nothin
 
   assert.deepEqual(readdirSync(dirname(out)), ["nostreka-ai"]);
   assert.equal(readTestPackage(out).revision, revision);
+});
+
+test("another machine builds the exact worktree once and leaves nothing behind", options, async t => {
+  const { dir, source, git } = setup(t);
+  // The "host" is another home on this machine, behind an ssh that runs the last argument in it.
+  const home = join(dir, "it's home"), bin = join(dir, "bin"), pid = join(dir, "pid"), added = join(dir, "added");
+  write(home, { ".keep": "" });
+  write(bin, {
+    "ssh.sh": `#!/bin/sh\nfor line; do :; done\nexport HOME="${home}" SESZAT_INPUTS="${pid}"\ncd "$HOME"\nexec sh -c "$line"\n`,
+    "kottos.sh": `#!/bin/sh\nif [ "$2" = add ]; then echo x >> "${added}"; rm -rf "${dir}/image"; cp -R "$3" "${dir}/image"; echo '{"image":{"id":"sha256:abc"}}'; `
+      + `else echo '{"images":[{"id":"sha256:abc"}]}'; fi\n`,
+    ...Object.fromEntries(["npm", "pnpm", "cargo", "rustc"].map(tool => [`${tool}.sh`, "#!/bin/sh\n"])),
+  });
+  for (const name of readdirSync(bin)) renameSync(join(bin, name), join(bin, name.replace(".sh", "")));
+  const PATH = process.env.PATH;
+  process.env.PATH = `${bin}:${PATH}`;
+  t.after(() => { process.env.PATH = PATH; });
+  const cache = join(home, ".cache/nostreka-build");
+  const leftovers = () => readdirSync(cache).filter(name => !["images", "source"].includes(name));
+  const run = signal => buildOnHost({ host: "user@host", source, signal });
+
+  write(source, { "tet/main.mjs": "changed\n", "tet/new.mjs": "new\n", "tet/ignored.mjs": "mine\n" });
+  const before = [git("status", "--porcelain"), git("for-each-ref"), git("remote")];
+  const built = await run();
+  assert.equal(built.image, "sha256:abc");
+  assert.equal(built.reused, false);
+  assert.deepEqual(built.changed_files, ["tet/main.mjs", "tet/new.mjs"]);
+  assert.deepEqual(readdirSync(join(dir, "image/.release/nostreka-ai/tet")).sort(), ["main.mjs", "new.mjs"]);
+  assert.equal(readTestPackage(join(dir, "image/.release/nostreka-ai")).revision, built.revision);
+  assert.ok(existsSync(join(dir, "image/kottos.profile.json")));
+  assert.deepEqual([git("status", "--porcelain"), git("for-each-ref"), git("remote")], before);
+  assert.deepEqual(await run(), { ...built, reused: true });
+  assert.equal(readFileSync(added, "utf8"), "x\n");
+  assert.deepEqual(leftovers(), []);
+
+  write(source, { broken: "" });
+  await assert.rejects(run(), error => /build-seszat\.sh failed \(3\)/.test(error.message) && error.code === undefined);
+  assert.deepEqual(leftovers(), []);
+
+  write(source, { slow: "" });
+  const stopping = new AbortController();
+  const interrupted = assert.rejects(run(stopping.signal));
+  while (!existsSync(pid) || !readFileSync(pid, "utf8").trim()) await delay(50);
+  stopping.abort(new Error("Interrupted by SIGINT."));
+  await interrupted;
+  for (let i = 0; i < 100 && leftovers().length; i++) await delay(50);
+  assert.deepEqual(leftovers(), []);
+  assert.equal(existsSync(`/proc/${readFileSync(pid, "utf8").trim()}`), false);
+
+  rmSync(join(bin, "pnpm"));
+  process.env.PATH = `${bin}:/usr/bin:/bin`;
+  if (!spawnSync("sh", ["-c", "command -v pnpm"]).stdout.length) await assert.rejects(run(), { code: "build_unavailable" });
 });
 
 test("a copy starts from the kottos directory alone, as in the Kottos sandbox", t => {

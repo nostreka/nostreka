@@ -198,6 +198,7 @@ test("a check on another machine falls back here, and a lost connection is no re
   const run = (openOnHost, startInstance) => checkChange({
     source: dir, base: "main", artifactsDir: tempDir(t, "art"), testPackage: join(tempDir(t, "pkg"), "nostreka-ai"),
     verifyBrowser: async () => {}, buildPackage: async () => test_package, host: "user@host", openOnHost, startInstance,
+    buildThere: async () => { throw Object.assign(new Error("pnpm is missing"), { code: "build_unavailable" }); },
   });
   const failing = code => async () => { throw Object.assign(new Error(`kottos open on user@host failed: ${code}`), { code }); };
 
@@ -220,6 +221,46 @@ test("a check on another machine falls back here, and a lost connection is no re
   assert.ok(lost.scenarios.every(s => s.result === "not_run"));
   assert.deepEqual(closed, { result: "fail" });
   assert.match(formatReport(lost), /Ran on: `user@host`[^]*Left behind: The copy on user@host was not closed/);
+});
+
+test("a full package is built on the other machine, and here only when that one is unavailable", async t => {
+  const dir = repository(tempDir(t, "host-build"), { "tet/space-files.mjs": "export const x = 1;\n" });
+  write(dir, "tet/space-files.mjs", "export const x = 2;\n");
+  const test_package = { revision: "aaaa11111111", inputs_sha256: "1111" };
+  const failing = (code, message = code) => async () => { throw Object.assign(new Error(message), { code }); };
+  const steps = [];
+  const run = ({ buildThere, openOnHost }) => {
+    steps.length = 0;
+    return checkChange({
+      source: dir, base: "main", artifactsDir: tempDir(t, "art"), testPackage: join(tempDir(t, "pkg"), "nostreka-ai"),
+      verifyBrowser: async () => {}, host: "user@host",
+      buildThere: async options => { steps.push("build there"); return buildThere(options); },
+      openOnHost: async options => { steps.push(`open ${options.image ?? "package"} there`); return openOnHost(options); },
+      buildPackage: async () => { steps.push("build here"); return test_package; },
+      startInstance: async () => { steps.push("start here"); throw new Error("enough"); },
+    });
+  };
+  const there = async () => ({ image: "sha256:abc", ...test_package });
+
+  const built = await run({ buildThere: there, openOnHost: failing("start_failed") });
+  assert.deepEqual(steps, ["build there", "open sha256:abc there"]);
+  assert.match(built.error, /start_failed/);
+  assert.match(formatReport(built), /Built on: `user@host`/);
+
+  const broken = await run({ buildThere: failing(undefined, "error[E0308]: mismatched types") });
+  assert.deepEqual(steps, ["build there"]);
+  assert.match(broken.error, /mismatched types/);
+
+  await run({ buildThere: failing("build_unavailable"), openOnHost: failing("busy") });
+  assert.deepEqual(steps, ["build there", "build here", "open package there", "start here"]);
+
+  const away = await run({ buildThere: failing("connection_failed") });
+  assert.deepEqual(steps, ["build there", "build here", "start here"]);
+  assert.match(formatReport(away), /Ran on: this computer, because the other one was unavailable\. connection_failed/);
+
+  const full = await run({ buildThere: there, openOnHost: failing("busy") });
+  assert.deepEqual(steps, ["build there", "open sha256:abc there", "build here", "start here"]);
+  assert.equal(full.built_on, undefined);
 });
 
 test("the author can add an area that the files don't show", () => {

@@ -226,7 +226,9 @@ console.log(JSON.stringify(files ? { image: { id: "sha256:abc" } }
   const target = { kottosBin: kottos, host: "user@host" };
 
   const release = await openHostSession(target);
-  assert.deepEqual(calls().map(c => c.args), [["open", "nostreka@latest", "--host", "user@host", "--json"]]);
+  const [[...open]] = calls().map(c => c.args);
+  assert.match(open.splice(open.indexOf("--owner"), 2)[1], /^\S+ on \S+$/);
+  assert.deepEqual(open, ["open", "nostreka@latest", "--host", "user@host", "--json"]);
   await openHostSession({ ...target, session: "ses_1" });
   assert.deepEqual(calls()[1].args, ["connect", "ses_1", "--host", "user@host", "--json"]);
 

@@ -294,6 +294,8 @@ export function createDailyReport(db, { spaces, care, settings, enabled, quietHo
   const check = () => active ??= run().finally(() => { active = undefined; });
   return {
     check,
+    // Whether what happens in this project reaches the person in the report.
+    covers: project => selection(spaces(), care, settings()).rows.some(row => row.id === project),
     start() {
       const tick = () => void check().catch(() => {}); // Tasks, the model or the conversation may be offline.
       timer ??= setInterval(tick, 300_000).unref();

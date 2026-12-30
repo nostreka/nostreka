@@ -142,6 +142,9 @@ async function settingOf(tasks, issue, parent, signal) {
 // Whether the person handed this task over, by itself or with a plan above it.
 export const handedOver = async (...args) => (await settingOf(...args)).trust !== undefined;
 
+// Whether the person works on this task only together with an agent, by itself or with a plan above it.
+export const onlyTogether = async (...args) => (await settingOf(...args)).together !== undefined;
+
 // What an agent hears about such a task: in its order, with the person's answer and when the home refuses a question.
 export const trusted = "The person trusts you to handle this without them. See it through as well as you can, decide yourself what you would otherwise ask, and record choices they might want to change, with the reason, in `nostreka.decisions`. " +
   `Check the result yourself and close the task, unless its \`nostreka.involve\` is \`accept\`. This is no order to close it unfinished, and no consent to ${limits}. ` +

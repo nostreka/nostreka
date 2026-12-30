@@ -21,8 +21,8 @@ import {
   withTracedPage,
 } from "./playwright.mjs";
 import { buildWebOverlay, isPrebuiltOverlayBundle } from "./overlay.mjs";
-import { IMAGE_FILES } from "./promote.mjs";
-import { writeProviderConfig } from "./remote.mjs";
+import { IMAGE_FILES, promotedBuild } from "./promote.mjs";
+import { onHost, writeProviderConfig } from "./remote.mjs";
 import { runScenarioS3, runScenarioS4, runScenarioS5 } from "./spaces.mjs";
 
 const execFileAsync = promisify(execFile);
@@ -439,13 +439,16 @@ async function kottosOnHost(kottosBin, host, args, signal) {
     return JSON.parse(stdout);
   } catch (error) {
     if (signal?.aborted) throw signal.reason ?? error;
-    throw new Error(`kottos ${args[0]} on ${host} failed: ${[error.stdout, error.stderr].filter(Boolean).join("\n").trim() || error.message}`);
+    let failure;
+    try { ({ error: failure } = JSON.parse(error.stdout)); } catch { /* Kottos is missing or was killed. */ }
+    throw Object.assign(new Error(`kottos ${args[0]} on ${host} failed: ${failure?.message ?? (error.stderr?.trim() || error.message)}`), { code: failure?.code ?? error.code });
   }
 }
 
 /**
  * Opens a copy on another machine, or connects to one that already runs there (`session`).
- * The default package runs from the host's own nostreka@latest. Any other package is sent there first.
+ * The default package runs from the host's own nostreka@latest. Any other package is sent there first,
+ * and so is the default one when an overlay was made for it and the host has another release.
  */
 export async function openHostSession({ kottosBin = "kottos", host, session: existing, packageDir = defaultPackageDir, overlay, signal }) {
   signal?.throwIfAborted();
@@ -457,7 +460,8 @@ export async function openHostSession({ kottosBin = "kottos", host, session: exi
       ({ session } = await run("connect", existing));
     } else {
       let ref = "nostreka@latest";
-      if (canonical(packageDir) !== canonical(defaultPackageDir)) {
+      const builtFor = overlay && JSON.parse(readFileSync(join(packageDir, "release.json"), "utf8"))?.build;
+      if (canonical(packageDir) !== canonical(defaultPackageDir) || (overlay && (await promotedBuild(run))?.build !== builtFor)) {
         const image = join(temp, "image");
         cpSync(canonical(packageDir), join(image, ".release/nostreka-ai"), {
           recursive: true, verbatimSymlinks: true, mode: constants.COPYFILE_FICLONE,
@@ -486,6 +490,8 @@ export async function openHostSession({ kottosBin = "kottos", host, session: exi
     data: session.volume_dir,
     remote: { host, workDir: session.work_dir },
     session,
+    /** What nostreka.mjs reported about the copy: its release, test package and overlay. */
+    readInstance: async () => JSON.parse(await onHost(host, "cat", [join(session.volume_dir, "instance.json")], { signal })),
     async close({ result = "pass", screenshots = [], artifacts = [] } = {}) {
       return kottosOnHost(kottosBin, host, [
         "close", session.id, "--result", result,

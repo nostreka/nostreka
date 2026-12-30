@@ -48,7 +48,7 @@ async function assemble(dir, releaseDir, keyPath, signal) {
 }
 
 /** The build that is `latest` in Kottos, or null. */
-async function promotedBuild(run) {
+export async function promotedBuild(run) {
   const { images, host } = await run("image", "list", "nostreka");
   const latest = images.find(image => image.channels.includes("latest"));
   if (!latest) return null;

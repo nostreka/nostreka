@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs, promisify, stripVTControlCharacters } from "node:util";
-import { runConversationSuite, startStandaloneNostreka } from "./conversation.mjs";
+import { openHostSession, runConversationSuite, startStandaloneNostreka } from "./conversation.mjs";
 import { inspectWorktreeChanges, isSupportedOverlayFile } from "./overlay.mjs";
 import { buildTestPackage, readTestPackage } from "./package.mjs";
 import { launchBrowser } from "./playwright.mjs";
@@ -140,6 +140,7 @@ async function choosePackage({ source, files, releaseDir, testPackage, signal })
   return { variant: "full_package", packageDir: testPackage, reason };
 }
 
+const answers = origin => fetch(`${origin}/healthz`, { signal: AbortSignal.timeout(5_000) }).then(({ ok }) => ok, () => false);
 const readable = error => stripVTControlCharacters(String(error?.message ?? error)).trim().slice(0, 4000);
 const seconds = since => Math.round((Date.now() - since) / 100) / 10;
 
@@ -158,8 +159,11 @@ export function assertMatchingPackage(expected, actual, packageDir) {
   }
 }
 
+// The other machine cannot take the check. Anything else, such as a copy that does not start, is a result.
+const HOST_UNAVAILABLE = new Set(["connection_failed", "remote_unavailable", "incompatible_protocol", "forwarding_refused", "busy", "ENOENT"]);
+
 /** Runs the whole check. It always returns a report, also after an error or an interruption. */
-export async function checkChange({ source, base = "origin/main", artifactsDir, uncovered, signal,
+export async function checkChange({ source, base = "origin/main", artifactsDir, uncovered, signal, host, openOnHost = openHostSession,
   releaseDir = here(".release"), testPackage = here(".test/nostreka-ai"),
   buildPackage = buildTestPackage, startInstance = startStandaloneNostreka,
   verifyBrowser = async () => (await launchBrowser()).close() }) {
@@ -213,7 +217,19 @@ export async function checkChange({ source, base = "origin/main", artifactsDir, 
 
     data = mkdtempSync(join(tmpdir(), "kottos-check-"));
     const started = Date.now();
-    instance = await startInstance({ data, packageDir: runPackageDir, overlay: chosen.overlay, signal });
+    if (host) {
+      try {
+        const opened = await openOnHost({ host, packageDir: runPackageDir, overlay: chosen.overlay, signal });
+        instance = { stop: () => opened.close({ result: report.result === "passed" ? "pass" : "fail" }) };
+        Object.assign(instance, await opened.readInstance(), { origin: opened.origin, target: { host, session: opened.sessionId } });
+        report.ran_on = host;
+      } catch (error) {
+        if (signal?.aborted || instance || !HOST_UNAVAILABLE.has(error.code)) throw error;
+        report.host_unavailable = readable(error);
+        console.error(`Running here instead. ${report.host_unavailable}`);
+      }
+    }
+    instance ??= await startInstance({ data, packageDir: runPackageDir, overlay: chosen.overlay, signal });
     report.timings_sec.start = seconds(started);
     const { release, test_package: built, overlay } = instance;
     assertMatchingPackage(expectedTestPackage, built, runPackageDir);
@@ -229,10 +245,14 @@ export async function checkChange({ source, base = "origin/main", artifactsDir, 
       const began = Date.now();
       console.error(`${scenario.id}: ${scenario.checks}`);
       try {
-        await runConversationSuite({ scenarios: [scenario.id], origin: instance.origin, data: instance.data,
+        await runConversationSuite({ scenarios: [scenario.id], ...(instance.target ?? { origin: instance.origin, data: instance.data }),
           packageDir: runPackageDir, artifactsDir, signal });
         scenario.result = "passed";
       } catch (error) {
+        // A lost connection says nothing about the change.
+        if (instance.target && !signal?.aborted && !(await answers(instance.origin))) {
+          throw new Error(`The copy on ${host} stopped answering during ${scenario.id}, so the check is unfinished. ${readable(error)}`);
+        }
         scenario.result = signal?.aborted ? "interrupted" : "failed";
         scenario.error = readable(error);
       }
@@ -247,7 +267,10 @@ export async function checkChange({ source, base = "origin/main", artifactsDir, 
     report.result = signal?.aborted ? "interrupted" : "error";
     report.error = readable(signal?.aborted ? signal.reason : error);
   } finally {
-    await instance?.stop();
+    await instance?.stop().catch(error => {
+      if (!instance.target) throw error;
+      report.cleanup = `The copy on ${host} was not closed. Kottos removes it when its time is up. ${readable(error)}`;
+    });
     if (data) rmSync(data, { recursive: true, force: true });
     if (pkgTemp) rmSync(pkgTemp, { recursive: true, force: true });
   }
@@ -282,6 +305,9 @@ export function formatReport(report) {
     const base = test_revision ? `test package \`${short(test_revision)}\`` : release_commit ? `release build ${release_build} (\`${short(release_commit)}\`)` : "not started";
     lines.push(`- Variant: \`${report.build_mode}\`, ${base}${overlay_sha256 ? `, web UI \`${short(overlay_sha256)}\`` : ""}. Reason: ${reason}.`);
   }
+  if (report.ran_on) lines.push(`- Ran on: \`${report.ran_on}\``);
+  if (report.host_unavailable) lines.push(`- Ran on: this computer, because the other one was unavailable. ${report.host_unavailable.split("\n")[0]}`);
+  if (report.cleanup) lines.push(`- Left behind: ${report.cleanup.split("\n")[0]}`);
   const times = Object.entries(report.timings_sec).map(([name, value]) => `${name} ${value} s`);
   if (times.length) lines.push(`- Time: ${times.join(", ")}`);
   if (report.error) lines.push(`- Error: ${report.error.split("\n")[0]}`);
@@ -314,13 +340,14 @@ export function formatReport(report) {
   return lines.join("\n");
 }
 
-const usage = "Usage: node kottos/check.mjs [--base <commit>] [--source <worktree>] [--artifacts <dir>] [--uncovered <area>]...";
+const usage = "Usage: node kottos/check.mjs [--base <commit>] [--source <worktree>] [--artifacts <dir>] [--host <ssh-destination>] [--uncovered <area>]...";
 
 async function main(args) {
   const { values } = parseArgs({ args, options: {
     base: { type: "string", default: "origin/main" },
     source: { type: "string", default: here("..") },
     artifacts: { type: "string" },
+    host: { type: "string" },
     uncovered: { type: "string", multiple: true },
     help: { type: "boolean", short: "h" },
   } });

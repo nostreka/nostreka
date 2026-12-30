@@ -617,7 +617,7 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
   const handovers = assistant.kata && createPullHandovers(db, {
     kata: assistant.kata, getSpace: lib.space, now: config.now, discoverProjects,
     care: space => caretaker.read(space), findProject: (caller, name) => findAgentSpace(caller, name, row => row.kataProject),
-    automatic: op => grants.automatic(op), enrolled: (...args) => grants.enrolled(...args),
+    reported: project => reported(project), automatic: op => grants.automatic(op), enrolled: (...args) => grants.enrolled(...args),
   });
   const documentLinks = createDocumentLinks(db, {
     lib, storage: work.storage, kata: assistant.kata, now: config.now, findSpace: (caller, query) => findAgentSpace(caller, query),
@@ -652,13 +652,15 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
     },
     task: (link, signal) => assistant.kata.pullTask(lib.space(link.project), link.ref, signal),
   });
+  // Whether the person hears of a project in the daily report, so that work which keeps stopping is no question.
+  const reported = project => assistant.backgroundWork.enabled && !!dailyReport?.covers(project);
   caretaker = assistant.kata && createCaretaker(db, {
     handovers, problems: signal => delivery.problems(signal),
     callbacks: signal => delivery.callbacks(signal), acknowledge: id => delivery.acknowledge(id),
     reports: (space, signal) => frictionReports.nextBatch(space, signal),
     kata: assistant.kata, readers, projectsIn, changed, result: (s, job, signal) => assistant.jobResult(s, job, signal, { inputsOnly: true }), taskHost: () => work.taskHost(), now: config.now,
     spaces: () => granted(home) ? lib.spaces().filter(row => !row.archived && !row.kataProject) : [],
-    autonomy: assistant.autonomy.inSpace,
+    autonomy: assistant.autonomy.inSpace, reported,
     start: (s, { environmentId, title, text, commandId, onReserved }, signal) =>
       call("startWork", s, { targetEnvironmentId: environmentId, title, text, files: [], commandId, onReserved }, signal),
     write: (s, p, signal) => control(s, "write", p, signal),

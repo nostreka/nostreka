@@ -123,8 +123,8 @@ export const handedNow = (url, { at }, ...texts) => ({ state: "review", at, ...(
 
 // Records a verdict for the version that was handed over, and what it means for the task. A reviewer's word stands: what the
 // home notes on its own, or a late start, never replaces it. A tool that merges keeps the state of the task itself. `automatic`
-// says that the person lets the home merge it.
-export const judging = (url, review, automatic) => ({ issue, metadata, pulls }) => {
+// says that the person lets the home merge it, `reported` that they read a daily report and are not asked about failed tries.
+export const judging = (url, review, automatic, reported) => ({ issue, metadata, pulls }) => {
   const pull = pulls.find(pull => pull.url === url);
   if (!pull) return;
   const said = ["ok", "faults"].includes(review.verdict);
@@ -138,6 +138,9 @@ export const judging = (url, review, automatic) => ({ issue, metadata, pulls }) 
   const pl = polish(issue.title, metadata["nostreka.now"]?.text), { at } = review, links = pulls.map(pull => pull.url).join("\n");
   if (review.verdict === "faults") return { ...patch, "nostreka.now": { state: "working", at,
     text: pl ? "Przegląd znalazł błędy. Autor je poprawia." : "The review found faults. The author repairs them." } };
+  if (reported && review.verdict === "unavailable") return { ...patch, "nostreka.now": { state: "working", at,
+    text: pl ? "Trzy próby przeglądu tego PR-a się nie udały." : "Three tries to review this pull request came to nothing.",
+    next: pl ? `Zlecić przegląd osobno i zapisać wynik.\n${url}` : `Have it reviewed separately and record the verdict.\n${url}` } };
   if (!said) return { ...patch, "nostreka.now": { state: "decide", at,
     text: pl ? `Nikt nie przejrzał tego PR-a: ${review.verdict === "skipped" ? "przeglądy są tu wyłączone" : "trzy próby się nie udały"}.` :
       `Nobody has reviewed this pull request: ${review.verdict === "skipped" ? "reviews are off here" : "three tries came to nothing"}.`,

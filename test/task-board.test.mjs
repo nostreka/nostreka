@@ -226,7 +226,8 @@ test("what the person handed over asks them only for a serious reason", { timeou
   const { revision } = (await tasks.request("GET", `${issues}/${plan}`)).data.issue;
   await ask("answerTask", answer);
   assert.equal((await tasks.request("GET", `${issues}/${plan}`)).data.issue.revision, revision);
-  assert.equal((await ask("projectTasks", { issue: plan }, id)).comments.length, 1);
+  const detail = await ask("projectTasks", { issue: plan }, id);
+  assert.deepEqual([detail.comments.length, detail.canTrust, detail.trust], [1, true, true]);
   for (const wrong of [{ involve: "accept" }, { action: "accept" }]) await assert.rejects(ask("answerTask", { ...answer, ...wrong }), { status: 400 });
 
   // A client that does not know the value keeps it when it changes something else.
@@ -583,4 +584,13 @@ test("the list finds, orders and compares tasks", () => {
   assert.equal(common(tasks, "priority"), undefined);
   assert.equal(common(tasks, "involve"), "report");
   assert.deepEqual(changesFor(tasks, { watch: true }).changes.map(row => row.ref), ["a", "b"]);
+});
+
+test("filtering includes inherited trust and undo restores the task’s own setting", () => {
+  const tasks = [true, "Plan", "", undefined].map((trust, i) => ({ project: "p", ref: String(i), stage: "ready", trust }));
+  tasks[2].involve = "accept";
+  assert.deepEqual(visibleTasks(tasks, { tab: "open", involve: "trust" }, () => "P"), tasks.slice(0, 3));
+  const { undo } = changesFor(tasks, { involve: "decide" });
+  assert.deepEqual(undo.map(row => row.set.involve), ["trust", "report", "accept", "report"]);
+  assert.deepEqual(changesFor(tasks, { involve: "report" }).changes.map(row => row.ref), ["0", "2"]);
 });

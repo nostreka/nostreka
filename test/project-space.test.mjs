@@ -336,7 +336,7 @@ test("the page of all Spaces joins what each Space answers", { timeout: 10000 },
       signal?.throwIfAborted();
       asked.push(["answered", spaceId]);
     }
-    const value = method === "taskBoard" ? { tasks: boards[spaceId], projects: [{ id: spaceId === "studio" ? "p" : "q" }], partial: false, canCreate: true } :
+    const value = method === "taskBoard" ? { tasks: boards[spaceId], projects: [{ id: spaceId === "studio" ? "p" : "q" }], partial: false, canCreate: true, canTrust: true } :
       method === "changeTasks" ? { tasks: params.changes.map(({ project, ref }) => ({ project, ref })), failed: [] } :
       method === "spaceDocuments" ? { documents: [{ spaceId, name: spaceId, updatedAt: spaceId === "studio" ? "2026-01-02" : "2026-01-01" }], partial: false } : { spaceId };
     return { status: 200, data: { value } };
@@ -348,6 +348,7 @@ test("the page of all Spaces joins what each Space answers", { timeout: 10000 },
   assert.deepEqual([state.all, state.spaceId, state.show], [true, "personal", { tab: "tasks" }]);
   const call = (method, params = {}) => web.request(client, "call", { id, method, params }, t.signal);
   const board = await call("taskBoard");
+  assert.equal(board.canTrust, true);
   // First in line on top, then what changed last, whatever Space it is in.
   assert.deepEqual([board.tasks.map(task => task.ref), board.projects.map(row => row.id), board.partial, board.canCreate], [["d", "b", "c", "a"], ["q", "p"], false, true]);
   assert.deepEqual((await call("spaceDocuments")).documents.map(row => row.name), ["studio", "personal"]);
@@ -364,11 +365,12 @@ test("the page of all Spaces joins what each Space answers", { timeout: 10000 },
     await assert.rejects(call(method, params), { status: 403 });
   // The page sends its last answer as the person leaves.
   gate = Promise.withResolvers();
-  const answer = call("answerTask", { project: "p", ref: "c", action: "answer", text: "Blue." }).catch(() => {});
+  const answer = call("answerTask", { project: "p", ref: "c", action: "answer", text: "You handle it.", involve: "trust" }).catch(() => {});
   await new Promise(resolve => setImmediate(resolve));
   await web.request(client, "close", { id }, t.signal).catch(() => web.close?.(id));
   gate.resolve();
   await answer;
+  assert.equal(asked.find(([method]) => method === "answerTask")[2].involve, "trust");
   assert.deepEqual(asked.at(-1), ["answered", "studio"]);
   const { id: single } = await web.open(client, { mode: "space", spaceId: "personal" });
   await assert.rejects(web.request(client, "call", { id: single, method: "projectTasks", params: { project: "p", issue: "c" } }, t.signal), { status: 403 });

@@ -352,3 +352,94 @@ test("select all and bulk edit stay within the currently visible tasks", async (
   assert.equal(picked(), 0);
   assert.equal(all.indeterminate, false);
 });
+
+const trustText = "You handle it. I trust you to decide and see this through.";
+test("handing over a decision sends a note and trust together, including after Undo", async t => {
+  const item = task("trust", 1, { stage: "decide", asked: "original" });
+  const page = queueFor(t, [item]);
+  const handOver = () => page.press(button(page.queue.node, "You handle it"));
+  type(page.input(), "Keep the old one.");
+  await handOver();
+  await page.pass(7999);
+  assert.equal(page.sent.length, 0);
+  await button(page.queue.node, "Undo").click();
+  assert.equal(page.input().value, "Keep the old one.");
+  await handOver();
+  await page.pass(8000);
+  assert.deepEqual(page.sent, [{ project: "p1", ref: "trust", asked: "original", action: "answer", involve: "trust", text: trustText + "\nKeep the old one." }]);
+});
+
+test("threads get words for every question, never a choice or consent", async t => {
+  const item = { uid: "thread", ref: "t", thread: true, stage: "decide", title: "Test", asked: "1",
+    message: answers => ({ method: "answerThread", params: { answers } }) };
+  const first = { id: "a", question: "Which?", options: [{ label: "One" }] };
+  const page = queueFor(t, [], { asked: [{ ...item, questions: [first, { id: "b", question: "Why?", options: [] }] },
+    { ...item, asked: "2", questions: [{ ...first, allowCustomAnswer: false }] }, { ...item, asked: "3", need: "Sign in" }] });
+  type(page.input(), "Keep it simple.");
+  await page.press(button(page.queue.node, "You handle it"));
+  await page.pass(8000);
+  assert.deepEqual(page.sent, [{ answers: { a: trustText + "\nKeep it simple.", b: trustText } }]);
+  assert.equal(button(page.queue.node, "You handle it"), undefined);
+  await button(page.queue.node, "Later").click();
+  assert.equal(button(page.queue.node, "You handle it"), undefined);
+});
+
+test("the task card can undo a handover and still sends the words to an older home", async t => {
+  const page = queueFor(t, []);
+  const work = taskWork(task("card", 2, { stage: "decide", asked: "original" }), { changed() {} });
+  const handOver = () => page.press(button(work, "You handle it"));
+  assert.equal(work.querySelectorAll("input").filter(input => input.type === "radio").length, 4);
+  type(work.querySelector("textarea"), "By Friday.");
+  const first = handOver();
+  await page.settle();
+  await page.pass(7999);
+  await button(work, "Undo").click();
+  await first;
+  assert.equal(page.held.at(-1), null);
+  assert.equal(page.sent.length, 0);
+  const second = handOver();
+  await page.settle();
+  await page.pass(8000);
+  await second;
+  assert.deepEqual(page.sent, [{ project: "p1", ref: "card", asked: "original", action: "answer", involve: "trust", text: trustText + "\nBy Friday." }]);
+});
+
+test("the person can give and take back trust without answering a pending question", async t => {
+  const item = task("setting", 1, { stage: "decide", asked: "original", canTrust: true });
+  const work = taskWork({ ...item }, { changed() {} });
+  const editor = work.querySelector("textarea");
+  const calls = [];
+  const receive = ({ detail }) => {
+    const { requestId, method, params } = JSON.parse(detail).message;
+    const { involve } = params.changes[0].set;
+    calls.push([method, involve]);
+    const value = { tasks: [{ ...item, ...(involve === "trust" && { trust: true }) }], failed: [] };
+    window.dispatchEvent(new CustomEvent("WebChannelMessageToContent", { detail: { id: "nostreka", message: { requestId, value } } }));
+  };
+  window.addEventListener("WebChannelMessageToChrome", receive);
+  t.after(() => window.removeEventListener("WebChannelMessageToChrome", receive));
+  const option = name => work.querySelectorAll("strong").find(label => label.children[0].data === name).parentNode.parentNode.children[0];
+  await option("You handle it").onchange();
+  assert.equal(option("You handle it").checked, true);
+  await option("When it’s done").onchange();
+  assert.equal(option("You handle it").checked, false);
+  assert.equal(work.querySelector("textarea"), editor);
+  assert.deepEqual(calls, [["changeTasks", "trust"], ["changeTasks", "report"]]);
+});
+
+test("leaving sends the card answer synchronously and the queue never loses its earlier answer", async t => {
+  const page = queueFor(t, [task("first", 1, { stage: "decide", asked: "a" })]);
+  await page.press(button(page.queue.node, "You handle it"));
+  const work = taskWork(task("second", 2, { stage: "decide", asked: "b" }), { changed() {}, replies: page.queue.replies });
+  const click = page.press(button(work, "You handle it"));
+  await page.settle();
+  assert.deepEqual(page.sent.map(row => row.ref), ["first"]);
+  assert.equal(page.held.at(-1).params.ref, "second");
+  // flushDraft calls this just before closing the old web view, without awaiting it.
+  void page.queue.flush();
+  assert.deepEqual(page.sent.map(row => row.ref), ["first", "second"]);
+  window.dispatchEvent(new Event("pagehide"));
+  await page.pass(8000);
+  await click;
+  assert.equal(page.sent.length, 2);
+});

@@ -9,7 +9,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { promoteRelease } from "../kottos/promote.mjs";
+import { promoteLatest, promoteRelease } from "../kottos/promote.mjs";
 import {
   DEFAULT_LATEST_URL,
   MANIFEST_FILE_NAME,
@@ -667,6 +667,30 @@ test("promotion verifies a private image, rechecks raced builds and closes the p
   latest = { ...result, id };
   assert.equal((await promoteRelease({ ...options, run })).promoted, false);
   assert.equal(closed, 2);
+
+  // Following the feed downloads an archive only for a newer build, and again after a failure.
+  const requests = [];
+  const files = { "latest.json": MANIFEST_FILE_NAME, [MANIFEST_FILE_NAME]: MANIFEST_FILE_NAME, [OCI_ASSET_NAME]: OCI_ASSET_NAME };
+  let broken = false;
+  const fetchImpl = async url => {
+    const name = String(url).split("/").at(-1);
+    requests.push(name);
+    if (broken && name === OCI_ASSET_NAME) return new Response("", { status: 503 });
+    return new Response(readFileSync(join(dir, files[name])));
+  };
+  const feed = { keyPath, run, fetchImpl, latestUrl: "https://example.invalid/latest.json" };
+  assert.equal((await promoteLatest(feed)).promoted, false);
+  assert.deepEqual(requests, ["latest.json"]);
+  latest = { id: "older", build: build - 1 };
+  broken = true;
+  await assert.rejects(promoteLatest(feed));
+  assert.equal(attempts, 2);
+  broken = false;
+  requests.length = 0;
+  assert.equal((await promoteLatest(feed)).promoted, true);
+  assert.deepEqual(requests, ["latest.json", MANIFEST_FILE_NAME, OCI_ASSET_NAME]);
+  attempts = 2;
+  closed = 2;
 
   latest = undefined;
   controller = new AbortController();

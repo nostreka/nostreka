@@ -218,6 +218,8 @@ Use a separate candidate directory for each concurrent preparation. To try a spe
 
 Promotion verifies the signed manifest and OCI archive again, unpacks a private copy, checks the embedded build and commit, then opens the exact image by ID. The profile waits for a seeded copy to pass `/healthz`. Only then does Kottos atomically move the old `latest` to `previous` and select the new image. Running copies keep their image and data.
 
+`node kottos/promote.mjs --latest` follows the published releases instead. It reads the signed feed, and downloads, tests and promotes a release only when its build is newer than `latest`. Run it on a timer. After an error the last good release stays and the next run tries again.
+
 The signed build number determines order. If another promotion wins the race, the command compares again. An older build or a repeat returns `promoted: false`. A conflicting image for the current build fails. A failed check or cancellation before promotion leaves both channels unchanged. The command closes its probe and removes its temporary files. The input directory stays yours. Unpromoted images and older releases remain subject to Kottos image garbage collection.
 
 ## Fetching and verifying a Nostreka AI release (`kottos/release.mjs`)

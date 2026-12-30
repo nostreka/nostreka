@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { button, confirm, date, dialog, el, field, hostError, icon, locale, notice, report, request, t, tool } from "./ui.js";
 import { collection, folderKey, match, projectKey, savedKey, selection, series, sorted } from "./file-collection.js";
-import { chosenFile, draftOf, findFiles, foundFile, foundKey, gapText, reason, scopeKey, scopeSelect } from "./file-finder.js";
+import { chosenFile, chosenLabel, draftOf, findFiles, foundFile, foundKey, gapText, reason, scopeKey, scopeSelect } from "./file-finder.js";
 import { childPath, parentPath } from "./space-path.js";
 import { downloadStream } from "../space-download.mjs";
 import { createLink, showLinks } from "./space-links.js";
@@ -936,11 +936,6 @@ export function spaceFiles(container, space, { folder: initial, fileList, pane, 
           el("div", "stack upload-paths", ...failed.map(line => el("div", "", line))));
       }, "down"],
     ].filter(Boolean);
-  }
-
-  function chosenLabel(file) {
-    const { name, version, current, at } = (file.chosen ? file : chosenFile(file)).chosen;
-    return name.split("/").at(-1) + (version && (!current || file.versions?.length > 1) ? " v" + version : !current && at ? " · " + shortDate.format(at) : "");
   }
 
   function drawChosen() {

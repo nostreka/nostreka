@@ -2,7 +2,9 @@
 // Search in Files by the home, and by the words of messages on computers that only this device can read.
 import { chosenDraft } from "../chosen-files.mjs";
 import { folderKey, projectKey, savedKey } from "./file-collection.js";
-import { el, request, t } from "./ui.js";
+import { el, locale, request, t } from "./ui.js";
+
+const shortDate = new Intl.DateTimeFormat(locale, { day: "numeric", month: "short", year: "numeric" });
 
 const pageSize = 100;
 // A scope is `{ kind }` with what it needs. The names of its options are drawn by `scopeSelect`.
@@ -120,6 +122,12 @@ export function chosenFile(file, revisionId = file.hit?.revisionId ?? file.revis
   const { hit } = file;
   return { ...file, chosen: { revisionId, name: version?.name ?? (hit?.revisionId === revisionId ? hit.name : file.name),
     version: version?.version ?? (hit?.revisionId === revisionId ? hit.version : undefined), current, at: version && Date.parse(version.createdAt) } };
+}
+
+// The version belongs to the name only where there is another one.
+export function chosenLabel(file) {
+  const { name, version, current, at } = (file.chosen ? file : chosenFile(file)).chosen;
+  return name.split("/").at(-1) + (version && (!current || file.versions?.length > 1) ? " v" + version : !current && at ? " · " + shortDate.format(at) : "");
 }
 
 const collectionOf = file => file.kind === "saved" ? file.collection ?? (file.item.fileRef?.delivery === "confirmed" ? "delivery" : "saved") : "folder";

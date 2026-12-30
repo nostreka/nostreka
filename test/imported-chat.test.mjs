@@ -225,18 +225,28 @@ test("a split portal fetches a selected version from Tet only for the chosen Spa
   work.host.config.environment.capabilities.fileDeliveryVersion = 1;
   const revision = { spaceId: space, itemId: "item", revisionId: "old" };
   const fileRef = { version: 1, ...revision, delivery: "confirmed", origin: "file", currentRevisionId: "new" };
-  const reads = [];
+  const reads = [], searches = [];
   const session = await openPortal(t, { work, tet: { ...tet, async request(call, signal) {
     if (call.method === "openSaved") {
       reads.push([call.spaceId, call.params.versionId]);
       return { status: 200, data: { value: { fileRef, name: "old.pdf", mime: "application/pdf", base64: "YQ==" } } };
     }
+    if (call.method === "fileSearch") {
+      searches.push([call.spaceId, call.params.query]);
+      return { status: 200, data: { value: { items: [], nextOffset: null, incomplete: false, gaps: [] } } };
+    }
     const result = await tet.request(call, signal);
-    if (call.method === "catalog") result.data.value.fileDeliveryVersion = 1;
+    if (call.method === "catalog") Object.assign(result.data.value, { fileDeliveryVersion: 1, fileSearchVersion: 1 });
     return result;
   } } });
   const page = tab(session);
   await page.show({ environmentId: "laptop", spaceId: space });
+  // The work host cannot search the library, so the page asks the home for the Space of the draft.
+  const route = { environmentId: "laptop", spaceId: space };
+  session.portal.target(route);
+  const view = await session.portal.post("open", route, t.signal);
+  await session.portal.post("call", { id: view.value.id, method: "fileSearch", params: { query: "offer" } }, t.signal);
+  assert.deepEqual(searches.map(([, query]) => query), ["offer"]);
   page.type("Review");
   assert.deepEqual(reads, []);
   await page.send([revision]);

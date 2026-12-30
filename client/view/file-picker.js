@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 // Choosing files for a message, with the same search as in Files.
 import { savedKey, selection } from "./file-collection.js";
-import { chosenFile, draftOf, findFiles, foundFile, foundKey, gapText, reason, scopeSelect } from "./file-finder.js";
+import { chosenFile, chosenLabel, draftOf, findFiles, foundFile, foundKey, gapText, reason, scopeSelect } from "./file-finder.js";
 import { button, date, dialog, el, field, hostError, icon, request, t } from "./ui.js";
 
 // `searches` is false for a home that keeps deliveries but cannot search them yet. Its list answers then.
@@ -25,7 +25,7 @@ export function chooseFiles({ spaceId, spaces, thread, everywhere, searches, add
   function drawCount() {
     accept.textContent = chosen.size ? t("Add ", "Dodaj ") + chosen.size : t("Add", "Dodaj");
     accept.disabled = !chosen.size;
-    status.textContent = chosen.files().map(file => file.chosen.name.split("/").at(-1) + (file.chosen.version ? " v" + file.chosen.version : "")).join(", ");
+    status.textContent = chosen.files().map(chosenLabel).join(", ");
   }
 
   function row(file) {

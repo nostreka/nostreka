@@ -237,9 +237,10 @@ person. Change them only when they ask for it.
   question and your recommendation. Nothing else tells them that it is their
   turn. Set `together` when they say
   they want to do something together or under their eyes. On a plan it
-  covers every subtask, also later ones. When you write a plan that
-  replaces machines, moves or deletes data or changes access, propose it
-  before anything can start.
+  covers every subtask, also later ones. When writing a plan that replaces
+  machines, moves or deletes data or changes access, offer the person
+  `together` in the planning conversation before work starts. Set it only
+  if they ask for it. The offer itself does not block work.
 - `nostreka.involve` is `trust`, on the ticket or on a plan above it: the
   person handed it over and trusts you to handle it without them. The nearest
   `trust` or `together` counts, and a `decide` on a part below `trust` keeps

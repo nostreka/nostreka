@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
 import { deleteThread } from "../build/seszat/client/thread-delete.mjs";
+import { workspace } from "../build/seszat/client/workspace.mjs";
 import { threadMenuCommand } from "../build/seszat/web/host.mjs";
 
 globalThis.window = new EventTarget();
@@ -36,6 +37,28 @@ test("files stay when their thread could not be deleted, and the thread stays de
   assert.equal(busy.calls.length, 1);
   const away = computers({ away: true });
   assert.deepEqual(await deleteThread(away.pool, away.app, { ...target, ...chosen }), { failed: true });
+});
+
+test("the files are confirmed when the computer reports the thread as gone before the home answers", async t => {
+  const host = { environmentId: "laptop", name: "Laptop", ready: true, generation: 1, projects: [], controller: new AbortController(),
+    threads: new Map([["talk", { id: "talk", title: "Talk" }]]), config: { environment: { capabilities: {} }, providers: [], settings: {} } };
+  const asked = Promise.withResolvers(), answer = Promise.withResolvers();
+  const app = workspace({ hosts: new Map([["laptop", host]]), emit() {} });
+  t.after(() => app.dispose());
+  app.setHome({ remote: true, request({ method }, signal) {
+    return new Promise((resolve, reject) => {
+      signal?.addEventListener("abort", () => reject(signal.reason));
+      if (method !== "deleteThreadFiles") return;
+      asked.resolve();
+      void answer.promise.then(resolve);
+    });
+  } });
+  const result = deleteThread({ async dispatch() {} }, app, { ...target, ...chosen });
+  await asked.promise;
+  host.threads.delete("talk");
+  app.changed(host, [], ["talk"]);
+  answer.resolve({ status: 200, data: { value: { deleted: 2, kept: 0 } } });
+  assert.deepEqual(await result, { deleted: 2, kept: 0 });
 });
 
 test("the web deletes only an idle thread of the owner, also from the archive", () => {

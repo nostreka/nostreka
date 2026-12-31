@@ -832,7 +832,8 @@ export function spaceFiles(container, space, { folder: initial, fileList, pane, 
   });
   // Only the files of this Space's own folders lie in one.
   const movable = file => file.kind === "folder" && file.spaceId === space.id && file.entry?.kind !== "directory";
-  const moving = file => ({ key: file.key, name: file.name, from: file.path, revisionId: file.revisionId });
+  const moving = file => ({ key: file.key, name: file.name, from: file.path, revisionId: file.revisionId,
+    itemId: file.entry.itemId, size: file.entry.size, mtimeMs: file.entry.mtimeMs });
 
   async function chooseTarget(entries) {
     const parents = new Set(entries.map(({ path }) => parentPath(path)));
@@ -884,7 +885,7 @@ export function spaceFiles(container, space, { folder: initial, fileList, pane, 
     if (opened && now.some(({ from }) => from === opened.path)) close();
     await load();
     if (!area.isConnected) return;
-    for (const [row, file] of renewed(left)) row.revisionId = file.revisionId;
+    for (const [row, file] of renewed(left)) Object.assign(row, moving(file));
     const undo = !undoing && moved.length && (() => move(reversed(moved).map(row => ({ ...row, key: folderKey(row.from) })), { undoing: true }));
     const done = (undoing ? t("Moved back: ", "Przywrócono na miejsce: ") : t("Moved: ", "Przeniesiono: ")) + filesCount(moved.length);
     if (!left.length) return notice(done, ...(undo ? [button(t("Undo", "Cofnij"), undo, "accent")] : []));

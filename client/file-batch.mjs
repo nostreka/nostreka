@@ -5,7 +5,7 @@
 //   taken   - the folder has a file with this name
 //   changed - the file is another one than on the list
 //   gone    - the file is no longer there
-//   other   - it is no longer there, and the folder has a different file with its name
+//   other   - it is no longer there, and nothing confirms that the file with its name in the folder is it
 //   newer   - undoing found another file or version where it moved this one, and left it alone
 //   refused - no permission, or a name that cannot be used
 //   failed  - it did not happen, and trying again can help
@@ -53,13 +53,17 @@ export const numbered = (path, number) => {
   return path.slice(0, end) + " (" + number + ")" + path.slice(end);
 };
 
-// A move keeps the revision. A file with the right name alone can be somebody else's.
-const arrived = (row, there) => !there ? "gone" : there.revisionId === row.revisionId ? "done" : "other";
+// Reading a file can give it a new revision, but its ID, size and time stay through a move. A file with the right name
+// and none of that can be somebody else's.
+const same = (row, there) => there.revisionId === row.revisionId ||
+  !!row.itemId && there.itemId === row.itemId && there.size === row.size && there.mtimeMs === row.mtimeMs;
+const arrived = (row, there) => !there ? { state: "gone" } : same(row, there) ? { state: "done", revisionId: there.revisionId } : { state: "other" };
 
 // The rows that bring moved files back. Each still names its revision, so what took its place since then stays.
-export const reversed = moved => moved.map(({ from, to, name, revisionId }) => ({ name, from: to, to: from, revisionId }));
+export const reversed = moved => moved.map(({ from, to, name, revisionId, itemId, size, mtimeMs }) =>
+  ({ name, from: to, to: from, revisionId, itemId, size, mtimeMs }));
 
-// Rows are `{ from, to, revisionId }`. `move(from, to, revisionId)` moves one file and never replaces another, and
+// Rows are `{ from, to, revisionId, itemId, size, mtimeMs }`. `move(from, to, revisionId)` moves one file and never replaces another, and
 // `stat(path)` tells what is at a path. `rename` finds a free name instead of stopping at a taken one.
 export function moveFiles(rows, { move, stat, rename = false, ...options }) {
   const at = async path => {
@@ -70,17 +74,20 @@ export function moveFiles(rows, { move, stat, rename = false, ...options }) {
   };
   async function once(row, to) {
     try {
-      await move(row.from, to, row.revisionId);
-      return { state: "done", to };
+      const answer = await move(row.from, to, row.revisionId);
+      if (answer?.revisionId) return { state: "done", to, revisionId: answer.revisionId };
+      // An older home does not say which revision it is now.
+      const there = await at(to).catch(() => null);
+      return { state: "done", to, revisionId: there && same(row, there) ? there.revisionId : row.revisionId };
     } catch (error) {
       if (error?.name === "AbortError") throw error;
       try {
         if (error?.status === 409) return { state: await at(to) || /exist/i.test(error.message) ? "taken" : "changed", error };
         // An earlier attempt whose answer was lost can have moved it.
-        if (error?.status === 404) return { state: row.state === "unsure" ? arrived(row, await at(to)) : "gone", to, error };
+        if (error?.status === 404) return { ...(row.state === "unsure" ? arrived(row, await at(to)) : { state: "gone" }), to, error };
         if (!lost(error)) throw error;
         if (await at(row.from)) return { state: "failed", error };
-        return { state: arrived(row, await at(to)), to, error };
+        return { ...arrived(row, await at(to)), to, error };
       } catch (cause) {
         if (cause?.name === "AbortError" || cause === error) throw cause;
         return { state: lost(error) ? "unsure" : stateOf(error), to, error };
@@ -90,8 +97,8 @@ export function moveFiles(rows, { move, stat, rename = false, ...options }) {
   return eachFile(rows, async row => {
     let result = await once(row, row.to);
     for (let number = 2; rename && result.state === "taken" && number < 100; number++) result = await once(row, numbered(row.to, number));
-    const { state, to, error } = result;
+    const { state, to, revisionId, error } = result;
     // Nobody knows yet whether it is there, so the next attempt has to look at the same path.
-    return state === "done" ? { state, to } : { state, error, ...(state === "unsure" && { to }) };
+    return state === "done" ? { state, to, revisionId } : { state, error, ...(state === "unsure" && { to }) };
   }, options);
 }

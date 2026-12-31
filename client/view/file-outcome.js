@@ -7,7 +7,7 @@ const reasons = {
   taken: t("The folder already has a file with this name", "W folderze jest już plik o tej nazwie"),
   changed: t("Changed in the meantime", "Zmienił się w międzyczasie"),
   gone: t("No longer here", "Już go tu nie ma"),
-  other: t("No longer here, and the folder has a different file with this name", "Już go tu nie ma, a w folderze jest inny plik o tej nazwie"),
+  other: t("No longer here. The folder has a file with this name, but it may be another one", "Już go tu nie ma. W folderze jest plik o tej nazwie, ale może być inny"),
   newer: t("Replaced or changed after the move, so it stays where it is", "Po przeniesieniu został zastąpiony lub zmieniony, więc zostaje tam, gdzie jest"),
   refused: t("Not allowed", "Brak zgody"),
   failed: t("Didn’t work", "Nie udało się"),

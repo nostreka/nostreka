@@ -2302,7 +2302,11 @@ export function createSpaceFiles(db, options = {}) {
       }
     }
     rememberNames(space, spaceDir, toFull, fromRel, toRel);
-    return { from: fromRel, to: toRel };
+    // The revision can differ from the one that was asked for, because reading a file from disk gives it a new one.
+    // It is done, so a file that is gone again already fails nothing.
+    let revisionId;
+    try { revisionId = stat(space, toRel).revisionId; } catch {}
+    return { from: fromRel, to: toRel, revisionId };
   }
 
   function moveAcrossSpaces(fromSpace, toSpace, itemId) {

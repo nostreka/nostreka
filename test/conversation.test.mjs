@@ -394,3 +394,35 @@ test("a rejected promotion keeps the original queue entry and a stale click cann
     threadId: thread.id, queuedRunId: "queued", targetRunId: "active" }]);
   assert.deepEqual(messages, original);
 });
+
+// A steer carries no model, so the choice has to reach the thread before it.
+test("steering an Auto turn keeps the model only when the person picked it", async t => {
+  const { workspace } = await import("../build/seszat/client/workspace.mjs");
+  const environmentId = "home", modelSelection = { instanceId: "codex", model: "astra" };
+  const thread = { id: "thread", projectId: null, runtimeMode: "full-access", modelSelection, autoModelTier: "standard" };
+  const calls = [];
+  const config = { environment: { capabilities: {} },
+    settings: { defaultRuntimeMode: "full-access", providerInstances: { codex: { driver: "codex", enabled: true } } },
+    providers: [{ instanceId: "codex", driver: "codex", enabled: true, installed: true, status: "ready",
+      auth: { status: "authenticated" }, models: [{ slug: "astra", name: "Astra" }] }] };
+  const host = { environmentId, ready: true, operate: true, generation: 1, controller: new AbortController(), projects: [],
+    threads: new Map([[thread.id, thread]]), config, client: { getConfig: async () => config, threads: {
+      async setModelSelection(id, model) { calls.push(["pick", id, model]); },
+      async send(id, { delivery, modelSelection }) { calls.push([delivery, id, modelSelection]); } } } };
+  let update, state;
+  const app = workspace({ hosts: new Map([[environmentId, host]]), native: async () => {}, emit(type, { update } = {}) { if (type === "view" && update.state) state = { ...state, ...update.state }; },
+    followThread(_, threadId, focus, handle) {
+      update = handle;
+      return { threadId, stop() {}, promptSuggestion() {},
+        projection: () => ({ thread, runs: [{ id: "run", threadId, status: "running" }] }) };
+    } });
+  t.after(() => app.dispose());
+  await app.open({ id: "view", environmentId, threadId: thread.id });
+  update({ messages: [], projectId: null, modelSelection, activeModel: modelSelection, running: true, activeRunId: "run", steerRunId: "run" });
+  const steer = text => app.call("view", "send", { text, targetRunId: "run" });
+  await steer("Also check the dates");
+  assert.deepEqual(calls.splice(0), [["steer", thread.id, undefined]]);
+  await app.call("view", "chooseModel", { id: state.modelOptions[0].id });
+  await steer("And the prices");
+  assert.deepEqual(calls, [["pick", thread.id, modelSelection], ["steer", thread.id, undefined]]);
+});

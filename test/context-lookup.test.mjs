@@ -63,6 +63,20 @@ test("only current descriptions, explicit files and plans with active work enter
   assert.equal(explicit.descriptions[0].document, "guide.md");
 });
 
+test("a named project file needs a query when on and an explicit path without a query when off", async () => {
+  const { lookup, services } = fixture();
+  const documents = [{ space: "Library", name: "guide.md" }];
+  const scope = { projects: ["Library"], documents };
+  const guide = result => result.descriptions?.find(item => item.document === "guide.md");
+  assert.equal(guide(await lookup({ scope, query: undefined })), undefined);
+  assert.ok(guide(await lookup({ scope, query: "gate" })));
+  const access = services.access;
+  services.access = () => ({ ...access(), off: true });
+  assert.equal((await lookup({ scope, query: "gate" })).status, "off");
+  assert.equal((await lookup({ scope: { documents }, query: undefined })).status, "partial");
+  assert.ok(guide(await lookup({ scope, query: undefined })));
+});
+
 test("drafts and historic sections stay out and the original confirmation travels with a decision", async () => {
   const { lookup } = fixture({ read: async (_, name) => ({ name, text: `# Rules
 

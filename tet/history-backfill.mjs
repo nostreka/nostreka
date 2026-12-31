@@ -119,19 +119,26 @@ export function createHistoryBackfill(db, {
       const contact = liveRef(homeEnvironmentId, threadId);
       const environmentId = work?.environmentId ?? homeEnvironmentId;
       const sourceKey = jobSourceKey(threadId, eventId, id);
+      const operationId = "backfill-" + sourceKey.slice(0, 40);
       const attachmentId = notice ? sourceKey : rawId;
       const root = work?.threadId && work.environmentId ? liveRef(work.environmentId, work.threadId) : null;
       const exists = () => sql.get`SELECT 1 FROM tet_job_files WHERE threadId=${threadId} AND eventId=${eventId} AND id=${id}`;
       items.push({
         sourceKey, sourceKind: notice ? "notice" : "job", environmentId, attachmentId,
-        operationId: "backfill-" + sourceKey.slice(0, 40),
+        operationId,
         threadId: work?.threadId ?? threadId, root: root && JSON.stringify(root),
         name: safeName(row.name), mime: safeMime(row.mime), missing: !row.hasBytes,
         // Only a proven first version may start a document here. Legacy copies
         // without a number can be revisions of files never forwarded to Tet.
         needsWorker: !notice && (meta?.version ?? row.version) !== 1,
         resolveAccess() {
-          if (!exists() || lib.fileHidden(environmentId, attachmentId) || lib.fileHidden(null, rawId)) return { deleted: true };
+          if (!exists()) return { deleted: true };
+          if (lib.fileHidden(environmentId, attachmentId) || lib.fileHidden(null, rawId)) {
+            // Only the original worker upload may finish into the trash. Other copies stay hidden.
+            if (!root || !sql.get`SELECT 1 FROM lib_deliveries WHERE key=${JSON.stringify([environmentId, operationId])}
+              AND threadId=${root.threadId} AND attachmentId=${attachmentId} AND state='pending' AND input->>'trashOnArrival'=1`)
+              return { deleted: true };
+          }
           if (!lib.spaceOf(contact)) return { denied: "access" };
           if (notice) {
             const post = sql.get`SELECT spaceId FROM tet_posts WHERE kind='notice' AND threadId=${threadId} AND messageId=${eventId}`;

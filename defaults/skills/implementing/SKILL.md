@@ -109,11 +109,8 @@ A normal documented setup step needs no follow-up. If a broken bootstrap,
 stale path or similar problem has an obvious, authorized fix within scope,
 fix it at the source and mention the change in your report.
 
-For side issues follow `craft-standards`. Use `report_friction` when available
-unless the person or project specifies another route. A failed call ends the
-attempt. Only when the tool is absent, describe recurring problems in the
-owning tracker when authorized, otherwise in the reply. Include the trigger,
-workaround and expected fix if known.
+For side issues follow `craft-standards`, including its immediate response
+to serious risks. A recurring problem alone is no reason to open a task.
 
 A passing retry can hide a recurring problem. Make tool and setup corrections
 through their owning source, never by ad-hoc installation or by editing

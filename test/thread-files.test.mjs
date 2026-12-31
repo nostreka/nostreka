@@ -142,7 +142,7 @@ test("files of a conversation deleted before they arrived stay in its Space and 
   assert.deepEqual(await w.names(), []);
 });
 
-test("a deletion handover resumes pending history in its Space after restart unless explicitly deleted", async t => {
+test("a deletion handover resumes after restart and puts selected files in the original Space’s trash", async t => {
   const w = await world(t), space = await secret(w), caller = { threadId: "talk" };
   const ref = w.ref("talk"), files = ["stay", "gone"].map(id => ({ name: id + ".pdf", mime: "application/pdf", attachmentId: id }));
   w.link.storageAway = true;
@@ -167,7 +167,11 @@ test("a deletion handover resumes pending history in its Space after restart unl
   await until(async () => !(await resumed.list(caller)).length);
   assert.equal(destinations.get("stay"), space);
   assert.deepEqual([await w.names(space), await w.names()], [["stay.pdf"], []]);
-  assert.equal((await resumed.status("history-gone", caller)).reason, "cancelled");
+  assert.equal((await resumed.status("history-gone", caller)).reason, "deleted");
+  const [trashed] = await w.call("deletedFiles", {}, space);
+  assert.equal(trashed.name, "gone.pdf");
+  await w.call("restoreFile", { id: trashed.id }, space);
+  assert.deepEqual(await w.names(space), ["gone.pdf", "stay.pdf"]);
 });
 
 test("a keep retries a failed history scan and ignores a late refusal from a running scan", async t => {
@@ -260,13 +264,14 @@ test("people and agents find the same exact photo by a live message, until the s
   const { itemId: id, revisionId } = fileRef;
   globalThis.searchMessages = [
     { threadId: "talk", messageId: "wrong", text: "ulewa nie ta", attachments: [{ id: "another" }] },
-    { threadId: "talk", messageId: "right", text: "Ale ulewa!", attachments: [{ id: "photo" }] },
+    { threadId: "talk", messageId: "right", text: "Ale ulewa! ![IMG_4821.jpg](t3-context://v1/image/e40285db-be62-4a7d-8fa9-29e452857c3d) [map](https://example.org)", attachments: [{ id: "photo" }] },
   ];
   t.after(() => { delete globalThis.searchMessages; delete globalThis.beforeFileContext; delete globalThis.searchUnavailable; });
   const search = (query, params) => w.call("fileSearch", { query, ...params });
   const expected = await search("ulewa");
   assert.equal(expected.items.length, 1);
-  assert.deepEqual(expected.items[0].match, { kind: "message", text: "Ale ulewa!", ref: { ...w.ref("talk"), messageId: "right" } });
+  assert.deepEqual((await search("e40285db")).items, []);
+  assert.deepEqual(expected.items[0].match, { kind: "message", text: "Ale ulewa! IMG_4821.jpg [map](https://example.org)", ref: { ...w.ref("talk"), messageId: "right" } });
   assert.deepEqual(expected.items[0].fileRef, fileRef);
   assert.deepEqual(await w.call("spaceFilesDelivery", { environmentId: "laptop", threadId: "other", op: "search", query: "ulewa" }), expected);
   assert.deepEqual(await w.call("agentSearchDocuments", { query: "ulewa" }), expected);

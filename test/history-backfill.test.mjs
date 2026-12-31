@@ -765,3 +765,50 @@ test("createHome keeps backfill off when library is unconfigured, enforces Tet c
   assert.equal(status.deliveries.confirmed, 1);
   await assert.rejects(homeOn.call("libraryBackfillStatus", "personal", {}, t.signal, false), { status: 403 });
 });
+
+async function pendingWorkerTrash(t) {
+  const w = world(t, { remoteNas: true });
+  const ref = { source: "seszat", environmentId: "laptop", threadId: "worker" };
+  w.lib.assign(ref, "personal");
+  w.db.prepare("INSERT INTO tet_matters(id, spaceId, kind, origin, data, status) VALUES ('m1','personal','job','{}',?,'delivered')")
+    .run(JSON.stringify({ work: { ref } }));
+  const file = { id: "worker-11111111-2222-3333-4444-555555555551-html", name: "report.html", mime: "text/html", publishedHeight: 300, version: 1, base64: b64("original") };
+  w.conversations.storeFile("contact-1", "matter/m1/run1", file, ref);
+  w.storageAway = true;
+  await w.backfill.runOnce();
+  const { trash } = w.deliveries;
+  const { pending } = trash.threadFiles(ref, "personal", false);
+  assert.deepEqual(pending.map(row => row.name), ["report.html"]);
+  assert.deepEqual(trash.deleteThreadFiles(ref, "personal", { pending }, false), { deleted: 1, kept: 0 });
+  return { w, ref, file, trash };
+}
+
+test("a worker copy selected during an outage finishes only into the trash and can be restored", async t => {
+  const { w, ref, file, trash } = await pendingWorkerTrash(t);
+  // A second source for the same attachment must not inherit the original operation's exception.
+  w.conversations.storeFile("contact-1", "matter/m1/run2", file, ref);
+  const waiting = await w.backfill.runOnce();
+  assert.equal(waiting.counts.pending, 1);
+  assert.equal(waiting.counts.deleted, 1);
+  w.storageAway = false;
+  const result = await w.backfill.runOnce();
+  assert.equal(result.counts.deleted, 2);
+  assert.deepEqual(w.deliveredItems(), []);
+  const rows = trash.list("personal");
+  assert.deepEqual(rows.map(row => row.name), ["report.html"]);
+  trash.restore("personal", { id: rows[0].id });
+  await w.backfill.runOnce();
+  assert.equal(w.deliveredItems().length, 1);
+  assert.deepEqual(await w.deliveries.bytes(w.lib.item("personal", rows[0].id)), Buffer.from("original"));
+});
+
+test("moving the worker out of reach still blocks an upload bound for the trash", async t => {
+  const { w, ref, trash } = await pendingWorkerTrash(t);
+  const secret = w.lib.createSpace({ name: "Secret", seesOthers: false, visibleToOthers: false });
+  w.beforeStore = () => w.db.prepare("UPDATE lib_threads SET spaceId=? WHERE key=?").run(secret.id, JSON.stringify(ref));
+  w.storageAway = false;
+  const result = await w.backfill.runOnce();
+  assert.equal(result.counts.denied, 1);
+  assert.deepEqual(trash.list("*"), []);
+  assert.deepEqual(w.deliveredItems("*"), []);
+});

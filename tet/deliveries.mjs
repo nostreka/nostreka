@@ -99,6 +99,10 @@ export function createDeliveries(db, { rootId, lib, storage, resolve, rootOf = (
     if (row.state !== "pending") return failed("cancelled", "This delivery was cancelled.");
   }
 
+  // A deleted attachment is hidden immediately. Only its original upload can finish into the trash.
+  const toTrash = row => row && JSON.parse(row.input).trashOnArrival;
+  const hidden = (environmentId, attachmentId, row) => attachmentId && lib.fileHidden(environmentId, attachmentId) && !toTrash(row);
+
   const otherDelivery = (environmentId, attachmentId, key) =>
     sql.get`SELECT * FROM lib_deliveries WHERE attachmentId=${attachmentId} AND key->>0=${environmentId} AND key<>${key}
       AND state IN ('pending','confirmed') ORDER BY state LIMIT 1`;
@@ -156,7 +160,7 @@ export function createDeliveries(db, { rootId, lib, storage, resolve, rootOf = (
     const done = row && settled(row, caller);
     if (done) return done;
     if (attachmentId !== null) {
-      if (lib.fileHidden(p.environmentId, attachmentId)) return failed("deleted", "This file was deleted.");
+      if (hidden(p.environmentId, attachmentId, row)) return failed("deleted", "This file was deleted.");
       // One attachment is one document, whichever way it was handed over first.
       const twin = otherDelivery(caller.environmentId, attachmentId, key);
       if (twin?.state === "confirmed") {
@@ -205,7 +209,7 @@ export function createDeliveries(db, { rootId, lib, storage, resolve, rootOf = (
     const input = JSON.parse(row.input);
     const root = row.root ?? (caller.rootOf ?? rootOf)(caller);
     const early = settled(row, caller)
-      ?? (row.attachmentId && lib.fileHidden(caller.environmentId, row.attachmentId) ? failed("deleted", "This file was deleted.") : null)
+      ?? (hidden(caller.environmentId, row.attachmentId, row) ? failed("deleted", "This file was deleted.") : null)
       ?? target(caller, input, row.spaceId).refused;
     if (early) return early;
     const { stored, offset, damaged, full } = await delivered(row.hostId, client => client.libraryStore(row.uploadId));
@@ -217,7 +221,7 @@ export function createDeliveries(db, { rootId, lib, storage, resolve, rootOf = (
       const fresh = find(row.key);
       const done = settled(fresh, caller);
       if (done) return done;
-      if (fresh.attachmentId && lib.fileHidden(caller.environmentId, fresh.attachmentId)) return failed("deleted", "This file was deleted.");
+      if (hidden(caller.environmentId, fresh.attachmentId, fresh)) return failed("deleted", "This file was deleted.");
       const { refused, spaceId, current } = target(caller, input, row.spaceId);
       if (refused) return refused;
       let entry = current;
@@ -226,9 +230,11 @@ export function createDeliveries(db, { rootId, lib, storage, resolve, rootOf = (
           name: input.name, mime: input.mime, sha256: input.sha256, size: input.size, version: current ? history.nextVersion(current.id) : 1, stored: { hostId: row.hostId, rootId: row.rootId } });
       }
       sql.run`UPDATE lib_deliveries SET state='confirmed', root=${root}, itemId=${entry.id}, revisionId=${entry.revisionId}, version=${entry.version} WHERE key=${row.key}`;
+      // The person can delete the conversation while storage verifies the upload.
+      if (toTrash(fresh)) trash.discard(entry);
       return confirmed(find(row.key), caller);
     });
-    if (result.state === "confirmed") changed?.();
+    if (result.state === "confirmed" || result.reason === "deleted") changed?.();
     return result;
   }
 

@@ -132,7 +132,8 @@ test("MCP lookup_context forwards trusted caller metadata, refuses non-owner tur
   const tet = tools.find(tool => tool.name === "lookup_context");
   assert.equal(toolInfo?.description, tet.description);
   assert.match(tet.description, /exceptions/);
-  assert.match(tet.description, /off.*search/);
+  assert.match(tet.description, /scope\.projects.*scope\.documents.*add a query/);
+  assert.match(tet.description, /off.*search.*no query or ids/);
   assert.equal(toolInfo?.annotations?.readOnlyHint, true);
 
   const args = {

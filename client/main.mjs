@@ -439,7 +439,11 @@ async function command(method, args, transfer) {
           await handle.writeFile(file.text);
           await handle.close();
         } else if (method === "downloadSavedFile") {
-          await pipeline(savedParts(offset => app.call(id, "savedChunk", { id: file.id, versionId: file.versionId, offset })), handle.createWriteStream());
+          // Only the versions that the home stores as files come in parts. The others are small and come whole.
+          const version = { id: file.id, versionId: file.versionId };
+          const whole = await app.call(id, "previewSaved", version).catch(error => { if (error.status !== 413) throw error; });
+          if (whole) await handle.writeFile(Buffer.from(whole.base64, "base64"));
+          else await pipeline(savedParts(offset => app.call(id, "savedChunk", { ...version, offset })), handle.createWriteStream());
         } else {
           const stream = downloadStream((method, params) => app.call(id, method, params), file);
           await pipeline(stream, handle.createWriteStream());

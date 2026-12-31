@@ -4,7 +4,8 @@ import { DatabaseSync } from "node:sqlite";
 import { PROVIDER_SEND_TURN_MAX_FILE_BYTES as maxFile } from "@seszat/contracts";
 import { publishRouting, routingCatalog, routingDocument, routingSnapshot } from "../client/model-routing.mjs";
 import { outgoing, pendingRequests } from "../client/transcript.mjs";
-import { deliveryActions, deliveryTargets, pullState, releaseState } from "../shared/delivery-targets.mjs";
+import { deliveryActions } from "../shared/delivery-targets.mjs";
+import { releaseOf, stateOf, targetsOf } from "./delivery-tool.mjs";
 import { wireRef } from "../shared/file-ref.mjs";
 import { receiveFiles, sendFile } from "../shared/remote.mjs";
 import { busy, fail, granted, liveRef, modelChoices, routingTiers, send } from "../shared/seszat.mjs";
@@ -321,7 +322,7 @@ export function serveWork(channel, path, grant, host) {
       modelRouting: routing, modelChoices: routing, gitSources: typeof host.gitSources === "function", history: 1, threadStates: true, settle: true,
       // Homes that read these from `delivery` offered a consent they could not act on.
       ...(routing && pullAction && { pullActions: deliveryActions(config) }),
-      ...(routing && releaseJob && { releaseJobs: host.releaseJobs.names() }),
+      ...(routing && releaseJob && { releaseJobs: host.releaseJobs.names(), ...(host.deliveryTool && { deliveryTool: host.deliveryTool.offers() }) }),
       // What kind of computer this is, so the home can prefer one that stays on.
       machine: config?.environment.platform?.machine };
     }
@@ -349,9 +350,9 @@ export function serveWork(channel, path, grant, host) {
       };
     }
     if (action === "syncRouting" && routing) return syncRouting(rest);
-    if (action === "deliveryTargets" && routing) return deliveryTargets(client, rest, signal);
-    if (action === "releaseState" && routing) return releaseState(client, { ...rest, runId }, signal);
-    if (action === "pullState" && routing) return pullState(client, rest, signal);
+    if (action === "deliveryTargets" && routing) return targetsOf(host.deliveryTool?.tool, client, rest, signal);
+    if (action === "releaseState" && routing) return releaseOf(host.deliveryTool?.tool, client, { ...rest, runId }, signal);
+    if (action === "pullState" && routing) return stateOf(host.deliveryTool?.tool, client, rest, signal);
     // The home has asked the person's consent for exactly this action. Nothing else of the pull request can be changed here.
     if (action === "pullAction" && routing && pullAction) {
       if (await verifyAccess(host, undefined, signal) == null) fail(503, "Reconnect to the work host.");
@@ -556,7 +557,7 @@ export function workClient(channel, onSettled) {
     const parts = [];
     let size = 0;
     const download = action === "file" || action === "backupFile";
-    const timer = setTimeout(finish, action.startsWith("backup") || ["pullAction", "releaseState", "releaseJob"].includes(action) ? 120_000 : 35_000);
+    const timer = setTimeout(finish, action.startsWith("backup") || ["pullAction", "pullState", "releaseState", "releaseJob"].includes(action) ? 120_000 : 35_000);
     const abort = () => finish();
     signal?.addEventListener("abort", abort, { once: true });
     function finish(reply) {

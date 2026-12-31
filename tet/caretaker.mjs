@@ -26,6 +26,7 @@ export function threadActivity(row, now) {
 
 // Threads at work in one Space, unless the person chose another number.
 const SLOTS = 3;
+const AWAKE = 3;
 const MOST = 10;
 const BATCH = 5;
 // A task the caretaker keeps starting without an end goes to the person.
@@ -293,7 +294,7 @@ const faulty = pull => `The review of ${pull.url} at commit ${pull.review.head} 
 // A message that goes back to the author of a pull request, whatever the mode of the caretaker.
 const returned = id => /^(faults|stuck|back):/.test(id);
 
-export function createCaretaker(db, { kata, handovers, problems = async () => [], callbacks = async () => [], acknowledge = async () => {}, reports = async () => ({ reports: [] }), repairs = async () => 0, spaces, projectsIn, readers, taskHost, start, adopt, result, write, settle, changed, autonomy = () => balanced, reported = () => false, now = Date.now, every = minute }) {
+export function createCaretaker(db, { kata, handovers, problems = async () => [], heard = () => {}, callbacks = async () => [], acknowledge = async () => {}, reports = async () => ({ reports: [] }), repairs = async () => 0, spaces, projectsIn, readers, taskHost, start, adopt, result, write, settle, changed, autonomy = () => balanced, reported = () => false, now = Date.now, every = minute }) {
   db.exec(`CREATE TABLE IF NOT EXISTS tet_care (spaceId TEXT PRIMARY KEY, mode TEXT NOT NULL, rest INTEGER NOT NULL DEFAULT 0);
     CREATE TABLE IF NOT EXISTS tet_care_starts (uid TEXT PRIMARY KEY, starts INTEGER NOT NULL, answer TEXT);
     CREATE TABLE IF NOT EXISTS tet_care_stalls (uid TEXT PRIMARY KEY, tries INTEGER NOT NULL, at TEXT NOT NULL, seen INTEGER NOT NULL DEFAULT 0);
@@ -324,6 +325,15 @@ export function createCaretaker(db, { kata, handovers, problems = async () => []
   const off = id => settings(id).mode === "off" || !spaces().some(space => space.id === id);
   const reviews = id => spaces().some(space => space.id === id) ? settings(id).reviews : 0;
   const slots = setting => setting.threads ?? SLOTS;
+  // A release can end many changes at once. Of the threads that it wakes, only a few are at work at a time. One that is at
+  // work anyway hears of it right away.
+  function mayWake(state, states) {
+    if (state.active) return true;
+    const woken = sql.all`SELECT DISTINCT data->>'$.ref.threadId' AS id, max(data->>'$.startedAt') AS at FROM tet_care_work WHERE data->>'$.delivered'=1
+      AND (id LIKE 'faults:%' OR id LIKE 'stuck:%' OR id LIKE 'back:%') AND data->>'$.startedAt'>${now() - hour} GROUP BY 1`;
+    // A turn takes a moment to show.
+    return woken.filter(({ id, at }) => states.get(id)?.active || now() - at < 2 * minute).length < AWAKE;
+  }
   for (const { spaceId } of sql.all`SELECT spaceId FROM tet_care`) remember(spaceId);
   const atWork = id => sql.all`SELECT id,data FROM tet_care_work WHERE spaceId=${id} AND ended IS NULL ORDER BY rowid`
     .map(row => ({ id: row.id, spaceId: id, ...JSON.parse(row.data) }));
@@ -859,7 +869,11 @@ export function createCaretaker(db, { kata, handovers, problems = async () => []
     for (const { id, pull, task, text: message } of back) {
       const row = sql.get`SELECT data,ended FROM tet_care_work WHERE id=${id}`;
       // Under way, or the message has arrived.
-      if (row && (row.ended === null || !JSON.parse(row.data).message)) continue;
+      if (row?.ended === null) continue;
+      if (row && !JSON.parse(row.data).message) {
+        heard(id);
+        continue;
+      }
       const owner = projects.find(row => row.id === task.project), state = states.get(pull.thread);
       const job = { id, spaceId: space.id, reason: "resume", startedAt: now(), sent: [], message: { id: randomUUID(), text: message },
         tasks: [{ project: owner.id, name: owner.kataProject, uid: task.uid, ref: task.ref, title: task.title, moved: moved(task) }] };
@@ -872,7 +886,8 @@ export function createCaretaker(db, { kata, handovers, problems = async () => []
           Object.assign(job, { messageId: its.messageId, sent: its.sent });
           used++;
         // The ID of this job names the version and is no UUID, which a work host asks for.
-        } else Object.assign(job, { answer: pull.review?.at ?? pull.at, adoptId: randomUUID() });
+        } else if (!mayWake(state, states)) continue;
+        else Object.assign(job, { answer: pull.review?.at ?? pull.at, adoptId: randomUUID() });
         save(job);
         await dispatch(job);
         changed();
@@ -912,7 +927,8 @@ export function createCaretaker(db, { kata, handovers, problems = async () => []
           if (used >= slots(settings(space.id))) continue;
           Object.assign(job, { messageId: its.messageId, sent: its.sent });
           used++;
-        } else Object.assign(job, { answer: at ?? pull.at, adoptId: randomUUID() });
+        } else if (!mayWake(state, states)) continue;
+        else Object.assign(job, { answer: at ?? pull.at, adoptId: randomUUID() });
         save(job);
         await dispatch(job);
         changed();

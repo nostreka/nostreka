@@ -6,14 +6,16 @@ import { Connect } from "../overlay/src/zen/urlbar/NostrekaConnect.sys.mjs";
 import { binding, bindingPath, requireBinding } from "../connect/pair.mjs";
 import { observe, serve } from "../connect/listener.mjs";
 import { localPullActions } from "../connect/pull-actions.mjs";
-import { localReleaseJobs, releaseJobs } from "../connect/release-jobs.mjs";
+import { localDeliveryTool, releaseOf, stateOf, targetsOf } from "../connect/delivery-tool.mjs";
+import { localReleaseJobs, offered as localOffer, releaseJobs } from "../connect/release-jobs.mjs";
 import { requireWorkHost } from "../shared/host-grant.mjs";
 import { operator } from "../connect/directory.mjs";
 import { routingDocument } from "../client/model-routing.mjs";
 import { workClient } from "../connect/work.mjs";
 import { executorBridge, forgetBrowser } from "../connect/gecko.mjs";
 import { routes } from "../shared/routes.mjs";
-import { deliveryActions, deliveryTargets, pullState, releaseState } from "../shared/delivery-targets.mjs";
+import { validPattern } from "../shared/delivery-patterns.mjs";
+import { deliveryActions } from "../shared/delivery-targets.mjs";
 import { storageClient } from "../shared/storage-protocol.mjs";
 import { readHosts } from "../shared/transport.mjs";
 import { fail, liveRef } from "../shared/seszat.mjs";
@@ -23,6 +25,13 @@ import { serveContact } from "../web/channel.mjs";
 // jobs it created or adopted with the current tools grant, in their original Space.
 // Memory reads the person's own threads on each work host as a reader in `readers`. With `db` the home
 // remembers each reader's grant, so a host asleep after a restart still reports a gap and keeps its vectors.
+// What a computer says about its operator's own delivery tool. An older computer says nothing.
+function toolOffer(offer) {
+  const list = (value, test) => Array.isArray(value) ? value.filter(test) : [];
+  const pulls = list(offer?.pulls, validPattern), timetable = list(offer?.timetable, row => typeof row?.job === "string" && typeof row.zone === "string" && Array.isArray(row.hours));
+  return { ...(pulls.length && { pulls }), ...(timetable.length && { timetable }), ...(offer?.schedule && { schedule: offer.schedule }), ...(typeof offer?.project === "string" && { project: offer.project }) };
+}
+
 export function workHosts(file, home, changed, tet, people, onImportGrants, onStorageEvent, connectRoutes = routes,
   { readers = new Map(), db, observeHandoffs, jobSettled, onStatus, notifications, contactOnly, links } = {}) {
   const targets = new Map();
@@ -36,6 +45,7 @@ export function workHosts(file, home, changed, tet, people, onImportGrants, onSt
   const local = file && !tet ? resolve(dirname(file), "../..") : null;
   const pullAction = local && db ? localPullActions(db, local, home.environmentId, home.person?.subject) : null;
   const releaseJob = local && db ? localReleaseJobs(db, local) : null;
+  const tool = releaseJob ? localDeliveryTool(local) : null;
   const browser = local && !home.person ? executorBridge(local, home.environmentId) : null;
   let saved;
   function idle(target) {
@@ -251,10 +261,11 @@ export function workHosts(file, home, changed, tet, people, onImportGrants, onSt
       const target = targets.get(route.id);
       if (current() && target?.request === request) jobSettled?.(space, liveRef(target.environmentId, threadId));
     });
-    const { environmentId, name, result, adopt, prepare, guidanceSync, gitSources, modelRouting, modelChoices, history, threadStates, settle, fileDeliveryRetryVersion, machine, pullActions, releaseJobs: offered } = await request("hello");
+    const { environmentId, name, result, adopt, prepare, guidanceSync, gitSources, modelRouting, modelChoices, history, threadStates, settle, fileDeliveryRetryVersion, machine, pullActions, releaseJobs: offered, deliveryTool } = await request("hello");
     // An older computer names nothing it can do on a pull request.
     const actions = Array.isArray(pullActions) ? pullActions.filter(action => typeof action === "string") : [];
     const jobs = Array.isArray(offered) ? offered.filter(job => typeof job === "string") : [];
+    const own = toolOffer(deliveryTool);
     if (!current()) return;
     // A home that moved onto its work host still holds the grant to it. Only closing the channel would dial it again
     // every few seconds for good, and each time the host prepares a whole session.
@@ -272,10 +283,10 @@ export function workHosts(file, home, changed, tet, people, onImportGrants, onSt
     const refresh = reconnect || target.fileDeliveryRetry !== (fileDeliveryRetryVersion === 1) || target.name !== name || target.result !== (result >= 3) || target.adopt !== (adopt === true) ||
       target.guidanceSync !== (guidanceSync === true) || target.gitSources !== (gitSources === true) ||
       target.modelRouting !== (modelRouting === true) || target.modelChoices !== (modelChoices === true) || target.history !== (history === 1) || target.threadStates !== (threadStates === true) || target.machine !== machine ||
-      target.delivery?.join() !== actions.join() || target.releaseJobs?.join() !== jobs.join();
+      target.delivery?.join() !== actions.join() || target.releaseJobs?.join() !== jobs.join() || JSON.stringify(target.tool) !== JSON.stringify(own);
     Object.assign(target, { name, machine, request, ready: true, lazy: route.mode === "control", result: result >= 3, adopt: adopt === true, prepare,
       modelRouting: modelRouting === true, modelChoices: modelChoices === true, guidanceSync: guidanceSync === true, gitSources: gitSources === true,
-      fileDeliveryRetry: fileDeliveryRetryVersion === 1, history: history === 1, threadStates: threadStates === true, settle: settle === true, delivery: actions, releaseJobs: jobs });
+      fileDeliveryRetry: fileDeliveryRetryVersion === 1, history: history === 1, threadStates: threadStates === true, settle: settle === true, delivery: actions, releaseJobs: jobs, tool: own });
     connectReader(target, route.id);
     if (reconnect && target.modelRouting && home.ready) {
       void pushRouting(target).catch(() => {}).then(() => {
@@ -478,21 +489,21 @@ export function workHosts(file, home, changed, tet, people, onImportGrants, onSt
     },
     // The person's computers and what each can do on a pull request for them.
     deliveryHosts() {
-      const hosts = Array.from(targets.values(), ({ environmentId, name, ready, delivery, releaseJobs }) =>
-        ({ environmentId, name, ready, actions: delivery ?? [], jobs: releaseJobs ?? [] }));
+      const hosts = Array.from(targets.values(), ({ environmentId, name, ready, delivery, releaseJobs, tool }) =>
+        ({ environmentId, name, ready, actions: delivery ?? [], jobs: releaseJobs ?? [], ...tool }));
       if (!home.tetOnly && (!home.person || home.environmentOwnerSubject === home.person.subject))
         hosts.unshift({ environmentId: home.environmentId, name: home.name, ready: home.ready, actions: pullAction ? deliveryActions(home.config) : [],
-          jobs: releaseJob ? releaseJobs(local).jobs : [] });
+          jobs: releaseJob ? releaseJobs(local).jobs : [], ...(releaseJob && toolOffer(localOffer(local))) });
       return hosts;
     },
     deliveryTargets(environmentId, input, signal) {
-      return environmentId === home.environmentId ? deliveryTargets(home.client, input, signal) : this.call(environmentId, "deliveryTargets", input, signal);
+      return environmentId === home.environmentId ? targetsOf(tool, home.client, input, signal) : this.call(environmentId, "deliveryTargets", input, signal);
     },
     releaseState(environmentId, input, signal) {
-      return environmentId === home.environmentId ? releaseState(home.client, input, signal) : this.call(environmentId, "releaseState", input, signal);
+      return environmentId === home.environmentId ? releaseOf(tool, home.client, input, signal) : this.call(environmentId, "releaseState", input, signal);
     },
     pullState(environmentId, input, signal) {
-      return environmentId === home.environmentId ? pullState(home.client, input, signal) : this.call(environmentId, "pullState", input, signal);
+      return environmentId === home.environmentId ? stateOf(tool, home.client, input, signal) : this.call(environmentId, "pullState", input, signal);
     },
     // Asked only after the consent (tet/delivery-grants.mjs). An offline computer refuses and no other one takes over.
     pullAction(environmentId, { action, ...input }, signal) {

@@ -27,6 +27,8 @@ import { createDeliveries } from "./deliveries.mjs";
 import { createHistoryBackfill } from "./history-backfill.mjs";
 import { createDeliveryGrants } from "./delivery-grants.mjs";
 import { createReleaseJobGrants } from "./release-jobs.mjs";
+import { polish } from "./pull-reviews.mjs";
+import { createReleaseTimetable } from "./release-timetable.mjs";
 import { createBackup } from "./backup.mjs";
 import { createAssistant } from "./assistant.mjs";
 import { createDynamicHelpers } from "./dynamic-helpers.mjs";
@@ -703,7 +705,7 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
   const handovers = assistant.kata && createPullHandovers(db, {
     kata: assistant.kata, getSpace: lib.space, now: config.now, discoverProjects,
     care: space => caretaker.read(space), checkNewTask: from => checkNewTask(from), findProject: (caller, name) => findAgentSpace(caller, name, row => row.kataProject),
-    reported: project => reported(project), automatic: op => grants.automatic(op), enrolled: (...args) => grants.enrolled(...args),
+    reported: project => reported(project), automatic: op => grants.automatic(op), enrolled: (...args) => grants.enrolled(...args), tool: op => grants.tool(op),
   });
   const documentLinks = createDocumentLinks(db, {
     lib, storage: work.storage, kata: assistant.kata, now: config.now, findSpace: (caller, query) => findAgentSpace(caller, query),
@@ -727,21 +729,45 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
     active: id => granted(home) && lib.spaces().some(row => row.id === id && !row.archived),
   });
   const jobs = createReleaseJobGrants(db, {
-    now: config.now, hosts: () => work.deliveryHosts(), perform: (...args) => work.releaseJob(...args),
+    now: config.now, hosts: () => work.deliveryHosts(), perform: (...args) => work.releaseJob(...args), scheduled: (...args) => !!grants?.scheduled(...args),
     active: id => granted(home) && lib.spaces().some(row => row.id === id && !row.archived),
   });
+  const runJob = (spaceId, order, signal) => jobs.run(lib.space(spaceId), order, signal);
+  const timetable = grants && createReleaseTimetable(db, {
+    computers: () => grants.timetables(), now: config.now, run: runJob, outcome: (spaceId, id, signal) => jobs.outcome({ id: spaceId }, id, signal),
+    // The first line of the reason names the problem, so the same one makes one task until somebody has closed it.
+    async trouble({ spaceId, project }, { job, reason }, signal) {
+      const owner = lib.spaces().filter(row => row.kataProject && row.parentId === spaceId).sort((a, b) => (b.kataProject === project) - (a.kataProject === project))[0];
+      if (!owner) fail(404, "This Space has no project.");
+      const { tasks } = await assistant.kata.board([owner], signal), pl = polish(...tasks.slice(0, 50).map(task => task.title));
+      const first = reason.split("\n")[0] || (pl ? "bez podanej przyczyny" : "no reason given");
+      const title = `${pl ? "Wydanie stanęło" : "A release stopped"} (${job}): ${first}`.slice(0, 200);
+      if (tasks.some(task => task.stage !== "done" && task.title === title)) return;
+      const again = `nostreka-ai pulls release ${job} --reason "…"`;
+      await assistant.kata.create(owner, { title, priority: 0, metadata: { "nostreka.involve": "trust", "nostreka.go": true }, body: reason + "\n\n" + (pl ?
+        `Napraw przyczynę i oddaj poprawkę jak każdą zmianę. Następne wydanie ruszy samo o swojej godzinie, a od razu uruchamia je \`${again}\`.` :
+        `Repair the cause and hand the repair over like any change. The next release starts by itself at its hour, and \`${again}\` starts it now.`) }, signal);
+    },
+  });
   const delivery = grants && createPullDelivery(db, {
-    handovers, grants, now: config.now, woke: () => void caretaker.check(),
+    handovers, grants, now: config.now, woke: () => void caretaker.check(), promote: runJob, releaseNow: (...args) => timetable.ask(...args),
     look: (op, { environmentId, accountId }, more, signal) => {
       const at = op.id.lastIndexOf("#");
       return work.pullState(environmentId, { repository: op.id.slice(0, at), number: Number(op.id.slice(at + 1)), accountId, ...more }, signal);
     },
     task: (link, signal) => assistant.kata.pullTask(lib.space(link.project), link.ref, signal),
   });
+  // What agents see on the command line, with the tasks they may read.
+  const seenBy = caller => id => lib.spaces().some(row => row.id === id && sees(caller, row));
+  const listPulls = caller => ({
+    pulls: (delivery?.list(op => seenBy(caller)(op.tasks[0]?.project)) ?? [])
+      .map(({ tasks, ...row }) => ({ ...row, tasks: tasks.map(link => `${lib.space(link.project).kataProject}#${link.ref}`) })),
+    ...timetable?.read(seenBy(caller)),
+  });
   // Whether the person hears of a project in the daily report, so that work which keeps stopping is no question.
   const reported = project => assistant.backgroundWork.enabled && !!dailyReport?.covers(project);
   caretaker = assistant.kata && createCaretaker(db, {
-    handovers, problems: signal => delivery.problems(signal),
+    handovers, problems: signal => delivery.problems(signal), heard: id => delivery.heard(id),
     callbacks: signal => delivery.callbacks(signal), acknowledge: id => delivery.acknowledge(id),
     reports: (space, signal) => frictionReports.nextBatch(space, signal),
     repairs: (space, signal) => frictionReports.repairAlone(space, signal),
@@ -1362,7 +1388,7 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
     }
     if ([
       "getGuidance", "editGuidance", "syncSnapshot", "agentEditGuidance", "tasksProxy", "spaceFilesResolve", "spaceFilesHomeOp", "spaceFilesDelivery",
-      "integrationsFind", "integrationsCall", "integrationsTransfer", "agentContextAccess", "agentLookupContext", "agentListSpaces", "agentSpaceStatus", "agentSpaceReport", "agentEditSpace", "agentMoveToSpace", "agentHandOverPull", "agentClaimPull", "agentPullStatus", "agentRecordReview", "agentReadModelPolicy", "agentEditModelPolicy", "recordFrictionReport", "agentNextReports", "agentAssessReport", "agentDocumentSource", "placeThread", "addonState", "seszatPreferences", "undoGuidance", "resolveGuidanceProposal",
+      "integrationsFind", "integrationsCall", "integrationsTransfer", "agentContextAccess", "agentLookupContext", "agentListSpaces", "agentSpaceStatus", "agentSpaceReport", "agentEditSpace", "agentMoveToSpace", "agentHandOverPull", "agentClaimPull", "agentPullStatus", "agentRecordReview", "agentCancelPull", "agentListPull", "agentReleasePull", "agentReadModelPolicy", "agentEditModelPolicy", "recordFrictionReport", "agentNextReports", "agentAssessReport", "agentDocumentSource", "placeThread", "addonState", "seszatPreferences", "undoGuidance", "resolveGuidanceProposal",
       "importRepoSource", "removeRepoSource", "listGitSources", "attachGitSource", "updateGitSourceScope", "refreshGitSource", "detachGitSource",
     ].includes(method)) {
       if (!ownerRequest) fail(403, "Guidance access unavailable.");
@@ -1502,12 +1528,23 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
         if (!home.ready) fail(503, "Tet is offline.");
         return method === "agentReadModelPolicy" ? assistant.modelPolicy(signal) : assistant.updateModelRouting(p, signal);
       }
-      if (["agentHandOverPull", "agentClaimPull", "agentPullStatus", "agentRecordReview"].includes(method)) {
+      if (["agentHandOverPull", "agentClaimPull", "agentPullStatus", "agentRecordReview", "agentCancelPull", "agentListPull", "agentReleasePull"].includes(method)) {
         if (s !== "personal") fail(403, "Reviews require the Personal sync scope.");
         if (!handovers) fail(404, "This home has no tasks.");
         await meetThread(p);
         const caller = agentSpace(p.environmentId, p.threadId, p.parentThreadId);
         if (method === "agentPullStatus") return handovers.pullStatus(caller, p, signal);
+        if (method === "agentListPull") return listPulls(caller);
+        if (method === "agentReleasePull") {
+          if (!timetable) fail(404, "This home has no tasks.");
+          timetable.release(p.job, p.reason, seenBy(caller));
+          return { asked: true };
+        }
+        if (method === "agentCancelPull") {
+          const cancelled = await delivery.cancel(caller, p, signal);
+          void delivery.check();
+          return modified(cancelled);
+        }
         const result = method === "agentRecordReview" ? await handovers.recordReview(caller, p, signal) :
           await handovers.handOverPull(caller, { ...p, merges: method === "agentClaimPull" ? p.merges ?? "" : undefined }, signal);
         if (result.recorded || result.review) void caretaker.check();
@@ -1971,7 +2008,10 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
         const excludedHost = contactOnly ? homeEnvironmentId : undefined;
         if (contactOnly && (p.look?.environmentId === homeEnvironmentId || p.add?.environmentId === homeEnvironmentId))
           fail(403, "Choose a remote work host.");
-        if (p.look) return work.deliveryTargets(p.look.environmentId, { repository: p.look.repository }, signal);
+        if (p.look) {
+          const found = await work.deliveryTargets(p.look.environmentId, { repository: p.look.repository }, signal);
+          return found.tool ? { ...found, actions: grants.toolActions(p.look.environmentId) } : found;
+        }
         if (p.job) {
           const { allow, revoke, run, outcome } = p.job;
           if (excludedHost && [allow, run].some(row => row?.environmentId === excludedHost)) fail(403, "Choose a remote work host.");
@@ -1986,7 +2026,7 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
         else if (p.add) await grants.add(space, p.add, signal);
         else if (p.change) grants.change(space, p.change, excludedHost);
         else if (p.remove) grants.remove(space, p.remove);
-        if (p.publication || p.add || p.change || p.remove) void delivery.check();
+        if (p.publication || p.add || p.change || p.remove) void delivery.check(), void timetable.check();
         return grants.read(space, excludedHost);
       }
       case "projectTasks":
@@ -2551,6 +2591,7 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
       if (assistant.kata) void discoverProjects();
       void caretaker?.check();
       void delivery?.check();
+      void timetable?.check();
       // A home on the same computer as the work sees the repositories itself.
       if (assistant.kata && !home.tetOnly) void watchRepositories(home, (threadId, repositories) =>
         placeThread({ environmentId: homeEnvironmentId, threadId, repositories }, projectSync.signal), { signal: projectSync.signal }).catch(() => {});
@@ -2569,6 +2610,7 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
       await dailyReport?.close();
       caretaker?.close();
       delivery?.close();
+      timetable?.close();
       work.close();
       await updates.close();
       await watches.close();

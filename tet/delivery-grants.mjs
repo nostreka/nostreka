@@ -3,9 +3,13 @@
 // account, and each action has its own. Nothing is allowed without one, and reviews alone never allow anything.
 import { randomUUID } from "node:crypto";
 import { fail } from "../shared/seszat.mjs";
+import { covers as named } from "../shared/delivery-patterns.mjs";
 import { pullLink } from "./pull-reviews.mjs";
 
 const actions = ["merge", "update", "retry"];
+// A computer's own delivery tool (connect/delivery-tool.mjs) follows every release itself. Starting them at their hours is a
+// consent of its own.
+const toolActions = host => [...actions, ...(host?.timetable ? ["timetable"] : [])];
 const text = (value, most = 250) => typeof value === "string" && value.trim() && value.length <= most ? value.trim() : fail(400, "Invalid consent.");
 
 // `hosts` lists the work computers with the actions each can carry out, `targets` asks one of them about a repository and
@@ -18,16 +22,22 @@ export function createDeliveryGrants(db, { hosts, targets, releases, handovers, 
   const open = row => row && { id: row.id, repository: row.repository, base: row.base, ...JSON.parse(row.data) };
   const at = () => new Date(now()).toISOString();
   const able = id => hosts().find(host => host.environmentId === id);
+  const can = grant => {
+    const host = able(grant.environmentId);
+    return !host ? [] : !grant.tool ? host.actions : named(host.pulls, grant.repository) ? toolActions(host) : [];
+  };
+  const inSpace = spaceId => sql.all`SELECT * FROM tet_delivery_grants WHERE spaceId=${spaceId} ORDER BY repository,base`.map(open);
+  const repositoryOf = op => op.id.slice(0, op.id.lastIndexOf("#"));
 
   function read(space, excludedHost) {
     const computers = hosts().filter(host => host.environmentId !== excludedHost);
     return {
       grants: sql.all`SELECT * FROM tet_delivery_grants WHERE spaceId=${space.id} ORDER BY repository,base`.map(open).map(grant => {
         const host = computers.find(row => row.environmentId === grant.environmentId);
-        return { ...grant, actions: Object.keys(grant.actions), host: host?.name ?? grant.host, ready: !!host?.ready, supported: host?.actions.filter(action => actions.includes(action)) ?? [],
-          ...(host?.actions.includes("release") && { canPublish: true }) };
+        return { ...grant, actions: Object.keys(grant.actions), host: host?.name ?? grant.host, ready: !!host?.ready, supported: host ? can(grant).filter(action => action !== "release") : [],
+          ...(!grant.tool && host?.actions.includes("release") && { canPublish: true }) };
       }),
-      hosts: computers.filter(host => host.ready && host.actions.length).map(({ environmentId, name, actions }) => ({ environmentId, name, actions: actions.filter(action => action !== "release"),
+      hosts: computers.filter(host => host.ready && (host.actions.length || host.pulls)).map(({ environmentId, name, actions }) => ({ environmentId, name, actions: actions.filter(action => action !== "release"),
         ...(actions.includes("release") && { canPublish: true }) })),
     };
   }
@@ -36,7 +46,8 @@ export function createDeliveryGrants(db, { hosts, targets, releases, handovers, 
     const chosen = [...new Set(Array.isArray(wanted) ? wanted : [])];
     const branch = text(base), host = able(environmentId);
     if (!host?.ready) fail(503, "Reconnect to the selected computer.");
-    if (!Array.isArray(wanted) || (!chosen.length && !host.actions.includes("release")) || !chosen.every(action => actions.includes(action) && host.actions.includes(action))) fail(400, "Choose what this computer can do.");
+    const tool = named(host.pulls, repository), offered = tool ? toolActions(host) : host.actions.filter(action => actions.includes(action));
+    if (!Array.isArray(wanted) || (!chosen.length && (tool || !host.actions.includes("release"))) || !chosen.every(action => offered.includes(action))) fail(400, "Choose what this computer can do.");
     // The computer names the account. The page only says which one the person saw.
     const found = await targets(environmentId, { repository: text(repository) }, signal);
     signal?.throwIfAborted();
@@ -44,34 +55,41 @@ export function createDeliveryGrants(db, { hosts, targets, releases, handovers, 
     if (!found.branches.includes(branch)) fail(400, "This branch is not in the repository.");
     if (!active(space.id)) fail(409, "This Space changed. Open it again.");
     const since = at();
-    const data = { environmentId, host: host.name, accountId, account: found.account, actions: Object.fromEntries(chosen.map(action => [action, since])) };
+    const data = { environmentId, host: host.name, accountId, account: found.account, ...(tool && { tool: true }), actions: Object.fromEntries(chosen.map(action => [action, since])) };
     const { changes } = sql.run`INSERT INTO tet_delivery_grants VALUES (${randomUUID()},${space.id},${found.repository},${branch},${JSON.stringify(data)}) ON CONFLICT DO NOTHING`;
     if (!changes) fail(409, "This repository and branch are already on the list.");
   }
 
   function change(space, { id, action, on }, excludedHost) {
     const row = get(space, id);
-    if (!actions.includes(action) || typeof on !== "boolean") fail(400, "Invalid consent.");
+    if (![...actions, ...(row.tool ? ["timetable"] : [])].includes(action) || typeof on !== "boolean") fail(400, "Invalid consent.");
     if (on && row.environmentId === excludedHost) fail(403, "Choose a remote work host.");
     if (on === !!row.actions[action]) return;
-    if (on && !able(row.environmentId)?.actions.includes(action)) fail(409, "This computer can’t do that yet.");
+    if (on && !can(row).includes(action)) fail(409, "This computer can’t do that yet.");
     // Switched on again, it is a new consent. What was handed over before it stays with the person.
     if (on) row.actions[action] = at();
     else delete row.actions[action];
-    const { environmentId, host, accountId, account, publication } = row;
-    sql.run`UPDATE tet_delivery_grants SET data=${JSON.stringify({ environmentId, host, accountId, account, publication, actions: row.actions })} WHERE id=${id}`;
+    const { environmentId, host, accountId, account, publication, tool } = row;
+    sql.run`UPDATE tet_delivery_grants SET data=${JSON.stringify({ environmentId, host, accountId, account, tool, publication, actions: row.actions })} WHERE id=${id}`;
   }
 
-  const consent = (op, base) => open(sql.get`SELECT * FROM tet_delivery_grants WHERE spaceId=${op.spaceId}
-    AND repository=${op.id.slice(0, op.id.lastIndexOf("#"))} AND base=${base}`);
-
-  const configured = op => sql.all`SELECT * FROM tet_delivery_grants WHERE spaceId=${op.spaceId} AND repository=${op.id.slice(0, op.id.lastIndexOf("#"))}`
-    .map(open);
+  // The repository by name goes before a pattern that also covers it.
+  const configured = op => {
+    const repository = repositoryOf(op), found = inSpace(op.spaceId).filter(row => named([row.repository], repository));
+    const exact = found.filter(row => !row.repository.endsWith("/*"));
+    return exact.length ? exact : found;
+  };
+  const consent = (op, base) => configured(op).find(row => row.base === base);
   const mergers = op => configured(op).filter(grant => Date.parse(op.handedAt) >= Date.parse(grant.actions.merge));
 
   const get = (space, id) => open(sql.get`SELECT * FROM tet_delivery_grants WHERE id=${id} AND spaceId=${space.id}`) ?? fail(404, "This consent is gone.");
   const publication = (op, base) => {
     const row = consent(op, base);
+    // The tool reads every place by itself, so the consent to merge is all it needs.
+    if (row?.tool) {
+      const since = row.actions.merge;
+      return !op.external && active(op.spaceId) && Date.parse(op.handedAt) >= Date.parse(since) ? { ...row, publication: { key: row.id + since, since, tool: true } } : undefined;
+    }
     if (!op.external && active(op.spaceId) && row?.publication && Date.parse(op.handedAt) >= Date.parse(row.publication.since)) return row;
   };
 
@@ -103,8 +121,10 @@ export function createDeliveryGrants(db, { hosts, targets, releases, handovers, 
   }
 
   const grants = {
+    toolActions: id => toolActions(able(id)),
     read, add, change, examples, configure, publication,
-    observe({ environmentId, repository, accountId, base, publication }, mergeSha, runId, signal) {
+    observe({ environmentId, repository, accountId, base, publication, tool }, mergeSha, runId, signal, op) {
+      if (tool) return releases(environmentId, { repository: repositoryOf(op), number: pullLink(op.pull.url).number, head: op.pull.head, mergeSha, computer: op.computer }, signal);
       const { workflowId, job, step, asset, environment } = publication;
       return releases(environmentId, { repository, accountId, base, selection: { workflowId, job, step, asset, environment }, mergeSha, runId }, signal);
     },
@@ -114,8 +134,21 @@ export function createDeliveryGrants(db, { hosts, targets, releases, handovers, 
     observer(op) {
       if (!op.external && active(op.spaceId)) return configured(op).find(grant => Date.parse(op.handedAt) >= Date.parse(grant.publication?.since));
     },
-    enrolled: (spaceId, repository) => active(spaceId) && sql.all`SELECT * FROM tet_delivery_grants WHERE spaceId=${spaceId} AND repository=${repository}`
-      .map(open).some(grant => grant.actions.merge || grant.publication),
+    enrolled: (spaceId, repository) => active(spaceId) && configured({ spaceId, id: repository + "#" }).some(grant => grant.actions.merge || grant.publication),
+    // Whether a computer's own tool delivers it. Such a change is the tool's to follow everywhere, and the task keeps the author's words.
+    tool: op => !op.external && configured(op).some(grant => grant.tool && grant.actions.merge),
+    // When its releases usually go out, for the plan of deliveries.
+    schedule: op => able(configured(op).find(grant => grant.tool)?.environmentId)?.schedule,
+    // Which computers may start their release jobs by the clock, and in which Space the person said so.
+    timetables: () => hosts().filter(host => host.timetable).flatMap(host => {
+      const row = sql.all`SELECT * FROM tet_delivery_grants`.find(row => {
+        const { tool, environmentId, actions } = open(row);
+        return tool && environmentId === host.environmentId && actions.timetable && active(row.spaceId);
+      });
+      return row ? [{ ...host, spaceId: row.spaceId }] : [];
+    }),
+    scheduled: (spaceId, environmentId, job) => inSpace(spaceId).some(row => row.tool && row.environmentId === environmentId && (job === "promote" ? row.actions.merge :
+      row.actions.timetable && able(environmentId)?.timetable?.some(item => item.job === job))),
     covers: (op, base) => mergers(op).some(grant => grant.base === base),
     // The computer and account that read the pull request. An action still needs the consent for its own branch.
     reader(op) {
@@ -125,7 +158,8 @@ export function createDeliveryGrants(db, { hosts, targets, releases, handovers, 
     // What on its tasks keeps a pull request back: one is enough. An answer of the person counts until an agent takes it up.
     async holds(op, signal, afterMerge = false) {
       const tasks = await Promise.all(op.tasks.filter(link => afterMerge || !link.closed).map(link => task(link, signal)));
-      return tasks.some(row => row.stage !== "done") ? tasks.map(row => row.stage).find(stage => ["paused", "decide", "answered"].includes(stage)) : "closed";
+      // A tool goes on with what was handed over to it, also when the task was closed early.
+      return tasks.some(row => row.stage !== "done") || grants.tool(op) ? tasks.map(row => row.stage).find(stage => ["paused", "decide", "answered"].includes(stage)) : "closed";
     },
     // What became of a request, or null when it never left.
     async outcome(commandId, signal) {
@@ -187,7 +221,7 @@ export function createDeliveryGrants(db, { hosts, targets, releases, handovers, 
       if (!since || Date.parse(op.handedAt) < Date.parse(since)) return no("manual");
       if (grant.environmentId !== environmentId) return no("other-computer");
       if (grant.accountId !== accountId) return no("other-account");
-      if (!able(environmentId)?.actions.includes(action)) return no("unsupported");
+      if (!can(grant).includes(action)) return no("unsupported");
       return { allowed: true, grant: grant.id };
     },
   };

@@ -6,8 +6,9 @@ const actions = {
   merge: [t("Merge reviewed changes", "Scalaj przejrzane zmiany"), t("After a good review and passing checks.", "Po dobrym przeglądzie i zaliczonych testach.")],
   update: [t("Update the branch", "Odświeżaj gałąź PR-a"), t("When the base branch has changed the same files.", "Gdy gałąź docelowa zmieniła te same pliki.")],
   retry: [t("Retry failed checks", "Ponawiaj nieudane testy"), t("Once for each version of a change.", "Raz dla każdej wersji zmiany.")],
+  timetable: [t("Start releases on schedule", "Uruchamiaj wydania według harmonogramu"), t("At the hours set on that computer. Turn it off to pause new releases.", "O godzinach ustawionych na tym komputerze. Wyłączenie wstrzymuje nowe wydania.")],
 };
-const nameOf = repository => repository.replace(/^github\.com\//, "");
+const nameOf = repository => repository.replace(/^github\.com\//, "").replace(/\/\*$/, t(" (all)", " (wszystkie)"));
 
 function toggle(action, on, change) {
   const input = el("input");
@@ -231,7 +232,7 @@ export function deliveryGrants(ask = change => request("delivery", change)) {
       add.focus();
     }, "primary");
     const selectedHost = () => state.hosts.find(row => row.environmentId === host.value);
-    const ready = () => { save.disabled = !target || !base.value || (!wanted.size && !selectedHost()?.canPublish); };
+    const ready = () => { save.disabled = !target || !base.value || (!wanted.size && (target.tool || !selectedHost()?.canPublish)); };
     async function look(fields, use, missing) {
       const mine = ++step;
       target = undefined;
@@ -251,14 +252,17 @@ export function deliveryGrants(ask = change => request("delivery", change)) {
       base.replaceChildren(...found.branches.map(name => new Option(name, name)));
       if (found.base) base.value = found.base;
       baseField.hidden = false;
-      const can = selectedHost()?.actions ?? [];
+      // The computer's own tool can do more than its GitHub account, and says so itself.
+      const can = found.tool ? found.actions : selectedHost()?.actions ?? [];
       for (const key of wanted) if (!can.includes(key)) wanted.delete(key);
-      details.replaceChildren(el("p", "muted", t(`Nostreka will act as @${found.account} on GitHub.`, `Nostreka będzie działać na GitHubie jako @${found.account}.`)),
+      details.replaceChildren(el("p", "muted", found.tool ?
+        t(`The delivery tool on this computer will act as @${found.account}.`, `Narzędzie wydań na tym komputerze będzie działać jako @${found.account}.`) :
+        t(`Nostreka will act as @${found.account} on GitHub.`, `Nostreka będzie działać na GitHubie jako @${found.account}.`)),
         ...Object.keys(actions).filter(key => can.includes(key)).map(key => toggle(key, wanted.has(key), input => {
           if (input.checked) wanted.add(key);
           else wanted.delete(key);
           ready();
-        })), selectedHost()?.canPublish && el("small", "", t("To only watch releases, leave everything off and set up tracking next.",
+        })), !found.tool && selectedHost()?.canPublish && el("small", "", t("To only watch releases, leave everything off and set up tracking next.",
           "By tylko obserwować wydania, wyłącz wszystkie opcje i ustaw śledzenie po dodaniu repozytorium.")));
     }, t("Couldn’t read this repository. Check that GitHub is signed in on that computer.", "Nie udało się odczytać repozytorium. Sprawdź, czy na tym komputerze jest zalogowany GitHub."));
     const computer = () => {

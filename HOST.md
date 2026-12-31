@@ -923,7 +923,34 @@ As the user of the host, write `$NOSTREKA_HOME/userdata/secrets/release-jobs.jso
 
 The file is read for each request, so a name you remove is refused at once. A new name reaches the home with the next connection. A file that is writable by others or belongs to another user allows nothing. Only a Tet home of the computer's owner can ask.
 
-Listing a name allows nothing yet. The owner also agrees to each job for one Space and one computer, and the computer asks the home about this consent right before it starts. There is no setting for it in the apps yet. The home's `delivery` request takes `job` with `allow`, `revoke`, `run` or `outcome`.
+Listing a name allows nothing yet. The owner also agrees to each job for one Space and one computer, and the computer asks the home about this consent right before it starts. For a single job the home's `delivery` request takes `job` with `allow`, `revoke`, `run` or `outcome`. The apps have a switch for the timetable below.
+
+### Let your own tool merge and release
+
+Nostreka merges on GitHub by itself. For another forge, or releases that only your own scripts know, the same command can answer for whole groups of repositories. The home keeps the queue, the review, the order of dependent changes, the timetable and the messages to agents. The command only answers one question or carries out one action. Add to `release-jobs.json`:
+
+```json
+{ "command": ["/home/me/release/tool"], "jobs": ["train", "promote"],
+  "pulls": ["git.example/*", "github.com/me/app"],
+  "timetable": [{ "job": "train", "zone": "Europe/Warsaw", "hours": [0, 6, 12, 18] }],
+  "project": "app" }
+```
+
+- `pulls` names repositories, or everything below a path with `/*`. They appear under **Act on pull requests for me** in the settings of a Space. Your tool then takes the place of GitHub for them. A repository that you also added by its own name follows that entry.
+- `timetable` starts a job at these hours. With `"daily": true` it is done for the day after its first success, and until then it is tried at each hour. A home that was off starts the latest hour it missed, once. **Start releases on schedule** allows it and pauses it. One job at a time runs on a computer. A job that ends as `held` becomes a task in `project`, or in another project of the Space that allowed it, once for each first line of its `reason`.
+
+`command pull` gets one JSON object on standard input, prints one and exits nonzero when it cannot tell. `repository`, `number`, `head` and `base` name the pull request.
+
+| `ask` | Answer |
+|---|---|
+| `target` | `account`, `accountId`, `base` and `branches` |
+| `state` | `state` (`open`, `merged`, `closed`), `draft`, `head`, `branch`, `mergeability`, `mergedAt`, `fork`, `approvals`, `checks`, and `hold` while a release needs the branch to stay as it is. With `base`: also `base` with `state`, `headSha`, `headParents`, `baseBranch`, `baseSha`, `mergeCommitSha`, `mergeState`, `mergeQueue`, `baseChecks`, `mergeChecks`, and in `overlap` the files that both sides changed (`since` a commit, when given), with `overlapComplete` |
+| `merge`, `update`, `retry` | Any object. Merge only this `head`, bring `base` into the branch, or run the check `checkUrl` again, and fail when the signed-in account is not `accountId`. The home reads the state afterwards and never repeats an action whose answer got lost |
+| `release` | For the merged commit `merge`: `state` is `none`, `superseded` or `tracked` with `destinations` (`place`, `kind`, `confirmed`, `sha`, `version`). `job` names the timetable job that carries it, `promote` lists inputs for the job `promote`, and `stuck` says in words for the author why it does not get there. `agent` says that an agent releases this repository |
+
+A check has `name`, `url` and `status` (`pending`, `success`, `failure`, `cancelled`, `skipped`). Report a check that has to come but has not started as `pending`, or the change is merged without it.
+
+Agents use `nostreka-ai pulls` for the rest: `--now` for a release right after the merge, `--skip-review` for a change that a fresh agent has read already, `cancel`, `list` and `release`.
 
 ### Links to files for other people
 

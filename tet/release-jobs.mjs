@@ -3,8 +3,9 @@
 import { validInputs, validJob } from "../connect/release-jobs.mjs";
 import { fail } from "../shared/seszat.mjs";
 
-// `hosts` lists the work computers with the jobs each offers, and `perform` asks one of them.
-export function createReleaseJobGrants(db, { hosts, active, perform, now = Date.now }) {
+// `hosts` lists the work computers with the jobs each offers, and `perform` asks one of them. `scheduled` says that the person
+// lets the computer's own delivery tool do this job (tet/delivery-grants.mjs).
+export function createReleaseJobGrants(db, { hosts, active, perform, scheduled = () => false, now = Date.now }) {
   db.exec(`CREATE TABLE IF NOT EXISTS tet_release_job_grants (spaceId TEXT NOT NULL, environmentId TEXT NOT NULL, job TEXT NOT NULL,
     since TEXT NOT NULL, PRIMARY KEY (spaceId,environmentId,job));
     CREATE TABLE IF NOT EXISTS tet_release_jobs (id TEXT PRIMARY KEY, spaceId TEXT NOT NULL, environmentId TEXT NOT NULL, request TEXT NOT NULL)`);
@@ -14,7 +15,7 @@ export function createReleaseJobGrants(db, { hosts, active, perform, now = Date.
   function permits(space, environmentId, job) {
     const no = reason => ({ allowed: false, reason });
     if (!active(space.id)) return no("on-hold");
-    if (!sql.get`SELECT 1 FROM tet_release_job_grants WHERE spaceId=${space.id} AND environmentId=${environmentId} AND job=${job}`) return no("manual");
+    if (!sql.get`SELECT 1 FROM tet_release_job_grants WHERE spaceId=${space.id} AND environmentId=${environmentId} AND job=${job}` && !scheduled(space.id, environmentId, job)) return no("manual");
     return offers(environmentId, job) ? { allowed: true } : no("unsupported");
   }
 

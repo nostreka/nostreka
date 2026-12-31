@@ -56,6 +56,8 @@ const paths = {
   bookmark: "M5 3h14v18l-7-5-7 5z",
   fleet: "M4 6h16v10H4zM2 19h20M8 10h2m4 0h2",
   list: "M8 6h13M8 12h13M8 18h13M3 6h.5M3 12h.5M3 18h.5",
+  lines: "M3 5h18M3 10h18M3 15h18M3 20h18",
+  grid: "M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z",
   history: "M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5M12 7v5l3 2",
   sliders: "M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6",
 };

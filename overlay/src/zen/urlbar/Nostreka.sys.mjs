@@ -1506,6 +1506,30 @@ async function handle(entry, method, params, current = () => valid(entry)) {
       file.launch();
       return;
     }
+    if (method === "fileLayout") {
+      if (["list", "compact", "grid"].includes(params.value)) Services.prefs.setStringPref("nostreka.fileLayout", params.value);
+      return Services.prefs.getStringPref("nostreka.fileLayout", "list");
+    }
+    // Several files go to one folder. The page never learns its path. Trying the rest again keeps the folder.
+    if (method === "chooseDownloadFolder" && view.mode === "space") {
+      if (params.again && view.downloadFolder) return true;
+      const picker = Cc["@mozilla.org/filepicker;1"].createInstance(Ci.nsIFilePicker);
+      picker.init(win.browsingContext, pl ? "Wybierz folder na pliki" : "Choose a folder for the files", Ci.nsIFilePicker.modeGetFolder);
+      const result = await new Promise(resolve => picker.open(resolve));
+      if (!current() || result !== Ci.nsIFilePicker.returnOK) return false;
+      view.downloadFolder = picker.file.path;
+      return true;
+    }
+    if (view.mode === "space" && (method === "downloadSavedFile" || method === "downloadSpaceFile" && params.chosen)) {
+      if (!view.downloadFolder) throw new Error("Choose a folder first");
+      const saved = method === "downloadSavedFile";
+      const file = saved ? { id: params.id, versionId: params.versionId, name: String(params.name).split("/").at(-1) } :
+        await call("spaceFilesStat", { path: params.path });
+      if (!current()) return;
+      if (!saved && (file.kind !== "file" || file.revisionId !== params.revisionId))
+        throw Object.assign(new Error(pl ? "Plik się zmienił. Odśwież widok." : "File changed. Refresh the view."), { userSafe: true, status: 409 });
+      return broker(method, { id, file, destination: PathUtils.join(view.downloadFolder, file.name), beside: true });
+    }
     if (method === "downloadSpaceFile" || method === "downloadSpaceText") {
       const local = method === "downloadSpaceText";
       const file = local ? { name: params.path.split("/").at(-1), text: params.text }

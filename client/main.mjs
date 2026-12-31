@@ -3,8 +3,10 @@ import { createInterface } from "node:readline";
 import { readFileSync, lstatSync, fstatSync } from "node:fs";
 import { link, open, rename, rm } from "node:fs/promises";
 import { pipeline } from "node:stream/promises";
+import { numbered } from "./file-batch.mjs";
+import { headLength } from "./photo-preview.mjs";
 import { downloadStream } from "./space-download.mjs";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { openProviders } from "../shared/providers.mjs";
 import { pages } from "./pages.mjs";
 import { closeDevServer } from "./dev-server.mjs";
@@ -193,6 +195,21 @@ async function openPanel({ panel, routeId }) {
   } catch {
     stop.abort();
     throw new Error("Cannot open provider management.");
+  }
+}
+
+// One version kept by the home, checked as a whole before it gets its name.
+async function* savedParts(read) {
+  const digest = createHash("sha256");
+  for (let offset = 0; ;) {
+    const part = await read(offset), bytes = Buffer.from(part.base64, "base64");
+    if (part.offset !== offset || (!bytes.length && offset !== part.size)) throw new Error("Incomplete download.");
+    digest.update(bytes);
+    yield bytes;
+    offset += bytes.length;
+    if (offset < part.size) continue;
+    if (digest.digest("hex") !== part.sha256) throw new Error("File verification failed.");
+    return;
   }
 }
 
@@ -402,25 +419,42 @@ async function command(method, args, transfer) {
     case "open": return app.open(args);
     case "close": return app.close(args.id);
     case "call":
+      // The first bytes of a photo are small enough for a frame.
+      if (args.method === "spaceFilesDownloadChunk" && args.params?.length <= headLength) {
+        const { bytes, ...part } = await app.call(args.id, args.method, args.params);
+        return { ...part, base64: Buffer.from(bytes).toString("base64") };
+      }
       if (["spaceFilesReadStream", "spaceFilesDownloadChunk", "spaceFilesUploadBuffer"].includes(args.method)) {
         fail(400, "Binary streaming requires a dedicated transfer command.");
       }
       return app.call(args.id, args.method, args.params, transfer);
     case "downloadSpaceText":
+    case "downloadSavedFile":
     case "downloadSpaceFile": {
-      const { id, file, destination, replace } = args;
+      const { id, file, destination, replace, beside } = args;
       const staging = join(dirname(destination), "." + randomUUID() + ".partial");
       const handle = await open(staging, "wx", 0o600);
       try {
         if (method === "downloadSpaceText") {
           await handle.writeFile(file.text);
           await handle.close();
+        } else if (method === "downloadSavedFile") {
+          // Only the versions that the home stores as files come in parts. The others are small and come whole.
+          const version = { id: file.id, versionId: file.versionId };
+          const whole = await app.call(id, "previewSaved", version).catch(error => { if (error.status !== 413) throw error; });
+          if (whole) await handle.writeFile(Buffer.from(whole.base64, "base64"));
+          else await pipeline(savedParts(offset => app.call(id, "savedChunk", { ...version, offset })), handle.createWriteStream());
         } else {
           const stream = downloadStream((method, params) => app.call(id, method, params), file);
           await pipeline(stream, handle.createWriteStream());
         }
         if (replace) await rename(staging, destination);
-        else await link(staging, destination);
+        else for (let number = 1; ; number++) {
+          // One of several files keeps those that are already in the folder.
+          try { await link(staging, number === 1 ? destination : numbered(destination, number)); break; } catch (error) {
+            if (!beside || error.code !== "EEXIST" || number > 99) throw error;
+          }
+        }
       } finally {
         await handle.close();
         await rm(staging, { force: true });

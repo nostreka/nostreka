@@ -2302,7 +2302,14 @@ export function createSpaceFiles(db, options = {}) {
       }
     }
     rememberNames(space, spaceDir, toFull, fromRel, toRel);
-    return { from: fromRel, to: toRel };
+    // The revision to move it back with. A file that nobody has read yet is known by its stamp, which the rename has
+    // changed, and that one stays good after the first reading. A file that is gone again already fails nothing.
+    let revisionId;
+    try {
+      const there = stat(space, toRel);
+      revisionId = there.revisionId.startsWith("ext:") && !there.dataless ? extRevision(fs.lstatSync(toFull, { bigint: true })) : there.revisionId;
+    } catch {}
+    return { from: fromRel, to: toRel, revisionId };
   }
 
   function moveAcrossSpaces(fromSpace, toSpace, itemId) {

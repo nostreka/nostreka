@@ -354,3 +354,53 @@ test("only a dedicated home listens beyond loopback", { timeout: 60_000 }, async
   assert.ok(await home.started, home.errors());
   assert.equal((await send({ host: "127.0.0.1", port }, undefined, "GET", "/healthz")).status, 200);
 });
+
+// Catches a home that never delivers on the computer it shares with the work, although its operator named a tool there.
+test("a home merged with its work computer uses the operator's delivery tool there, and nothing else", { timeout: 60000 }, async t => {
+  const base = mkdtempSync(join(tmpdir(), "nostreka-own-tool-")), root = join(base, "userdata/secrets"), log = join(base, "log");
+  mkdirSync(root, { recursive: true });
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const first = launch(t, { root, tetOnly: true, config: { connectFile: undefined } });
+  assert.ok(await first.started, first.errors());
+  await first.stop();
+  migrateTetDatabase(join(root, "tet/tet.sqlite"), "home", "work");
+  const tool = join(base, "tool.mjs");
+  writeFileSync(tool, `import fs from "node:fs";
+const [log, action, id] = process.argv.slice(2), file = log + "." + id;
+if (action === "show") { if (!fs.existsSync(file)) process.exit(1); process.stdout.write(fs.readFileSync(file)); }
+else {
+  const ask = JSON.parse(fs.readFileSync(0, "utf8"));
+  if (action === "pull") process.stdout.write(JSON.stringify({ account: "ada", accountId: "ada", base: "main", branches: ["main"] }));
+  else {
+    const { id, job, ...input } = ask;
+    fs.appendFileSync(log, job + " " + input.reason + "\\n");
+    fs.writeFileSync(log + "." + id, JSON.stringify({ id, job, input, state: "done", result: {} }));
+  }
+}`);
+  writeFileSync(join(root, "release-jobs.json"), JSON.stringify({ command: [process.execPath, tool, log], jobs: ["train"], pulls: ["git.example/*"],
+    timetable: [{ job: "train", zone: "UTC", hours: [0] }] }), { mode: 0o600 });
+  const home = launch(t, { root, tetOnly: false, config: { connectFile: undefined, mergedEngineId: "work",
+    hosts: [{ environmentId: "work", name: "Work", url: "http://127.0.0.1:1", auth: { type: "bearer", token: secret() } }] } });
+  assert.ok(await home.started, home.errors());
+  const { request } = home;
+  const { id } = await request("createSpace", { name: "Studio" });
+  const own = { environmentId: "work" };
+  assert.deepEqual((await request("delivery", { look: own }, id)).repositories, ["git.example/*"]);
+  await request("delivery", { look: { ...own, repository: "github.com/studio/app" } }, id, 403);
+  const target = await request("delivery", { look: { ...own, repository: "git.example/*" } }, id);
+  assert.deepEqual(target.actions, ["merge", "update", "retry", "timetable"]);
+  const { grants: [grant] } = await request("delivery", { add: { ...own, repository: "git.example/*", base: "main", accountId: "ada", actions: ["merge"] } }, id);
+  assert.deepEqual([grant.ready, grant.supported], [true, ["merge", "update", "retry", "timetable"]]);
+  const allow = on => request("delivery", { change: { id: grant.id, action: "timetable", on } }, id);
+  await allow(true);
+  {
+    // Somebody asks for a release now, as an agent does through the bridge of this computer.
+    using db = new DatabaseSync(join(root, "tet/tet.sqlite"));
+    db.exec("INSERT INTO tet_timetable (environmentId,job,slot,asked) VALUES ('work','train',NULL,'now') ON CONFLICT DO UPDATE SET asked='now'");
+  }
+  await allow(false);
+  assert.equal(existsSync(log), false);
+  await allow(true);
+  for (let i = 0; i < 200 && !existsSync(log); i++) await new Promise(next => setTimeout(next, 50));
+  assert.equal(readFileSync(log, "utf8"), "train now\n");
+});

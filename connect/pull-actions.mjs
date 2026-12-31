@@ -110,3 +110,5 @@ export function createPullActions(db, writer, tool) {
 // `owner` is who the calling channel acts for: a person of a shared installation, or nobody on a personal one.
 export const localPullActions = (db, home, environmentId, owner) =>
   createPullActions(db, (run, signal) => withPullWriter(home, { environmentId, owner }, run, signal), localDeliveryTool(home));
+// Only what the operator's own tool covers. Nothing here opens a session for GitHub.
+export const toolPullActions = (db, home) => createPullActions(db, () => fail(403, "Choose a remote work host."), localDeliveryTool(home));

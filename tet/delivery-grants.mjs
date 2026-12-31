@@ -30,7 +30,8 @@ export function createDeliveryGrants(db, { hosts, targets, releases, handovers, 
   const repositoryOf = op => op.id.slice(0, op.id.lastIndexOf("#"));
 
   function read(space, excludedHost) {
-    const computers = hosts().filter(host => host.environmentId !== excludedHost);
+    // The excluded computer still offers what its operator listed for the delivery tool.
+    const computers = hosts().filter(host => host.environmentId !== excludedHost || host.pulls);
     return {
       grants: sql.all`SELECT * FROM tet_delivery_grants WHERE spaceId=${space.id} ORDER BY repository,base`.map(open).map(grant => {
         const host = computers.find(row => row.environmentId === grant.environmentId);
@@ -63,7 +64,7 @@ export function createDeliveryGrants(db, { hosts, targets, releases, handovers, 
   function change(space, { id, action, on }, excludedHost) {
     const row = get(space, id);
     if (![...actions, ...(row.tool ? ["timetable"] : [])].includes(action) || typeof on !== "boolean") fail(400, "Invalid consent.");
-    if (on && row.environmentId === excludedHost) fail(403, "Choose a remote work host.");
+    if (on && row.environmentId === excludedHost && !row.tool) fail(403, "Choose a remote work host.");
     if (on === !!row.actions[action]) return;
     if (on && !can(row).includes(action)) fail(409, "This computer can’t do that yet.");
     // Switched on again, it is a new consent. What was handed over before it stays with the person.
@@ -122,6 +123,7 @@ export function createDeliveryGrants(db, { hosts, targets, releases, handovers, 
 
   const grants = {
     toolActions: id => toolActions(able(id)),
+    toolRepositories: id => able(id)?.pulls ?? [],
     read, add, change, examples, configure, publication,
     observe({ environmentId, repository, accountId, base, publication, tool }, mergeSha, runId, signal, op) {
       if (tool) return releases(environmentId, { repository: repositoryOf(op), number: pullLink(op.pull.url).number, head: op.pull.head, mergeSha, computer: op.computer }, signal);

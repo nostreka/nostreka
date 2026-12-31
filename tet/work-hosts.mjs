@@ -5,7 +5,7 @@ import { basename, dirname, resolve } from "node:path";
 import { Connect } from "../overlay/src/zen/urlbar/NostrekaConnect.sys.mjs";
 import { binding, bindingPath, requireBinding } from "../connect/pair.mjs";
 import { observe, serve } from "../connect/listener.mjs";
-import { localPullActions } from "../connect/pull-actions.mjs";
+import { localPullActions, toolPullActions } from "../connect/pull-actions.mjs";
 import { localDeliveryTool, releaseOf, stateOf, targetsOf } from "../connect/delivery-tool.mjs";
 import { localReleaseJobs, offered as localOffer, releaseJobs } from "../connect/release-jobs.mjs";
 import { requireWorkHost } from "../shared/host-grant.mjs";
@@ -43,9 +43,12 @@ export function workHosts(file, home, changed, tet, people, onImportGrants, onSt
   // A personal installation has one credential for the host, contact and
   // outbound work. The local Tet supervisor already lives as long as that host.
   const local = file && !tet ? resolve(dirname(file), "../..") : null;
-  const pullAction = local && db ? localPullActions(db, local, home.environmentId, home.person?.subject) : null;
-  const releaseJob = local && db ? localReleaseJobs(db, local) : null;
-  const tool = releaseJob ? localDeliveryTool(local) : null;
+  const pullAction = local && db ? localPullActions(db, local, home.environmentId, home.person?.subject) :
+    tet?.engineHome && db ? toolPullActions(db, tet.engineHome) : null;
+  // What the operator of this computer lists by name needs no other grant.
+  const listed = local ?? tet?.engineHome;
+  const releaseJob = listed && db ? localReleaseJobs(db, listed) : null;
+  const tool = releaseJob ? localDeliveryTool(listed) : null;
   const browser = local && !home.person ? executorBridge(local, home.environmentId) : null;
   let saved;
   function idle(target) {
@@ -492,8 +495,8 @@ export function workHosts(file, home, changed, tet, people, onImportGrants, onSt
       const hosts = Array.from(targets.values(), ({ environmentId, name, ready, delivery, releaseJobs, tool }) =>
         ({ environmentId, name, ready, actions: delivery ?? [], jobs: releaseJobs ?? [], ...tool }));
       if (!home.tetOnly && (!home.person || home.environmentOwnerSubject === home.person.subject))
-        hosts.unshift({ environmentId: home.environmentId, name: home.name, ready: home.ready, actions: pullAction ? deliveryActions(home.config) : [],
-          jobs: releaseJob ? releaseJobs(local).jobs : [], ...(releaseJob && toolOffer(localOffer(local))) });
+        hosts.unshift({ environmentId: home.environmentId, name: home.name, ready: home.ready, actions: local && pullAction ? deliveryActions(home.config) : [],
+          jobs: releaseJob ? releaseJobs(listed).jobs : [], ...(releaseJob && toolOffer(localOffer(listed))) });
       return hosts;
     },
     deliveryTargets(environmentId, input, signal) {

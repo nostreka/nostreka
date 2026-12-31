@@ -77,7 +77,7 @@ async function main(path) {
   async function call(method, spaceId, params, signal, ownerRequest = false) {
     if ([
       "getGuidance", "editGuidance", "syncSnapshot", "agentEditGuidance", "tasksProxy", "spaceFilesResolve", "spaceFilesHomeOp", "spaceFilesDelivery",
-      "integrationsFind", "integrationsCall", "integrationsTransfer", "agentListSpaces", "agentSpaceStatus", "agentContextAccess", "agentLookupContext", "agentSpaceReport", "agentEditSpace", "agentMoveToSpace", "agentHandOverPull", "agentClaimPull", "agentPullStatus", "agentRecordReview", "agentReadModelPolicy", "agentEditModelPolicy", "recordFrictionReport", "agentNextReports", "agentAssessReport", "agentDocumentSource", "placeThread", "addonState", "seszatPreferences", "undoGuidance", "resolveGuidanceProposal",
+      "integrationsFind", "integrationsCall", "integrationsTransfer", "agentListSpaces", "agentSpaceStatus", "agentContextAccess", "agentLookupContext", "agentSpaceReport", "agentEditSpace", "agentMoveToSpace", "agentHandOverPull", "agentClaimPull", "agentPullStatus", "agentRecordReview", "agentCancelPull", "agentListPull", "agentReleasePull", "agentReadModelPolicy", "agentEditModelPolicy", "recordFrictionReport", "agentNextReports", "agentAssessReport", "agentDocumentSource", "placeThread", "addonState", "seszatPreferences", "undoGuidance", "resolveGuidanceProposal",
       "importRepoSource", "removeRepoSource", "listGitSources", "attachGitSource", "updateGitSourceScope", "refreshGitSource", "detachGitSource",
     ].includes(method) && !ownerRequest) {
       fail(403, "Manage guidance on the local home.");

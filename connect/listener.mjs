@@ -15,7 +15,8 @@ import { peerStatus } from "./peer.mjs";
 import { serveDevice } from "../web/channel.mjs";
 import { attach } from "../web/host.mjs";
 import { localPullActions } from "./pull-actions.mjs";
-import { localReleaseJobs, releaseJobs } from "./release-jobs.mjs";
+import { localDeliveryTool } from "./delivery-tool.mjs";
+import { localReleaseJobs, offered, releaseJobs } from "./release-jobs.mjs";
 import { serveWork } from "./work.mjs";
 import { guidanceEditor, serveGuidance } from "./guidance.mjs";
 
@@ -100,6 +101,7 @@ export async function serveHost({ home, saved, route, channel, current, host, te
       ...host, client: probe, ready: true,
       pullActions: db => localPullActions(db, saved.home ?? home, environmentId, host.person?.subject),
       releaseJobs: { names: () => releaseJobs(saved.home ?? home).jobs, run: db => localReleaseJobs(db, saved.home ?? home) },
+      deliveryTool: { offers: () => offered(saved.home ?? home), tool: localDeliveryTool(saved.home ?? home) },
       ...(receiver && { guidance: receiver, peer: route.device }),
       ...(gitSources && { gitSources }),
     });

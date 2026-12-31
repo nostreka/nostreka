@@ -16,7 +16,7 @@ const elsewhere = { review: false, status: "already-handed-over", next: "This pu
 const manual = { review: false, next: "Nobody reviews pull requests here by itself. Where the change deserves it " +
   "or the project asks for it, have a fresh subagent review it first. Then go on with this project's own way of delivery." };
 
-export function createPullHandovers(db, { kata, getSpace, findProject, discoverProjects, care, checkNewTask = () => {}, automatic = () => false, reported = () => false, enrolled = () => false, now = Date.now }) {
+export function createPullHandovers(db, { kata, getSpace, findProject, discoverProjects, care, checkNewTask = () => {}, automatic = () => false, reported = () => false, enrolled = () => false, tool = () => false, now = Date.now }) {
   db.exec("CREATE TABLE IF NOT EXISTS tet_pull_handovers (id TEXT PRIMARY KEY, data TEXT NOT NULL)");
   const sql = db.createTagStore();
   const read = id => JSON.parse(sql.get`SELECT data FROM tet_pull_handovers WHERE id=${id}`?.data ?? "null");
@@ -112,6 +112,17 @@ export function createPullHandovers(db, { kata, getSpace, findProject, discoverP
     return { when, ...(places && { places }), why };
   }
 
+  // Where a computer's own tool delivers, the author's words stay on the task and Nostreka adds one line of progress above what
+  // the author wants checked. `before` is what stands there now.
+  function dress(op, uid, before, next) {
+    if (!next || !tool(op) || ["decide", "accept"].includes(next.state)) return next;
+    const kept = op.words ??= {};
+    // Another tool signs its own line on top of the author's words.
+    if (before && before.by !== "nostreka") kept[uid] = { text: before.text, next: before.by ? before.next?.split("\n").slice(1).join("\n") : before.next };
+    const { text, next: check } = kept[uid] ?? {};
+    return { ...next, by: "nostreka", text: text || next.text, next: [text && next.text, check || next.next].filter(Boolean).join("\n") || undefined };
+  }
+
   // One home serves the ledger. Keep a second request out between looking up a project and creating its first task,
   // and a late caretaker note out between a verdict and its projection. Never hold SQLite across a ledger request.
   let tail = Promise.resolve();
@@ -187,7 +198,9 @@ export function createPullHandovers(db, { kata, getSpace, findProject, discoverP
       if (found?.merges !== op.external || (op.external && found.head !== head))
         fail(409, "The handover changed. Check the current owner and commit before continuing.");
       const key = found?.url ?? url;
-      const patch = op.external ? undefined : handing(key, { head, thread, by, at })(data);
+      const before = metadata["nostreka.now"];
+      const said = patch => patch?.["nostreka.now"] ? { ...patch, "nostreka.now": dress(op, link.uid, before, patch["nostreka.now"]) } : patch;
+      const patch = op.external ? undefined : said(handing(key, { head, thread, by, at })(data));
       if (!review) {
         // A task can contain a verdict copied from another handover. Only a home receipt settles this head.
         if (metadata["nostreka.reviews"]?.[key]?.head !== head) return patch;
@@ -196,9 +209,10 @@ export function createPullHandovers(db, { kata, getSpace, findProject, discoverP
         return { ...patch, "nostreka.reviews": other };
       }
       const next = patch ? { ...metadata, ...patch } : metadata;
-      const verdict = judging(key, review, automatic(op), quiet)({ issue, metadata: next, pulls: pullsOf(next) });
+      const verdict = said(judging(key, review, automatic(op), quiet)({ issue, metadata: next, pulls: pullsOf(next) }));
       return patch ? { ...patch, ...verdict } : verdict;
     }, signal);
+    if (op.words) save({ ...read(op.id), words: op.words });
   }
 
   async function handed(signal) {
@@ -222,7 +236,7 @@ export function createPullHandovers(db, { kata, getSpace, findProject, discoverP
             if (error.status === 404) continue;
             throw error;
           }
-          if (task.uid !== link.uid || task.stage === "done" || task.delivery?.pulls.some(p => p.url === op.pull.url && p.state !== "queued")) {
+          if (task.uid !== link.uid || (task.stage === "done" && !tool(op)) || task.delivery?.pulls.some(p => p.url === op.pull.url && p.state !== "queued")) {
             link.closed = true;
             save(op);
             continue;
@@ -266,7 +280,7 @@ export function createPullHandovers(db, { kata, getSpace, findProject, discoverP
     return { status: "handed-over", ...stands(op, caller), yours: wrote(op, threadId, parentThreadId) };
   }
 
-  async function handOverPull(caller, { pull, head, base, task, title, merges, after, back, threadId, parentThreadId, environmentId }, signal) {
+  async function handOverPull(caller, { pull, head, base, task, title, merges, after, back, now: urgent, skipReview, computer, threadId, parentThreadId, environmentId }, signal) {
     const parsed = pullLink(pull), id = keyOf(parsed);
     headOf(head);
     if (base !== undefined) headOf(base);
@@ -277,9 +291,14 @@ export function createPullHandovers(db, { kata, getSpace, findProject, discoverP
     if (merges && (after !== undefined || back !== undefined)) fail(400, "External delivery tools track their own dependencies and callbacks.");
     const nextAfter = after !== undefined ? normalizeAfter(after, id, caller) : undefined;
     const nextBack = back !== undefined ? normalizeBack(back) : undefined;
+    for (const text of [urgent, skipReview, computer]) if (text !== undefined && (typeof text !== "string" || !text.trim() || text.length > 1000)) fail(400, "Give a short reason.");
     const rows = (await entries(signal)).get(id) ?? [];
     let op = observe(id, rows);
     if (!op && rows.length) return elsewhere;
+    // Another agent goes on with work that a tool delivers by naming its task, as the rules of that computer say.
+    const named = typeof task === "string" ? task.trim().toLowerCase() : "";
+    const joins = !!op && !merges && !op.external && op.spaceId === holder(op.tasks[0].project) && tool(op) &&
+      (op.cancelled || openTasks(op).some(link => `${space(link.project).kataProject}#${link.ref}`.toLowerCase() === named));
     let repair = false;
     if (op && merges) {
       const first = space(op.tasks[0].project);
@@ -287,12 +306,12 @@ export function createPullHandovers(db, { kata, getSpace, findProject, discoverP
     } else if (op) {
       const first = space(op.tasks[0].project);
       if (op.external || !first || !sees(caller, first) || holder(first.id) !== op.spaceId ||
-          (op.environmentId && op.environmentId !== environmentId)) return taken(op, caller);
-      repair = !wrote(op, threadId, parentThreadId);
+          (op.environmentId && op.environmentId !== environmentId && !joins)) return taken(op, caller);
+      repair = !wrote(op, threadId, parentThreadId) && !joins;
       if (repair) {
         if (!op.undelivered || op.pull.head === head ||
             (caller.parentId ?? caller.id) !== op.spaceId) return taken(op, caller);
-      } else if (op.caller && op.caller !== caller.id) return taken(op, caller);
+      } else if (op.caller && op.caller !== caller.id && !joins) return taken(op, caller);
     }
     let project, ref;
     if (task !== undefined) {
@@ -326,8 +345,8 @@ export function createPullHandovers(db, { kata, getSpace, findProject, discoverP
     if (nextBack && !tracking) fail(400, "Delivery callbacks require merge or release tracking for this repository in Space settings.");
     if (nextAfter?.length && !tracking) fail(400, "Delivery dependencies require merge or release tracking for this repository in Space settings.");
     if (!reviews && !tracking) return manual;
-    if (op?.pull.head === head && ["unavailable", "skipped"].includes(op.pull.review?.verdict))
-      return { review: false, next: "The automatic review could not run. Have a fresh subagent review this commit and record its verdict before merging." };
+    if (skipReview === undefined && op?.pull.head === head && !op.cancelled && ["unavailable", "skipped"].includes(op.pull.review?.verdict))
+      return { review: false, ...(tool(op) && automatic(op) && { delivery: true }), next: "The automatic review could not run. Have a fresh subagent review this commit and record its verdict before merging." };
     const url = op?.pull.url ?? parsed.url;
     const entry = { head, thread: parentThreadId || threadId, by: threadId, at: at() };
     if (!ref) ref = await kata.create(project, { title: title.trim().slice(0, 200), body: url, once: "pull:" + url,
@@ -354,6 +373,18 @@ export function createPullHandovers(db, { kata, getSpace, findProject, discoverP
       op.caller = caller.id;
     }
     if (!op) op = { id, spaceId: owner.id, pull: { url, ...entry }, tasks: [], previous: [] };
+    const own = tool(op);
+    if ((urgent !== undefined || skipReview !== undefined) && !own) fail(400, "Only a computer’s own delivery tool takes these options.");
+    if (joins) {
+      Object.assign(op, { caller: caller.id, environmentId });
+      if (op.cancelled) op.tasks = [];
+      op.pull = { ...op.pull, thread: entry.thread, by: entry.by };
+    }
+    delete op.cancelled;
+    for (const [key, value] of Object.entries({ urgent, computer })) {
+      if (value !== undefined) op[key] = value.trim();
+      else delete op[key];
+    }
     // The operator binds the host and the home database binds the person. A forge account needs a separate grant.
     op.caller ??= caller.id;
     op.environmentId ??= environmentId;
@@ -366,6 +397,8 @@ export function createPullHandovers(db, { kata, getSpace, findProject, discoverP
       delete op.undelivered;
       op.base = base;
     }
+    // The author says that a fresh agent has read this commit, or that it can't wait. It stands on the task like a verdict.
+    if (skipReview !== undefined) op.pull.review = { head, verdict: "ok", text: `Without a review here. The author’s reason: ${skipReview.trim()}`, at: entry.at };
     if (nextAfter !== undefined) {
       if (nextAfter.length) op.after = nextAfter;
       else delete op.after;
@@ -382,11 +415,13 @@ export function createPullHandovers(db, { kata, getSpace, findProject, discoverP
       const row = rows.find(row => row.task.uid === link.uid);
       if (!link.closed && !matches(row?.pull, op.pull)) await projectToTask(op, link, signal);
     }
+    const delivery = own && automatic(op) ? { delivery: true } : undefined;
+    if (skipReview !== undefined) return { review: false, ...delivery, task: `${project.kataProject}#${ref}`, next: "Nostreka merges it once the checks pass. Don't merge it yourself. " + goOn };
     if (!reviews && !automatic(op)) return { review: false, task: `${project.kataProject}#${ref}`,
       next: "Nostreka will follow the release after a manual merge on the configured branch. " + manual.next };
-    if (!reviews) return { review: false, task: `${project.kataProject}#${ref}`, next: "Nostreka merges it once the checks pass and an independent review is recorded, " +
+    if (!reviews) return { review: false, ...delivery, task: `${project.kataProject}#${ref}`, next: "Nostreka merges it once the checks pass and an independent review is recorded, " +
       "but nobody reviews here by itself. Have a fresh subagent review this commit and record its verdict with `record_review`. Don't merge it yourself. " + goOn };
-    return { review: true, task: `${project.kataProject}#${ref}`, next: "A fresh agent reviews it. You get a message only if it finds a real fault. " +
+    return { review: true, ...delivery, task: `${project.kataProject}#${ref}`, next: "A fresh agent reviews it. You get a message only if it finds a real fault. " +
       "Don't wait for the review or for CI, and don't merge. " + goOn };
   }
 
@@ -427,8 +462,10 @@ export function createPullHandovers(db, { kata, getSpace, findProject, discoverP
       for (const link of op.tasks) if (!link.closed) await projectToTask(op, link, signal);
     }),
     // Shows on every task how far the home has brought it. What the person or another tool wrote stays.
-    deliver: ({ id, tasks, spaceId }, entry, spoken, signal) => serial(async () => {
+    deliver: (op, entry, spoken, signal) => serial(async () => {
+      const { id, tasks, spaceId } = op, own = tool(op);
       const over = entry.state !== "queued" && entry.state !== "stopped";
+      let busy = false;
       for (const link of tasks) {
         const project = space(link.project);
         if (!project || holder(link.project) !== spaceId) continue;
@@ -453,13 +490,40 @@ export function createPullHandovers(db, { kata, getSpace, findProject, discoverP
           const accepted = now?.state === "accept" && !ownAccept;
           if (spoken && ((!held(issue) && !accepted) || ours)) {
             if (spoken.onlyFromWaiting && now?.state && now.state !== "waiting") return patch;
-            if (!more || ours) patch["nostreka.now"] = { state: more ? "waiting" : spoken.state, at: entry.at, by: "nostreka", ...spoken.say(issue.title, now?.text) };
+            // An agent that says it is still at the task ends that by itself, by handing over the rest or by waiting.
+            if (own && now?.state === "working" && now.by !== "nostreka" && spoken.state !== "working") {
+              busy = true;
+              return patch;
+            }
+            if (!more || ours) patch["nostreka.now"] = dress(op, link.uid, now, { state: more ? "waiting" : spoken.state, at: entry.at, by: "nostreka", ...spoken.say(issue.title, now?.text) });
             if (spoken.state === "decide" && spoken.questions) spoken.questions[link.uid] = patch["nostreka.now"];
             if (spoken.state === "accept" && spoken.ownAccept) spoken.ownAccept[link.uid] = patch["nostreka.now"];
           }
           return patch;
         }, signal);
       }
+      if (op.words) save({ ...read(id), words: op.words });
+      return { busy };
+    }),
+    // Takes a change back before it is merged. Its tasks keep everything else.
+    cancel: (caller, { pull, threadId, parentThreadId, environmentId }, signal) => serial(async () => {
+      const id = keyOf(pullLink(pull)), op = observe(id, (await entries(signal)).get(id) ?? []), first = op && space(op.tasks[0].project);
+      if (!op || op.external || !op.handedAt || !first || !sees(caller, first)) fail(404, "Nostreka does not deliver this pull request.");
+      for (const link of op.tasks) {
+        const project = space(link.project);
+        if (!project || link.closed) continue;
+        await kata.changePulls(project, link.ref, ({ issue, metadata, pulls }) => {
+          const found = pulls.find(item => keyOf(pullLink(item.url)) === id);
+          if (issue.uid !== link.uid || issue.status !== "open" || !found || found.merges) return;
+          const { [found.url]: _, ...rest } = metadata["nostreka.pulls"], before = metadata["nostreka.delivery"] ?? {};
+          const others = (Array.isArray(before.pulls) ? before.pulls : []).filter(item => item?.url !== op.pull.url);
+          return { "nostreka.pulls": rest, "nostreka.delivery": { ...before, pulls: [...others, { url: op.pull.url, state: "cancelled", at: at(), head: op.pull.head, reason: "cancelled" }] } };
+        }, signal);
+        link.closed = true;
+      }
+      delete op.handedAt;
+      save(Object.assign(op, { cancelled: true }));
+      return { cancelled: true };
     }),
     // Who takes it further and in which Space as of now, also when a tool or a move changed that since the last round.
     receipt: (pull, signal) => serial(async () => {

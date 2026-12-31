@@ -9,6 +9,7 @@ import { execFile, spawn } from "node:child_process";
 import { lstatSync, readFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { isDeepStrictEqual, promisify } from "node:util";
+import { validPattern } from "../shared/delivery-patterns.mjs";
 import { fail } from "../shared/seszat.mjs";
 
 const uuid = /^[\da-f]{8}(-[\da-f]{4}){3}-[\da-f]{12}$/, jobName = /^[a-z][a-z\d-]{0,63}$/, inputName = /^[a-z][A-Za-z\d_]{0,63}$/;
@@ -20,15 +21,23 @@ export const validJob = name => typeof name === "string" && jobName.test(name);
 export const validInputs = inputs => plain(inputs) && Object.keys(inputs).length <= 20 && Object.entries(inputs).every(([name, value]) =>
   inputName.test(name) && !["id", "job"].includes(name) && (simple(value) || (Array.isArray(value) && value.length <= 100 && value.every(simple))));
 
+// When a job starts by itself: at these hours of this time zone. A `daily` one is done for the day once it has succeeded.
+function validTime(row) {
+  if (!plain(row) || !validJob(row.job) || !Array.isArray(row.hours) || !row.hours.length || !row.hours.every(hour => Number.isInteger(hour) && hour >= 0 && hour < 24)) return false;
+  try { new Intl.DateTimeFormat("en", { timeZone: row.zone }); return typeof row.zone === "string"; } catch { return false; }
+}
+
 // Read each time, so a name taken off the list counts at once. A file that others can change allows nothing.
 export function releaseJobs(home) {
   try {
     const file = join(home, "userdata/secrets/release-jobs.json"), info = lstatSync(file);
     if (!info.isFile() || info.uid !== process.getuid() || (info.mode & 0o022)) return { jobs: [] };
-    const { command, jobs } = JSON.parse(readFileSync(file, "utf8"));
+    const { command, jobs, pulls = [], timetable = [], schedule, project } = JSON.parse(readFileSync(file, "utf8"));
     if (!Array.isArray(command) || !command.every(part => typeof part === "string") || !isAbsolute(command[0] ?? "") ||
-        !Array.isArray(jobs) || !jobs.every(validJob)) return { jobs: [] };
-    return { command, jobs: [...new Set(jobs)] };
+        !Array.isArray(jobs) || !jobs.every(validJob) || !Array.isArray(pulls) || !pulls.every(validPattern) ||
+        !Array.isArray(timetable) || !timetable.every(row => validTime(row) && jobs.includes(row.job))) return { jobs: [] };
+    return { command, jobs: [...new Set(jobs)], ...(pulls.length && { pulls }), ...(timetable.length && { timetable }),
+      ...(plain(schedule) && { schedule }), ...(typeof project === "string" && { project }) };
   } catch { return { jobs: [] }; }
 }
 
@@ -92,4 +101,9 @@ export function createReleaseJobs(db, settings, patience = 10_000) {
   };
 }
 
+// What a home may know about it.
+export function offered(home) {
+  const { jobs, pulls, timetable, schedule, project } = releaseJobs(home);
+  return { jobs, pulls, timetable, schedule, project };
+}
 export const localReleaseJobs = (db, home) => createReleaseJobs(db, () => releaseJobs(home));

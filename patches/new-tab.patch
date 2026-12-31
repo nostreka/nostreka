@@ -128,6 +128,18 @@ index c9f76ee..4f407c5 100644
     }
   
     on_blur() {
+diff --git a/src/zen/common/modules/ZenUIManager.mjs b/src/zen/common/modules/ZenUIManager.mjs
+--- a/src/zen/common/modules/ZenUIManager.mjs
++++ b/src/zen/common/modules/ZenUIManager.mjs
+@@ -727,7 +727,7 @@
+     while (source?.sourceEvent) {
+       source = source.sourceEvent;
+     }
+-    if (source?.target?.id !== "tabs-newtab-button") {
++    if (!source?.target?.closest?.("#tabs-newtab-button, #nostreka-new")) {
+       return false;
+     }
+     // Command events carry the modifiers but not getModifierState, so resolve
 diff --git a/src/zen/urlbar/ZenUBActionsProvider.sys.mjs b/src/zen/urlbar/ZenUBActionsProvider.sys.mjs
 index 2a3d2da..0a731ee 100644
 --- a/src/zen/urlbar/ZenUBActionsProvider.sys.mjs

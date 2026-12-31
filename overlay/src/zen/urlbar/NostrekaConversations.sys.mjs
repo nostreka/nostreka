@@ -15,6 +15,7 @@ const icons = {
   filter: "M3 6h18M6 12h12M10 18h4",
   lock: "M5 10h14v11H5zM8 10V7a4 4 0 0 1 8 0v3",
   plus: "M5 12h14M12 5v14",
+  paste: "M9 4H6v17h12V4h-3M9 2h6v4H9z",
   close: "M6 6l12 12M18 6 6 18",
   search: "M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0m-2 5 6 6",
   chat: "M21 12a9 9 0 0 1-13 8l-5 1 1-5a9 9 0 1 1 17-4Z",
@@ -305,8 +306,30 @@ export function installConversations(win, { locale, remoteTabs, parentOf, expand
   const clearPages = clearButton(pl ? "Zamknij pozostałe karty" : "Close other tabs",
     () => workspaces.closeAllUnpinnedTabs());
   const newTabLabel = pl ? "Nowa karta" : "New tab";
-  const newTab = button("", "globe", newTabLabel, () => doc.getElementById("cmd_newNavigatorTab").doCommand(), true);
+  const newTab = button("", "globe", newTabLabel, event => win.BrowserCommands.openTab({ event }), true);
   shortcutTooltip(newTab, "key_newNavigatorTab", newTabLabel);
+  // With the accel key, openTab opens or searches for the clipboard. Say so while the key is held over the button.
+  const pasteLabel = pl ? "Wklej i szukaj" : "Paste & Search";
+  function offerPaste(accel) {
+    const text = accel ? win.gZenUIManager.clipboardForNewTab() : "";
+    if (!!text === newTab.hasAttribute("zen-paste-and-search")) return;
+    newTab.toggleAttribute("zen-paste-and-search", !!text);
+    newTab.setAttribute("aria-label", text ? pasteLabel : newTabLabel);
+    newTab.querySelector("path").setAttribute("d", text ? icons.paste : icons.globe);
+    // The full name does not fit in a narrow sidebar.
+    newTab.querySelector("span").textContent = text ? (pl ? "Wklej" : "Paste") : newTabLabel;
+    if (text) newTab.setAttribute("tooltiptext", pasteLabel + ": " + text.replace(/\s+/g, " ").slice(0, 100));
+    else newTab.onmouseenter();
+  }
+  const onAccel = event => offerPaste(event.type !== "blur" && event.getModifierState("Accel"));
+  newTab.addEventListener("mouseenter", event => {
+    onAccel(event);
+    for (const type of ["keydown", "keyup", "blur"]) win.addEventListener(type, onAccel);
+  });
+  newTab.addEventListener("mouseleave", () => {
+    for (const type of ["keydown", "keyup", "blur"]) win.removeEventListener(type, onAccel);
+    offerPaste(false);
+  });
   newTab.addEventListener("contextmenu", event => {
     event.preventDefault();
     event.stopPropagation();

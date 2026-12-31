@@ -93,7 +93,11 @@ add_task(async function test_open_new_tab_field_follows_computers() {
       () => offers("New thread", "Nowy wątek") && !offers("Set up local AI", "Skonfiguruj lokalne AI"),
       "The open field replaces setup once a computer appears"
     );
-    ok(gURLBar.view.selectedResult.payload.selectFirst, "Enter in the empty field opens a new thread");
+    // Nothing is selected until the rows of the previous list are gone.
+    await TestUtils.waitForCondition(
+      () => gURLBar.view.selectedResult?.payload.selectFirst,
+      "Enter in the empty field opens a new thread"
+    );
   } finally {
     gURLBar._zenHandleUrlbarClose?.(true, true);
     gURLBar.view.close();

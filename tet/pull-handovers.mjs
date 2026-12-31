@@ -462,7 +462,7 @@ export function createPullHandovers(db, { kata, getSpace, findProject, discoverP
       for (const link of op.tasks) if (!link.closed) await projectToTask(op, link, signal);
     }),
     // Shows on every task how far the home has brought it. What the person or another tool wrote stays.
-    deliver: (op, entry, spoken, signal) => serial(async () => {
+    deliver: (op, entry, spoken, signal, schedule) => serial(async () => {
       const { id, tasks, spaceId } = op, own = tool(op);
       const over = entry.state !== "queued" && entry.state !== "stopped";
       let busy = false;
@@ -473,7 +473,7 @@ export function createPullHandovers(db, { kata, getSpace, findProject, discoverP
           const found = pulls.find(item => keyOf(pullLink(item.url)) === id);
           if (issue.uid !== link.uid || issue.status !== "open" || found?.merges) return;
           const before = metadata["nostreka.delivery"] ?? {}, others = (Array.isArray(before.pulls) ? before.pulls : []).filter(item => item?.url !== entry.url);
-          const patch = { "nostreka.delivery": { ...before, pulls: [...others, entry] } };
+          const patch = { "nostreka.delivery": { ...before, pulls: [...others, entry], ...(schedule && { schedule }) } };
           if (over && found) {
             const { [found.url]: _, ...rest } = metadata["nostreka.pulls"];
             patch["nostreka.pulls"] = rest;

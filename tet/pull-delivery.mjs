@@ -291,7 +291,7 @@ export function createPullDelivery(db, { handovers, grants, look, task, woke = (
     const taskStage = own ?? (reason === "agent_releases" ? "release" : undefined) ?? (["done", "cancelled", "stopped"].includes(state) ? (waitingBack ? "waiting" : "check") : "waiting");
     const result = await handovers.deliver(op, entry, spoken && {
       state: taskStage, say: spoken, questions, ownAccept, onlyFromWaiting,
-    }, signal);
+    }, signal, tool ? grants.schedule(op) : undefined);
     // The agent is still at the task. What it means for the task is written once the agent lets go of it.
     row.owed = result?.busy ? { state, reason, at: now() } : undefined;
     row.lastState = state;

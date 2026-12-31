@@ -137,6 +137,8 @@ export function createDeliveryGrants(db, { hosts, targets, releases, handovers, 
     enrolled: (spaceId, repository) => active(spaceId) && configured({ spaceId, id: repository + "#" }).some(grant => grant.actions.merge || grant.publication),
     // Whether a computer's own tool delivers it. Such a change is the tool's to follow everywhere, and the task keeps the author's words.
     tool: op => !op.external && configured(op).some(grant => grant.tool && grant.actions.merge),
+    // When its releases usually go out, for the plan of deliveries.
+    schedule: op => able(configured(op).find(grant => grant.tool)?.environmentId)?.schedule,
     // Which computers may start their release jobs by the clock, and in which Space the person said so.
     timetables: () => hosts().filter(host => host.timetable).flatMap(host => {
       const row = sql.all`SELECT * FROM tet_delivery_grants`.find(row => {

@@ -2158,7 +2158,8 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     const host = v.contactOnly ? null : online(hosts, v.environmentId);
     const currentHome = home;
     const archive = imported(v) && !pairedArchive(v);
-    const chosen = steering ? {} : choiceFor(v, host);
+    const choice = choiceFor(v, host);
+    const chosen = steering ? {} : choice;
     const modelSelection = chosen.selection;
     const routedComplexity = !steering && !v.ref ? chosen.routedComplexity : undefined;
     const runtimeMode = view.permissions?.mode;
@@ -2274,7 +2275,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
         body.attachments = await outgoing(attachments, host, signal);
         check();
         try {
-          await answer(send(host, ref, body, { ...pending, title: v.prefix?.title ?? (prepared?.archive ? v.preparedTitle : undefined), projectId: v.projectId ?? null, modelSelection, routedComplexity, runtimeMode, freshContext, fromApp: true,
+          await answer(send(host, ref, body, { ...pending, title: v.prefix?.title ?? (prepared?.archive ? v.preparedTitle : undefined), projectId: v.projectId ?? null, modelSelection, picked: choice.selection, routedComplexity, runtimeMode, freshContext, fromApp: true,
             delivery: steering ? "steer" : queue ? "queue" : "auto", targetRunId, signal, projection: pending.create ? undefined : liveThread(ref),
             posting() { signal.throwIfAborted(); posted = true; } }));
         } catch (error) {

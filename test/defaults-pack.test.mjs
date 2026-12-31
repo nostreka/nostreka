@@ -220,6 +220,7 @@ test("bundled defaults/ pack loads cleanly through shared library-parser and lib
     assert.deepEqual(store.snapshot("personal").context.instructions, []);
     assert.deepEqual(store.snapshot("personal").context.skills.map(s => s.name), ["compare", "check_evidence"]);
     const work = store.compileForWork({ spaceId: "personal", driver: "codex" });
+    assert.match(work.rules, /lookup_context.*before.*product behavior/);
     assert.equal(work.instructions.length, EXPECTED_RULES.length);
     assert.equal(work.skills.length, EXPECTED_SKILLS.length);
     assert.ok(work.readSkill("planning", "technical-design.md")?.length > 0);

@@ -138,10 +138,17 @@ export function Thumbnail({ file, draft = false }) {
   </span>;
 }
 
+// This button goes away once the retry is accepted. The reader or the card it stood in keeps the focus, and with it Escape.
+const handOverFocus = node => () => {
+  if (document.activeElement !== node) return;
+  (node.closest(".result-file")?.querySelector(".open-result") ?? node.closest(".artifact")?.querySelector(".artifact-bar :is(button, select)"))
+    ?.focus({ preventScroll: true });
+};
+
 function RetrySave({ file }) {
   if (!file.canRetryDelivery || file.delivery?.state !== "failed" || file.missing) return null;
   const label = t("Retry saving", "Ponów zapis");
-  return <button type="button" className="accent retry-save" aria-label={label + " · " + fileLabel(file)}
+  return <button type="button" ref={handOverFocus} className="accent retry-save" aria-label={label + " · " + fileLabel(file)}
     onClick={event => run(event.currentTarget, async () => {
       try {
         await request("retryFileDelivery", { ref: file.ref, operationId: file.delivery.operationId });

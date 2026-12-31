@@ -9,6 +9,7 @@ import { sizeLabel } from "./size-label.js";
 import { filesCount } from "./file-count.js";
 import { delivered, fileVersions } from "./file-versions.js";
 import { uploadFile } from "./space-upload.js";
+import { savedDownload } from "./saved-download.js";
 
 const cloud = t("Cloud only", "Tylko w chmurze");
 const downloadLabel = t("Download", "Pobierz");
@@ -902,16 +903,23 @@ export function spaceFiles(container, space, { folder: initial, fileList, pane, 
       }, "choice" + (danger ? " danger" : ""), symbol)));
   }
 
-  const saveVersion = async (id, versionId) => saveBytes(await request("previewSaved", { id, versionId }));
+  async function saveVersion(id, versionId, name) {
+    let data;
+    try { data = await request("previewSaved", { id, versionId }); } catch (error) {
+      if (error.status !== 413) throw error;
+      data = { name, blob: await savedDownload(offset => request("savedChunk", { id, versionId, offset })) };
+    }
+    saveBytes(data);
+  }
   async function save(file, ask = true) {
     if (file.kind !== "saved") return download(file.entry, undefined, ask);
-    if (file.chosen) return saveVersion(file.item.id, file.chosen.revisionId);
-    return saveVersion(file.item.id, exact(file).chosen.revisionId);
+    const { revisionId } = file.chosen ?? exact(file).chosen;
+    return saveVersion(file.item.id, revisionId, file.versions.find(version => version.id === revisionId)?.name ?? file.name);
   }
   function saveBytes(data) {
     const link = el("a");
     link.download = data.name;
-    link.href = URL.createObjectURL(new Blob([Uint8Array.fromBase64(data.base64)], { type: "application/octet-stream" }));
+    link.href = URL.createObjectURL(data.blob ?? new Blob([Uint8Array.fromBase64(data.base64)], { type: "application/octet-stream" }));
     link.click();
     setTimeout(() => URL.revokeObjectURL(link.href), 60000);
   }

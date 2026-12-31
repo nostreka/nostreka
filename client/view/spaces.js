@@ -73,6 +73,21 @@ function holderChoice(state, { parentId }) {
   return space;
 }
 
+// Shows who else could read a project and which threads stay behind, before it moves. Nothing when the person stops.
+async function reviewProjectMove(state, id, parentId) {
+  if (state.projectsVersion !== 1) return {};
+  const { readers, detachedThreads, preview } = await request("previewProjectMove", { id, parentId });
+  if (!readers.length && !detachedThreads) return { preview };
+  const agreed = await new Promise(resolve => {
+    confirm(t("Move project to another Space?", "Przenieść projekt do innego Space?"), [
+      readers.length > 0 && el("p", "warning", t("New access: ", "Nowy dostęp: ") + readers.join(", ")),
+      detachedThreads > 0 && el("p", "muted", t("Threads that stay in the current Space, outside the project: ",
+        "Wątki, które zostaną w obecnym Space, już poza projektem: ") + detachedThreads),
+    ].filter(Boolean), t("Move project", "Przenieś projekt"), () => resolve(true)).addEventListener("close", () => resolve(false), { once: true });
+  });
+  return agreed && { preview };
+}
+
 // The Space holding a project decides about access, so the form of a project has no switches.
 function editProject(state, project) {
   const { id, name, parentId } = project;
@@ -82,8 +97,10 @@ function editProject(state, project) {
   const space = holderChoice(state, project);
   const box = confirm(name, [el("label", "stack", "Space", space), description,
     !holder?.archived && el("div", "row", project.archived ? restore(project, () => box.close()) : button(t("Archive…", "Archiwizuj…"), () => archive(project)))],
-  t("Save changes", "Zapisz zmiany"), () => request("editSpace", { id, description: description.value.trim(),
-    ...(space.value !== parentId && { parentId: space.value }) }));
+  t("Save changes", "Zapisz zmiany"), async () => {
+    const moved = space.value !== parentId, reviewed = moved ? await reviewProjectMove(state, id, space.value) : {};
+    if (reviewed) await request("editSpace", { id, description: description.value.trim(), ...(moved && { parentId: space.value }), ...reviewed });
+  });
 }
 
 // The projects of a Space, each a link to its tasks and files. Those without an open task that an agent took up,
@@ -216,30 +233,8 @@ function edit(state, space, afterCreate) {
     if (!params.name) throw new Error(t("Enter a Space name.", "Podaj nazwę Space."));
     // A project in a Space follows its switches and refuses its own.
     if (holder?.value) {
-      let preview;
-      if (state.projectsVersion === 1 && holder.value !== space.parentId) {
-        const plan = await request("previewProjectMove", { id: space.id, parentId: holder.value });
-        preview = plan.preview;
-        if (plan.readers?.length || plan.detachedThreads > 0) {
-          const lines = [];
-          if (plan.readers?.length) {
-            lines.push(el("p", "warning", t("New access: ", "Nowy dostęp: ") + plan.readers.join(", ")));
-          }
-          if (plan.detachedThreads > 0) {
-            lines.push(el("p", "muted", t(
-              `${plan.detachedThreads} manually placed thread(s) will stay in the current Space and detach from this project.`,
-              `Wątki pozostające w obecnym Space zostaną odpięte od projektu: ${plan.detachedThreads}.`,
-            )));
-          }
-          const ok = await new Promise(resolve => {
-            const dlg = confirm(t("Move project to another Space?", "Przenieść projekt do innego Space?"), lines,
-              t("Move project", "Przenieś projekt"), () => resolve(true));
-            dlg.addEventListener("close", () => resolve(false), { once: true });
-          });
-          if (!ok) return;
-        }
-      }
-      await request("editSpace", { id: space.id, description: params.description, parentId: holder.value, ...(preview && { preview }) });
+      const reviewed = holder.value === space.parentId ? {} : await reviewProjectMove(state, space.id, holder.value);
+      if (reviewed) await request("editSpace", { id: space.id, description: params.description, parentId: holder.value, ...reviewed });
     } else if (space) await request("editSpace", { id: space.id, ...params });
     else {
       const created = await (afterCreate ? requestMove : request)("createSpace", params);

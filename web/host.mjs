@@ -490,7 +490,7 @@ export function connect({ hosts, tet, storageHosts, standaloneLibrary, remote = 
     if (!v.pagesOnly && method === "scheduledTasks") return tasks(v.client, params, signal);
     if (!v.pagesOnly && method === "peekThreads") return app.peekThreads(params, signal);
     if (mode === "space") {
-      if (!spaceFileMethods.includes(method) && !["library", "previewSaved", "savedChunk", "fileSearch", "messageFiles", ...deliveredFileMethods, "spaceTasks", "spaceDocuments", "spaceTopics", "editSpaceTopics", "spaceDecisions", "documentDecisions", "projectTasks", "projectDocuments", "resolveTaskProposal", "resolveTask", "documentLinks", "citedSource", "taskBoard", "createTask", "changeTasks", "answerTask", "caretaker", "delivery", "frictionReports", "spaceStorageBindings", "spaceStorageStatus", "recreateSpaceFolder", "createProject", "previewProjectMove"].includes(method))
+      if (!spaceFileMethods.includes(method) && !["library", "previewSaved", "savedChunk", "fileSearch", "messageFiles", ...deliveredFileMethods, "spaceTasks", "spaceDocuments", "spaceTopics", "editSpaceTopics", "spaceDecisions", "documentDecisions", "projectTasks", "projectDocuments", "resolveTaskProposal", "resolveTask", "documentLinks", "citedSource", "taskBoard", "createTask", "changeTasks", "answerTask", "caretaker", "delivery", "frictionReports", "spaceStorageBindings", "spaceStorageStatus", "recreateSpaceFolder", "createProject"].includes(method))
         fail(403, "Unavailable in Space view.");
       const result = await call(method, params);
       check(v);

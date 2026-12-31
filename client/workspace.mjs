@@ -929,6 +929,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     const host = hosts.get(v.environmentId);
     const spaceId = currentSpace(v);
     if (v.mode === "space") return {
+      projectsVersion: catalog?.projectsVersion,
       mode: v.mode, folder: v.section?.folder, fileList: v.section?.fileList, document: v.section?.name ? v.section : undefined, issue: v.section?.issue,
       threadTasks: Array.isArray(v.section?.threads) ? threadTasks(spaceId, v.section.threads) : undefined,
       all: v.all, show: v.show, environmentId: v.environmentId, spaceId, spaces: catalog?.spaces ?? [], activeProjects: activeProjects(),
@@ -2905,7 +2906,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     if (method === "library") {
       // Agents here can reach other Spaces too. The page is about this one and its projects.
       const held = new Set([spaceId, ...catalog.spaces.filter(s => s.parentId === spaceId).map(s => s.id)]);
-      return (await library(method, spaceId, {}, v.cancel.signal)).filter(item => held.has(item.spaceId));
+      return (await library(method, spaceId, {}, v.cancel.signal)).filter(item => held.has(item.spaceId) || item.projectIds?.includes(spaceId));
     }
     if (method === "savedChunk") return library(method, spaceId, params, v.cancel.signal);
     if (method === "fileSearch") return library(method, spaceId, params, v.cancel.signal);
@@ -2936,6 +2937,10 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       if (readOnly(v)) fail(403, "Read-only Space.");
       const { project, title, body, priority, once, report, assessment } = params;
       return library(method, spaceId, { project, title, body, priority, once, report, assessment }, v.cancel.signal).finally(scheduleRefresh);
+    }
+    if (method === "createProject") {
+      if (readOnly(v)) fail(403, "Read-only Space.");
+      return library(method, spaceId, { name: params.name, parentId: spaceId }, v.cancel.signal).finally(scheduleRefresh);
     }
     if (method === "changeTasks") return library(method, spaceId, { changes: params.changes }, v.cancel.signal).finally(scheduleRefresh);
     if (method === "caretaker") {

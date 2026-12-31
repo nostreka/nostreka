@@ -666,7 +666,7 @@ export function spacePage(main) {
   const projectRows = keyed(projectRow), quietRows = keyed(projectRow);
   const quietLabel = el("summary", "");
   const quiet = el("details", "", quietLabel, quietRows.list);
-  const newProjectButton = button(t("New project", "Nowy projekt"), () => newProjectDialog(state, space.id), "space-more", "add");
+  const newProjectButton = button(t("New project", "Nowy projekt"), () => newProjectDialog(state, space.id, created => request("openSpace", { spaceId: created.id })), "space-more", "add");
   projects.node.append(projectRows.list, quiet, newProjectButton);
   function drawProjects() {
     // On the page of all Spaces the line of each one leads to its projects.

@@ -11,6 +11,9 @@ import { createDeliveries } from "../build/seszat/tet/deliveries.mjs";
 import { createFileSearch } from "../build/seszat/tet/file-search.mjs";
 import { createLibrary } from "../build/seszat/tet/library.mjs";
 import { homeGrant } from "../build/seszat/shared/remote.mjs";
+import { createHome } from "../build/seszat/tet/service.mjs";
+import { serveDevice } from "../build/seszat/web/channel.mjs";
+import { binaryExchange } from "../build/seszat/web/page/exchange.js";
 
 const thread = (threadId, environmentId = "work") => ({ source: "seszat", environmentId, threadId });
 
@@ -301,4 +304,32 @@ test("homeGrant allows createProject, setThreadProject, previewProjectMove, and 
   const c4 = await grant.request({ method: "reserve", spaceId: "personal", params: { environmentId: "work", projectId: "proj-1" } });
   assert.equal(c4.status, 200);
   assert.equal(calls.at(-1).params.projectId, "proj-1");
+});
+
+// Catches a page of Connect whose choice of a project is confirmed but never reaches the home.
+test("a page that reaches its work computer apart from Tet creates, reserves and changes a project through the channel", { timeout: 20000 }, async t => {
+  const dir = fs.mkdtempSync(join(tmpdir(), "nostreka-projects-channel-"));
+  const home = createHome(join(dir, "tet.sqlite"), { owner: "owner", homeEnvironmentId: "home", storageDir: dir, projects: true,
+    hosts: [{ environmentId: "home", name: "Home", url: "http://127.0.0.1:1", auth: { type: "bearer", token: "none" } }], libraryOptions: { defaultsDir: null } }, () => {});
+  const wire = message => JSON.parse(JSON.stringify(message));
+  const server = { binary: true, sendBinary: (id, bytes) => browser.onbinary(id, bytes), async send(message) { browser.onmessage(wire(message)); } };
+  const browser = { async send(message) { server.onmessage(wire(message)); }, sendBinary: (id, bytes) => server.onbinary(id, bytes) };
+  serveDevice(server, "device", { web: true, tet: { owner: "owner", homeEnvironmentId: "home", async request({ method, spaceId, params }, signal) {
+    if (method === "changes") return new Promise(() => {});
+    try { return { status: 200, data: { value: await home.call(method, spaceId, params, signal, true) } }; }
+    catch (error) { return { status: error.status ?? 500, data: { error: error.message } }; }
+  } } }, () => true);
+  t.after(async () => { server.onclose(); await home.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+  const request = binaryExchange(browser);
+  const { id } = await request("open", { mode: "spaces", spaceId: "personal" });
+  const project = await request("call", { id, method: "createProject", params: { name: "Wiata – żółć", parentId: "personal" } });
+  assert.deepEqual([project.name, project.parentId], ["Wiata – żółć", "personal"]);
+  const stored = threadId => ({ ...home.db.prepare("SELECT spaceId, projectId FROM lib_threads WHERE key=?").get(JSON.stringify(thread(threadId, "laptop"))) });
+  const { threadId } = await request("reserve", { environmentId: "laptop", spaceId: "personal", projectId: project.id });
+  assert.deepEqual(stored(threadId), { spaceId: "personal", projectId: project.id });
+  const ref = { environmentId: "laptop", threadId };
+  await request("setThreadProject", { spaceId: "personal", ref, projectId: null });
+  assert.deepEqual(stored(threadId), { spaceId: "personal", projectId: null });
+  await request("setThreadProject", { spaceId: "personal", ref, projectId: project.id });
+  assert.deepEqual(stored(threadId), { spaceId: "personal", projectId: project.id });
 });

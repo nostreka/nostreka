@@ -1604,7 +1604,7 @@ async function handle(entry, method, params, current = () => valid(entry)) {
       if (!listedSpace(listed?.spaceId) || (!view.all && holder(listed.spaceId) !== spaceId) || !target) throw new Error("Thread unavailable");
       return listedThread(win, target, threadId, listed.spaceId, method, params);
     }
-    if (["createProject", "previewProjectMove"].includes(method) && view.mode === "space") return call(method, params);
+    if (method === "createProject" && view.mode === "space") return call(method, params);
     if (!["openLink", "openTask", "openSource"].includes(method)) throw new Error("Unavailable in project view");
   }
   if (view.attachmentId) throw new Error("Inactive file view");

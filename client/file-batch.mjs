@@ -45,7 +45,7 @@ export async function eachFile(rows, work, { signal, progress = () => {} } = {})
   return results;
 }
 
-const numbered = (path, number) => {
+export const numbered = (path, number) => {
   const slash = path.lastIndexOf("/") + 1, dot = path.lastIndexOf(".");
   const end = dot > slash ? dot : path.length;
   return path.slice(0, end) + " (" + number + ")" + path.slice(end);
@@ -75,13 +75,15 @@ export function moveFiles(rows, { move, stat, rename = false, ...options }) {
         return { state: await at(to) ? "done" : "gone", to, error };
       } catch (cause) {
         if (cause?.name === "AbortError" || cause === error) throw cause;
-        return { state: lost(error) ? "unsure" : stateOf(error), error };
+        return { state: lost(error) ? "unsure" : stateOf(error), to, error };
       }
     }
   }
   return eachFile(rows, async row => {
     let result = await once(row, row.to);
     for (let number = 2; rename && result.state === "taken" && number < 100; number++) result = await once(row, numbered(row.to, number));
-    return result.state === "done" ? { state: "done", to: result.to } : { state: result.state, error: result.error };
+    const { state, to, error } = result;
+    // Nobody knows yet whether it is there, so the next attempt has to look at the same path.
+    return state === "done" ? { state, to } : { state, error, ...(state === "unsure" && { to }) };
   }, options);
 }

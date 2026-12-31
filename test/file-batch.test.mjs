@@ -57,6 +57,19 @@ test("a move whose answer was lost is checked, and a broken connection leaves th
   assert.deepEqual(states(await moveFiles(first, home)), ["a done", "b done"]);
 });
 
+test("a numbered name whose answer was lost is not mistaken for the file that has the plain one", async () => {
+  const faults = {}, home = disk(["a.pdf", "Umowy/a.pdf"], faults), { move } = home;
+  home.move = async (from, to) => {
+    await move(from, to);
+    if (faults.offline === undefined) { faults.offline = true; throw failure(503); }
+  };
+  const first = await moveFiles([row("a.pdf")], { ...home, rename: true });
+  assert.deepEqual(first.map(({ state, to }) => [state, to]), [["unsure", "Umowy/a (2).pdf"]]);
+  faults.offline = false;
+  const [again] = await moveFiles(first, home);
+  assert.deepEqual([again.state, again.to], ["done", "Umowy/a (2).pdf"]);
+});
+
 test("stopping keeps what is done and a closed page ends the work", async () => {
   const stop = new AbortController();
   const results = await eachFile([{ from: "a" }, { from: "b" }], async () => { stop.abort(); }, { signal: stop.signal });

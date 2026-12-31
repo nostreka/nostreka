@@ -206,6 +206,51 @@ dialog.task-details { width: min(680px, 100% - 24px); padding: clamp(18px, 4vw, 
   .file-tools input { font-size: 16px; }
   .space-page .file-group summary { padding-block: 12px; }
 }
+.file-row, .file-row img { user-select: none; }
+.file-layouts { display: flex; margin-inline-start: 6px; & .tool { width: 30px; height: 30px; color: var(--muted); & svg { width: 16px; height: 16px; } &[aria-pressed=true] { color: var(--blue); background: var(--tint); } } }
+.file-picked progress { display: block; width: 100%; height: 5px; margin-top: 6px; accent-color: var(--blue); }
+.file-list.compact {
+  & .file-open { padding-block: 4px; gap: 8px; font-size: 14px; }
+  & .file-open > .grow { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 14px; min-width: 0; }
+  & .file-name { flex: 1 1 180px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  & .file-open small { flex: 0 1 auto; margin: 0; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  & .file-open .file-why { flex-basis: 100%; }
+  & .file-tile { width: 22px; height: 22px; border-radius: 5px; & svg { width: 14px; height: 14px; } }
+}
+.file-list.grid {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(min(142px, 45%), 1fr)); gap: 10px;
+  & > :is(p, .space-more) { grid-column: 1 / -1; }
+  & .file-row { flex-direction: column; align-items: stretch; min-width: 0; border: 1px solid transparent; border-radius: 12px; }
+  & .file-row:not(:has(.file-pick)) { padding-inline-start: 0; }
+  & .file-row:has(.file-pick input:checked) { border-color: var(--blue); background: var(--tint); }
+  & .file-open { flex-direction: column; align-items: stretch; gap: 6px; padding: 5px; font-size: 13px; }
+  & .file-open > .grow { flex: none; padding: 0 3px 3px; }
+  & .file-name { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+  & .file-open small { font-size: 11.5px; }
+  & .file-open .file-tile { width: 100%; height: auto; aspect-ratio: 4 / 3; border-radius: 9px; overflow: hidden; & svg { width: 30px; height: 30px; } & img { width: 100%; height: 100%; object-fit: cover; } }
+  & .has-picture { background: var(--fog); }
+  & .file-pick { position: absolute; z-index: 1; top: 8px; inset-inline-start: 8px; width: 28px; height: 28px; border-radius: 8px; background: color-mix(in srgb, var(--paper) 82%, transparent); }
+  & .file-row > .tool { position: absolute; z-index: 1; top: 8px; inset-inline-end: 8px; width: 28px; height: 28px; min-height: 0; border-radius: 8px; background: color-mix(in srgb, var(--paper) 82%, transparent); }
+  & .file-row > .tool:nth-last-child(2):not(:first-child) { inset-inline-end: 40px; }
+}
+@media (hover: hover) {
+  .file-list.grid .file-row:not(:hover, :focus-within) > .tool { opacity: 0; }
+  .file-area:not(.choosing) .file-list.grid .file-row:not(:hover, :focus-within) .file-pick { opacity: 0; }
+}
+@media (pointer: coarse) {
+  .file-list.grid .file-row :is(.file-pick, .tool) { width: 44px; height: 44px; top: 5px; }
+  .file-list.grid .file-row .file-pick { inset-inline-start: 5px; }
+  .file-list.grid .file-row > .tool { inset-inline-end: 5px; }
+  .file-layouts .tool { width: 44px; height: 44px; }
+}
+.drop-target, .file-area .drop-target { outline: 2px solid var(--blue); outline-offset: -1px; border-radius: 9px; background: var(--tint); }
+.file-area.dragging { cursor: grabbing; & .file-row { cursor: inherit; } }
+.drag-ghost { position: fixed; z-index: 10; top: 0; left: 0; max-width: 260px; padding: 7px 12px; border-radius: 9px; background: var(--blue); color: #fff; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; pointer-events: none; }
+.folder-chooser { width: min(460px, calc(100vw - 32px)); & .file-path button { padding: 4px; font-size: 14px; } }
+.folder-choices { display: flex; flex-direction: column; min-height: 120px; max-height: 42dvh; overflow-y: auto; }
+.folder-choice { justify-content: flex-start; flex: none; min-height: 40px; gap: 10px; border-radius: 8px; font-weight: 450; & svg { flex: none; width: 17px; height: 17px; color: var(--blue); } }
+.folder-new { min-height: 40px; }
+.file-outcome { gap: 14px; & ul { margin: 4px 0 0; padding-inline-start: 18px; } }
 .file-picker { width: min(680px, calc(100vw - 32px)); }
 .file-picker .picker-list { height: min(52vh, 460px); overflow-y: auto; }
 .picker-file { min-width: 0; min-height: 48px; padding: 7px 4px; gap: 11px; cursor: pointer; & > svg { flex: none; width: 18px; height: 18px; color: var(--muted); } & small { display: block; overflow-wrap: anywhere; font-size: 12.5px; } }

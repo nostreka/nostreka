@@ -80,6 +80,13 @@ export function selection(changed, initial = []) {
       else chosen.delete(file.key);
       changed();
     },
+    set(files, on) {
+      for (const file of files) {
+        if (on) chosen.set(file.key, file);
+        else chosen.delete(file.key);
+      }
+      changed();
+    },
     clear() { chosen.clear(); changed(); },
     // Another version of a file that is chosen already takes its place.
     change(file) { if (chosen.has(file.key)) { chosen.set(file.key, file); changed(); } },

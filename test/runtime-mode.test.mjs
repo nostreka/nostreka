@@ -43,6 +43,23 @@ test("a model switch respects the thread mode even on a more permissive host", a
   assert.deepEqual(calls, [[ref.threadId, "auto-accept-edits"], [ref.threadId, selection]]);
 });
 
+// Auto replaces its model at a usage limit, so picking the one it already uses has to end Auto.
+test("picking the model Auto already uses keeps the thread on it", async () => {
+  const { host, ref, selection } = setup();
+  const thread = { projectId: null, runtimeMode: "auto-accept-edits", modelSelection: selection, autoModelTier: "standard" };
+  const calls = [];
+  host.client.threads = {
+    get: async () => ({ thread, runs: [] }),
+    setModelSelection: async (id, model) => calls.push(["pick", id, model]),
+    send: async () => calls.push(["send"]),
+  };
+  await send(host, ref, { text: "hello" }, { modelSelection: selection, fromApp: true });
+  assert.deepEqual(calls.splice(0), [["pick", ref.threadId, selection], ["send"]]);
+  await send(host, ref, { text: "hello" }, { fromApp: true });
+  await send(host, ref, { text: "hello" }, { modelSelection: { ...selection, model: "other" }, fromApp: true }).catch(() => {});
+  assert.ok(calls.every(([name]) => name === "send"));
+});
+
 // A draft must start its thread in the mode it showed, or not at all.
 test("a new thread starts in the permissions its draft shows", async () => {
   const { host, ref, provider } = setup();

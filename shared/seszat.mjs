@@ -515,6 +515,13 @@ export async function send(host, ref, message, {
     await threads.setRuntimeMode(threadId, runtimeMode);
     check();
   }
+  // The message alone cannot show that somebody picked the model Auto already uses, and Auto would
+  // replace it at a usage limit.
+  if (fromApp && thread.autoModelTier && modelSelection?.model === thread.modelSelection.model &&
+      modelSelection.instanceId === thread.modelSelection.instanceId) {
+    await threads.setModelSelection(threadId, thread.modelSelection);
+    check();
+  }
   posting?.();
   return threads.send(threadId, {
     ...message, ...(modelSelection && { modelSelection }), ...(freshContext && { freshContext: true }),

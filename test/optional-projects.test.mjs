@@ -6,15 +6,19 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
+import { runInNewContext } from "node:vm";
 import { createCatalog } from "../build/seszat/tet/catalog.mjs";
 import { createDeliveries } from "../build/seszat/tet/deliveries.mjs";
 import { createFileSearch } from "../build/seszat/tet/file-search.mjs";
 import { createLibrary } from "../build/seszat/tet/library.mjs";
+import { folderKey, projectKey, savedKey, sharedProject } from "../client/view/file-collection.js";
 import { homeGrant } from "../build/seszat/shared/remote.mjs";
 import { createHome } from "../build/seszat/tet/service.mjs";
 import { serveDevice } from "../build/seszat/web/channel.mjs";
 import { binaryExchange } from "../build/seszat/web/page/exchange.js";
 
+const finder = fs.readFileSync(new URL("../client/view/file-finder.js", import.meta.url), "utf8").replace(/^import .*$/gm, "").replace(/^export /gm, "");
+const { foundFile } = runInNewContext(finder + "\n({ foundFile })", { folderKey, projectKey, savedKey, Intl, locale: "en", t: en => en });
 const thread = (threadId, environmentId = "work") => ({ source: "seszat", environmentId, threadId });
 
 test("before projects are enabled, no schema migration runs on lib_threads and normal threads still work", () => {
@@ -162,6 +166,17 @@ test("moving threads and projects across Spaces with different visibility previe
   assert.deepEqual([tFollow, tLeft, tLater].map(ref => [lib.spaceOf(ref), lib.projectOf(ref)]),
     [[hidden.id, open.id], [visible.id, null], [visible.id, null]]);
 
+  // The same in Personal, where nobody placed an ordinary thread.
+  const shed = lib.createProject({ name: "Szopa", parentId: "personal" });
+  const started = thread("p-started"), added = thread("p-added");
+  lib.assign(started, "personal", shed.id);
+  lib.assign(added, "personal");
+  lib.setThreadProject(added, shed.id);
+  const shedPreview = catalog.previewProjectMove(shed.id, visible.id);
+  assert.deepEqual([shedPreview.movingThreads, shedPreview.detachedThreads], [1, 1]);
+  lib.updateSpace(shed.id, { parentId: visible.id });
+  assert.deepEqual([started, added].map(ref => [lib.spaceOf(ref), lib.projectOf(ref)]), [[visible.id, shed.id], ["personal", null]]);
+
   // Old-app simulation: move a thread in SQLite directly without clearing projectId, then restart library.
   const tOld = thread("t-old-app");
   lib.assign(tOld, visible.id, proj.id);
@@ -233,6 +248,14 @@ test("delivered files appear in the assigned project via association without cop
     assert.equal(after.items[0].spaceId, "personal");
     assert.equal(after.items[0].spaceName, "Personal");
     assert.equal(after.items[0].projectId, wiata.id);
+    // Found from the whole Space, a question about it still belongs to the project. A neighbour's file does not.
+    const wide = await search(() => ({ reader: "personal", spaces: [lib.space("personal")], visible: () => true }), { query: "kosztorys" }, new AbortController().signal);
+    const row = foundFile(wide.items[0], { spaceId: "personal" });
+    assert.deepEqual([row.spaceId, sharedProject([row], "personal", "personal")], ["personal", wiata.id]);
+    assert.equal(sharedProject([foundFile(wide.items[0], { spaceId: "personal", known: { key: "saved", spaceId: "personal" } })], "personal", "personal"), wiata.id);
+    assert.equal(sharedProject([{ spaceId: "neighbour" }], "personal", wiata.id), "neighbour");
+    assert.equal(sharedProject([{ spaceId: "neighbour" }, row], "personal", wiata.id), undefined);
+    assert.equal(sharedProject([{ spaceId: "personal" }], "personal", wiata.id), undefined);
     assert.equal(after.items[0].fileRef.projectId, wiata.id);
 
     // Opening the search result using its returned spaceId/itemId/revisionId succeeds through catalog.document.

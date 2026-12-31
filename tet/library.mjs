@@ -376,8 +376,7 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
           if (hasProjectColumn) {
             sql.run`UPDATE lib_threads SET spaceId=${parentId}
               WHERE spaceId=${id}
-                OR (placedBy=${id} AND (projectId IS NULL OR projectId=${id}) AND spaceId=${fromSpace})
-                OR (projectId=${id} AND placedBy IS NULL AND spaceId=${fromSpace})`;
+                OR (placedBy=${id} AND (projectId IS NULL OR projectId=${id}) AND spaceId=${fromSpace})`;
           } else {
             sql.run`UPDATE lib_threads SET spaceId=${parentId}
               WHERE spaceId=${id} OR (placedBy=${id} AND spaceId=${fromSpace})`;
@@ -409,7 +408,7 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
       if (follow) {
         movingThreads = Number((hasProjectColumn
           ? sql.get`SELECT count(*) AS n FROM lib_threads WHERE key->>'source'='seszat' AND NOT EXISTS (SELECT 1 FROM lib_removed r WHERE r.key=lib_threads.key)
-              AND (spaceId=${id} OR (placedBy=${id} AND (projectId IS NULL OR projectId=${id}) AND spaceId=${from}) OR (projectId=${id} AND placedBy IS NULL AND spaceId=${from}))`
+              AND (spaceId=${id} OR (placedBy=${id} AND (projectId IS NULL OR projectId=${id}) AND spaceId=${from}))`
           : sql.get`SELECT count(*) AS n FROM lib_threads WHERE key->>'source'='seszat' AND NOT EXISTS (SELECT 1 FROM lib_removed r WHERE r.key=lib_threads.key)
               AND (spaceId=${id} OR (placedBy=${id} AND spaceId=${from}))`
         )?.n ?? 0);
@@ -418,7 +417,7 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
         detachedThreads = Number(sql.get`SELECT count(*) AS n FROM lib_threads
           WHERE key->>'source'='seszat' AND NOT EXISTS (SELECT 1 FROM lib_removed r WHERE r.key=lib_threads.key)
             AND projectId=${id} AND spaceId=${from}
-            AND (${Number(!follow)} = 1 OR placedBy IS NOT NULL AND placedBy<>${id})`?.n ?? 0);
+            AND (${Number(!follow)} = 1 OR placedBy IS NOT ${id})`?.n ?? 0);
       }
     }
     return { id, from, to: to.id, gained, movingThreads, detachedThreads, follow };
@@ -692,8 +691,9 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
         conflict(proj.parentId === currentSpace, 'Project does not belong to this Space.');
       }
       sql.run`INSERT OR IGNORE INTO lib_threads(key,spaceId) VALUES (${key},${currentSpace})`;
-      // A thread taken out of the project that placed it no longer follows that project to another Space.
-      sql.run`UPDATE lib_threads SET projectId=${projectId}, placedBy=CASE WHEN placedBy=projectId AND projectId IS NOT ${projectId} THEN 'person' ELSE placedBy END
+      // A thread taken out of the project that placed it no longer follows that project to another Space. In Personal
+      // it is again one that nobody placed.
+      sql.run`UPDATE lib_threads SET projectId=${projectId}, placedBy=CASE WHEN placedBy=projectId AND projectId IS NOT ${projectId} THEN IIF(spaceId='personal',NULL,'person') ELSE placedBy END
         WHERE key=${key} OR continuation=${key} OR key IN (SELECT target FROM lib_handoffs WHERE source=${key})`;
       return { spaceId: currentSpace, projectId };
     });
@@ -754,7 +754,7 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
     found(!removed(thread));
     if (hasProjectColumn) {
       sql.run`INSERT OR IGNORE INTO lib_threads(key,spaceId,placedBy,projectId)
-        VALUES (${json(thread)},${s},${s === 'personal' ? null : resolvedProject ?? 'person'},${resolvedProject})`;
+        VALUES (${json(thread)},${s},${resolvedProject ?? (s === 'personal' ? null : 'person')},${resolvedProject})`;
     } else {
       sql.run`INSERT OR IGNORE INTO lib_threads(key,spaceId,placedBy)
         VALUES (${json(thread)},${s},${s === 'personal' ? null : 'person'})`;
@@ -871,7 +871,10 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
       const previous = sql.get`SELECT key FROM lib_threads WHERE continuation=${json(live)}`;
       conflict(!previous || (thread.source === 'tet' && JSON.parse(previous.key).source === 'tet'),
         'Continuation already linked');
-      assign(live, s, projectOf(thread));
+      const projectId = projectOf(thread);
+      assign(live, s, projectId);
+      // The new thread carries on this one, so it follows the project only if this one did.
+      if (projectId) sql.run`UPDATE lib_threads SET placedBy=(SELECT placedBy FROM lib_threads WHERE key=${json(thread)}) WHERE key=${json(live)}`;
       sql.run`UPDATE lib_threads SET continuation=${json(live)} WHERE key=${json(thread)}`;
       return live;
     });

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { button, confirm, date, dialog, el, field, hostError, icon, locale, notice, report, request, t, tool } from "./ui.js";
 import { eachFile, moveFiles, reversed } from "../file-batch.mjs";
-import { collection, folderKey, match, projectKey, savedKey, selection, series, sorted } from "./file-collection.js";
+import { collection, folderKey, match, projectKey, savedKey, selection, series, sorted, sharedProject } from "./file-collection.js";
 import { dragFiles } from "./file-drag.js";
 import { chosenFile, chosenLabel, draftOf, findFiles, foundFile, foundKey, gapText, reason, scopeKey, scopeSelect } from "./file-finder.js";
 import { childPath, parentPath } from "./space-path.js";
@@ -964,9 +964,8 @@ export function spaceFiles(container, space, { folder: initial, fileList, pane, 
     if (homes.size > 1) return void dialog(t("Files from several Spaces", "Pliki z kilku Spaces"), el("p", "",
       t("A thread belongs to one Space, and its agent may not see the others. Choose files from one Space.",
         "Wątek należy do jednego Space, a jego agent może nie widzieć pozostałych. Wybierz pliki z jednego Space.")));
-    // On the page of a project the thread belongs to it. Elsewhere all the files have to come from the same one.
-    const [home] = homes, from = parent?.id === home ? [space.id] : [...new Set(rows.map(file => file.spaceId))];
-    return leave("askFiles", { spaceId: home, ...(from.length === 1 && from[0] !== home && { spaceProjectId: from[0] }), files: rows.map(draftOf) });
+    const [home] = homes;
+    return leave("askFiles", { spaceId: home, spaceProjectId: sharedProject(rows, home, scope.kind === "project" ? scope.id : space.id), files: rows.map(draftOf) });
   }
 
   function menu(file) {

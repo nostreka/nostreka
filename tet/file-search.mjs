@@ -145,31 +145,17 @@ export function createFileSearch(db, { lib, readers, storage, contact, deliverie
       rows = sql.all`SELECT id, revisionId, data FROM lib_revisions WHERE spaceId=${sourceSpaceId} ORDER BY seq DESC`;
     }
     const migrated = lib.spaceFiles?.enabled && new Set(sql.all`SELECT itemId FROM lib_file_migrations WHERE status='done'`.map(r => r.itemId));
-    const links = deliveries && (archives || !projectId) ? sql.all`SELECT d.key->>0 environmentId, d.key->>1 operationId, d.threadId, d.attachmentId, d.revisionId, d.root
+    const links = deliveries && archives ? sql.all`SELECT d.key->>0 environmentId, d.key->>1 operationId, d.threadId, d.attachmentId, d.revisionId
       FROM lib_deliveries d JOIN lib_revisions r ON r.id=d.itemId AND r.revisionId=d.revisionId
       WHERE r.spaceId=${sourceSpaceId} AND d.state='confirmed' AND d.threadId IS NOT NULL` : [];
     const byRevision = Map.groupBy(links, row => row.revisionId);
-    const rootProjects = new Map();
-    const projectForRoot = root => {
-      if (!root) return null;
-      if (!rootProjects.has(root)) {
-        let found = null;
-        try {
-          const parsed = JSON.parse(root);
-          const pid = lib.projectOf?.(parsed);
-          if (pid && lib.space(pid).parentId === sourceSpaceId) found = pid;
-        } catch { /* ignore */ }
-        rootProjects.set(root, found);
-      }
-      return rootProjects.get(root);
-    };
+    const projects = deliveries ? lib.deliveredProjects?.() ?? new Map() : new Map();
     return Map.groupBy(rows.filter(row => !migrated?.has(row.id)).map(row => {
       const item = { ...JSON.parse(row.data), spaceId: sourceSpaceId };
-      const revLinks = byRevision.get(row.revisionId) ?? [];
       const sources = item.fileRef ? [item.fileRef] :
-        (archives ? revLinks.map(link => sourceOf(link, archives)).filter(Boolean) : []);
-      const associatedProjectId = projectId ?? revLinks.map(link => projectForRoot(link.root)).find(Boolean) ?? null;
-      return { item, sources, associatedProjectId };
+        (byRevision.get(row.revisionId) ?? []).map(link => sourceOf(link, archives)).filter(Boolean);
+      const projectIds = projects.get(row.id);
+      return { item, sources, projectIds, associatedProjectId: projectId ?? projectIds?.[0] };
     }), row => row.item.id);
   }
 
@@ -268,7 +254,7 @@ export function createFileSearch(db, { lib, readers, storage, contact, deliverie
       for (const versions of docs.values()) {
         const head = versions[0].item;
         let added = false;
-        for (const { item, sources, associatedProjectId } of versions) {
+        for (const { item, sources, projectIds, associatedProjectId } of versions) {
           if (wanted && !wanted.has(item.revisionId)) continue;
           const refs = thread ? sources.filter(inThread) : sources;
           if (thread && !refs.length) continue;
@@ -297,7 +283,7 @@ export function createFileSearch(db, { lib, readers, storage, contact, deliverie
           add({ ...(ownerSpace && { spaceId: ownerSpace.id, spaceName: ownerSpace.name }),
             collection: item.stored ? "delivery" : "saved", kind: item.kind === "note" ? "note" : "file",
             name, itemId, revisionId, mime, size, version, versionCount: versions.length, updatedAt: head.createdAt,
-            ...(associatedProjectId && { projectId: associatedProjectId }),
+            ...(associatedProjectId && { projectId: associatedProjectId }), ...(projectIds && { projectIds }),
             ...refOut,
             ...(associatedProjectId && refOut.fileRef && { fileRef: { ...refOut.fileRef, projectId: associatedProjectId } }),
             match });

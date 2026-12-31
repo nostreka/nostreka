@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { button, confirm, date, dialog, el, field, hostError, icon, locale, notice, report, request, t, tool } from "./ui.js";
-import { eachFile, moveFiles } from "../file-batch.mjs";
+import { eachFile, moveFiles, reversed } from "../file-batch.mjs";
 import { collection, folderKey, match, projectKey, savedKey, selection, series, sorted } from "./file-collection.js";
 import { dragFiles } from "./file-drag.js";
 import { chosenFile, chosenLabel, draftOf, findFiles, foundFile, foundKey, gapText, reason, scopeKey, scopeSelect } from "./file-finder.js";
@@ -876,15 +876,16 @@ export function spaceFiles(container, space, { folder: initial, fileList, pane, 
       move: (from, to, baseRevisionId) => request("spaceFilesMove", { from, to, baseRevisionId, expectedKind: "file" }),
       stat: path => request("spaceFilesStat", { path }) }));
     if (!results) return;
+    if (undoing) for (const row of results) if (row.state === "changed") row.state = "newer";
     const now = results.filter(({ state }) => state === "done"), moved = [...before.moved, ...now];
     const left = [...before.left, ...results.filter(({ state }) => state !== "done")];
     undoPath = undefined;
-    chosen.set(results.filter(({ state }) => ["done", "gone"].includes(state)), false);
+    chosen.set(results.filter(({ state }) => ["done", "gone", "other"].includes(state)), false);
     if (opened && now.some(({ from }) => from === opened.path)) close();
     await load();
     if (!area.isConnected) return;
     for (const [row, file] of renewed(left)) row.revisionId = file.revisionId;
-    const undo = !undoing && moved.length && (() => move(moved.map(({ from, to, name }) => ({ key: folderKey(to), name, from: to, to: from })), { undoing: true }));
+    const undo = !undoing && moved.length && (() => move(reversed(moved).map(row => ({ ...row, key: folderKey(row.from) })), { undoing: true }));
     const done = (undoing ? t("Moved back: ", "Przywrócono na miejsce: ") : t("Moved: ", "Przeniesiono: ")) + filesCount(moved.length);
     if (!left.length) return notice(done, ...(undo ? [button(t("Undo", "Cofnij"), undo, "accent")] : []));
     notice();

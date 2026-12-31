@@ -5,6 +5,8 @@
 //   taken   - the folder has a file with this name
 //   changed - the file is another one than on the list
 //   gone    - the file is no longer there
+//   other   - it is no longer there, and the folder has a different file with its name
+//   newer   - undoing found another file or version where it moved this one, and left it alone
 //   refused - no permission, or a name that cannot be used
 //   failed  - it did not happen, and trying again can help
 //   unsure  - the connection broke and nobody knows
@@ -51,6 +53,12 @@ export const numbered = (path, number) => {
   return path.slice(0, end) + " (" + number + ")" + path.slice(end);
 };
 
+// A move keeps the revision. A file with the right name alone can be somebody else's.
+const arrived = (row, there) => !there ? "gone" : there.revisionId === row.revisionId ? "done" : "other";
+
+// The rows that bring moved files back. Each still names its revision, so what took its place since then stays.
+export const reversed = moved => moved.map(({ from, to, name, revisionId }) => ({ name, from: to, to: from, revisionId }));
+
 // Rows are `{ from, to, revisionId }`. `move(from, to, revisionId)` moves one file and never replaces another, and
 // `stat(path)` tells what is at a path. `rename` finds a free name instead of stopping at a taken one.
 export function moveFiles(rows, { move, stat, rename = false, ...options }) {
@@ -69,10 +77,10 @@ export function moveFiles(rows, { move, stat, rename = false, ...options }) {
       try {
         if (error?.status === 409) return { state: await at(to) || /exist/i.test(error.message) ? "taken" : "changed", error };
         // An earlier attempt whose answer was lost can have moved it.
-        if (error?.status === 404) return { state: row.state === "unsure" && await at(to) ? "done" : "gone", to, error };
+        if (error?.status === 404) return { state: row.state === "unsure" ? arrived(row, await at(to)) : "gone", to, error };
         if (!lost(error)) throw error;
         if (await at(row.from)) return { state: "failed", error };
-        return { state: await at(to) ? "done" : "gone", to, error };
+        return { state: arrived(row, await at(to)), to, error };
       } catch (cause) {
         if (cause?.name === "AbortError" || cause === error) throw cause;
         return { state: lost(error) ? "unsure" : stateOf(error), to, error };

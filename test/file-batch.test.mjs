@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { againHelps, eachFile, moveFiles } from "../client/file-batch.mjs";
+import { againHelps, eachFile, moveFiles, reversed } from "../client/file-batch.mjs";
 import { embeddedPreview } from "../client/photo-preview.mjs";
 
 const failure = (status, message = "") => Object.assign(new Error(message), { status });
@@ -10,21 +10,22 @@ const states = results => results.map(({ from, state }) => from + " " + state);
 
 // A folder on another computer. `faults` maps a path to what its next moves throw. A lost answer comes after the move.
 function disk(names, faults = {}) {
-  const files = new Set(names), moves = [];
+  const files = new Map(names.map(name => [name, "1"])), moves = [];
   return { files, moves,
     async stat(path) {
       if (faults.offline) throw failure(503);
       if (!files.has(path)) throw failure(404);
-      return { path };
+      return { path, revisionId: files.get(path) };
     },
-    async move(from, to) {
+    async move(from, to, revisionId) {
       moves.push(from);
       const fault = faults[from]?.shift();
       if (fault && !fault.after) throw fault;
       if (!files.has(from)) throw failure(404);
       if (files.has(to)) throw failure(409, "Destination already exists.");
+      if (revisionId !== undefined && files.get(from) !== revisionId) throw failure(409, "File changed on disk.");
+      files.set(to, files.get(from));
       files.delete(from);
-      files.add(to);
       if (fault) { faults.offline = fault.offline; throw fault; }
     } };
 }
@@ -59,8 +60,8 @@ test("a move whose answer was lost is checked, and a broken connection leaves th
 
 test("a numbered name whose answer was lost is not mistaken for the file that has the plain one", async () => {
   const faults = {}, home = disk(["a.pdf", "Umowy/a.pdf"], faults), { move } = home;
-  home.move = async (from, to) => {
-    await move(from, to);
+  home.move = async (from, to, revisionId) => {
+    await move(from, to, revisionId);
     if (faults.offline === undefined) { faults.offline = true; throw failure(503); }
   };
   const first = await moveFiles([row("a.pdf")], { ...home, rename: true });
@@ -68,6 +69,26 @@ test("a numbered name whose answer was lost is not mistaken for the file that ha
   faults.offline = false;
   const [again] = await moveFiles(first, home);
   assert.deepEqual([again.state, again.to], ["done", "Umowy/a (2).pdf"]);
+});
+
+test("undo leaves a file that took the place of a moved one and brings the others back", async () => {
+  const home = disk(["a", "b", "c"]), moved = await moveFiles([row("a"), row("b"), row("c")], home);
+  home.files.set("Umowy/b", "somebody else's");
+  assert.deepEqual(states(await moveFiles(reversed(moved), home)), ["Umowy/a done", "Umowy/b changed", "Umowy/c done"]);
+  assert.deepEqual(Object.fromEntries(home.files), { a: "1", c: "1", "Umowy/b": "somebody else's" });
+});
+
+test("a lost answer does not take a different file at the destination for the moved one", async () => {
+  // The answer is lost, and until somebody asks, another file takes the name.
+  const home = disk(["a", "b"]), { move } = home;
+  home.move = async (from, to, revisionId) => {
+    await move(from, to, revisionId);
+    if (from === "a") { home.files.set(to, "2"); throw failure(502); }
+  };
+  assert.deepEqual(states(await moveFiles([row("a"), row("b")], home)), ["a other", "b done"]);
+  const [again] = await moveFiles([{ ...row("a"), state: "unsure" }], home);
+  assert.equal(again.state, "other");
+  assert.equal(againHelps(again.state), false);
 });
 
 test("stopping keeps what is done and a closed page ends the work", async () => {

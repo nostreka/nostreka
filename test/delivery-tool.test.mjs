@@ -297,6 +297,36 @@ test("the timetable starts each hour once, catches up, and repeats an ID and not
   assert.equal(table.ask("host", "train", "x"), false);
 });
 
+// Catches a release that blocks every later one, a request that another Space carries out, and a failure told to the wrong one.
+test("a release stays with the Space that started it when the consent moves", async t => {
+  const db = new DatabaseSync(":memory:"), clock = { now: Date.parse("2026-03-01T01:00:00Z") }, world = { space: "a", away: true }, sent = [], told = [];
+  const table = createReleaseTimetable(db, { now: () => clock.now, every: 1e9,
+    computers: () => [{ environmentId: "host", spaceId: world.space, timetable: [{ job: "train", zone: "UTC", hours: [0, 3, 6] }] }],
+    run: async (space, { inputs }) => { sent.push([space, inputs.reason]); return { allowed: true, state: "running" }; },
+    outcome: async space => { assert.equal(space, "a"); return world.outcome; },
+    trouble: async ({ spaceId }, { reason }) => { if (world.away) throw new Error("away"); told.push([spaceId, reason]); } });
+  t.after(() => { table.close(); db.close(); });
+  const round = async at => { if (at) clock.now = Date.parse(at); await table.check(); };
+  await round();
+  await round("2026-03-01T03:00:00Z");
+  table.ask("host", "train", "a wants it");
+  await round();
+  world.space = "b";
+  world.outcome = { state: "running" };
+  await round();
+  assert.deepEqual(sent.filter(([space]) => space === "b"), []);
+  assert.match(table.read(id => id === "a").releases[0].reason, /another Space/);
+  world.outcome = { state: "held", reason: "CI" };
+  await round();
+  await round();
+  assert.deepEqual([told, sent.filter(([space]) => space === "b")], [[], []]);
+  world.away = false;
+  await round();
+  assert.deepEqual(told, [["a", "CI"]]);
+  await round("2026-03-01T06:00:00Z");
+  assert.deepEqual(sent.at(-1), ["b", undefined]);
+});
+
 test("the next start follows the clock of its zone", () => {
   const at = Date.parse("2026-12-31T20:30:00Z"), row = { zone: "Europe/Warsaw", hours: [0, 12] };
   assert.equal(new Date(nextStart(row, at)).toISOString(), "2026-12-31T23:00:00.000Z");

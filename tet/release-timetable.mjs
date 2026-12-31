@@ -25,23 +25,24 @@ export function nextStart(row, at, doneDay) {
   }
 }
 
-// `computers` lists those whose timetable the person allowed, `run` starts or continues one job there, and `trouble` tells that
-// a release needs a repair.
-export function createReleaseTimetable(db, { computers, run, trouble, now = Date.now, every = minute }) {
-  db.exec(`CREATE TABLE IF NOT EXISTS tet_timetable (environmentId TEXT NOT NULL, job TEXT NOT NULL, slot TEXT, doneDay TEXT, asked TEXT, PRIMARY KEY (environmentId,job));
+// `computers` lists those whose timetable the person allowed, `run` starts or continues one job there, `outcome` only
+// reads what became of one, and `trouble` tells that a release needs a repair.
+export function createReleaseTimetable(db, { computers, run, outcome, trouble, now = Date.now, every = minute }) {
+  db.exec(`CREATE TABLE IF NOT EXISTS tet_timetable (environmentId TEXT NOT NULL, job TEXT NOT NULL, slot TEXT, doneDay TEXT, asked TEXT, askedBy TEXT, PRIMARY KEY (environmentId,job));
     CREATE TABLE IF NOT EXISTS tet_releases (id TEXT PRIMARY KEY, spaceId TEXT NOT NULL, environmentId TEXT NOT NULL, job TEXT NOT NULL, state TEXT NOT NULL, inputs TEXT NOT NULL,
       reason TEXT, day TEXT, started INTEGER NOT NULL, ended INTEGER, told INTEGER NOT NULL DEFAULT 0)`);
   const sql = db.createTagStore(), controller = new AbortController(), { signal } = controller;
   const known = (id, job) => sql.get`SELECT * FROM tet_timetable WHERE environmentId=${id} AND job=${job}`;
 
   // What comes next on this computer: what somebody asked for, then what the clock says.
-  function due({ environmentId, timetable }) {
+  function due({ environmentId, spaceId, timetable }) {
     const at = now();
     for (const row of timetable) {
       const { day, slot } = slotOf(row, at), before = known(environmentId, row.job);
       // Allowed only now, so an hour that has passed already is not caught up on.
       if (!before) sql.run`INSERT INTO tet_timetable (environmentId,job,slot) VALUES (${environmentId},${row.job},${slot ?? null})`;
-      else if (before.asked) return { row, day, slot, reason: before.asked };
+      // What another Space asked for ends with its consent.
+      else if (before.asked && (before.askedBy ?? spaceId) === spaceId) return { row, day, slot, reason: before.asked };
     }
     for (const row of timetable) {
       const { day, slot } = slotOf(row, at), before = known(environmentId, row.job);
@@ -61,25 +62,40 @@ export function createReleaseTimetable(db, { computers, run, trouble, now = Date
       try {
         sql.run`INSERT INTO tet_releases (id,spaceId,environmentId,job,state,inputs,day,started) VALUES (${id},${spaceId},${environmentId},${job},'asked',${inputs},${day},${now()})`;
         // One release takes everything that is merged, so it also answers the clock.
-        sql.run`UPDATE tet_timetable SET asked=NULL,slot=COALESCE(${slot ?? null},slot) WHERE environmentId=${environmentId} AND job=${job}`;
+        sql.run`UPDATE tet_timetable SET asked=NULL,askedBy=NULL,slot=COALESCE(${slot ?? null},slot) WHERE environmentId=${environmentId} AND job=${job}`;
         db.exec("COMMIT");
       } catch (error) { db.exec("ROLLBACK"); throw error; }
       open = sql.get`SELECT * FROM tet_releases WHERE id=${id}`;
+    }
+    // The person has moved the consent to another Space since. That one may not go on with this release, only wait for its end.
+    if (open.spaceId !== spaceId) {
+      const answer = await outcome(open.spaceId, open.id, signal) ?? { state: "later" };
+      if (["running", "unconfirmed"].includes(answer.state))
+        return void sql.run`UPDATE tet_releases SET state=${answer.state},reason=${"Started before the consent moved to another Space. The next release waits for its end."} WHERE id=${open.id}`;
+      return finish(open, answer);
     }
     // The same request again only reads a job that is at work, and continues one that was interrupted.
     const answer = await run(spaceId, { commandId: open.id, environmentId, job: open.job, inputs: JSON.parse(open.inputs) }, signal);
     // Without a consent nothing starts. What runs already is followed once it is back.
     if (!answer.allowed) return;
-    const { state, reason } = answer;
-    if (["running", "unconfirmed"].includes(state)) return void sql.run`UPDATE tet_releases SET state=${state} WHERE id=${open.id}`;
-    sql.run`UPDATE tet_releases SET state=${state},reason=${reason ?? null},ended=${now()} WHERE id=${open.id}`;
-    if (state === "done") sql.run`UPDATE tet_timetable SET doneDay=${open.day} WHERE environmentId=${environmentId} AND job=${open.job}`;
+    if (["running", "unconfirmed"].includes(answer.state)) return void sql.run`UPDATE tet_releases SET state=${answer.state},reason=NULL WHERE id=${open.id}`;
+    finish(open, answer);
+  }
+  function finish({ id, environmentId, job, day }, { state, reason }) {
+    sql.run`UPDATE tet_releases SET state=${state},reason=${reason ?? null},ended=${now()} WHERE id=${id}`;
+    if (state === "done") sql.run`UPDATE tet_timetable SET doneDay=${day} WHERE environmentId=${environmentId} AND job=${job}`;
   }
 
   // A task about a stopped release waits for the ledger like everything else.
   async function tell(computer) {
     for (const row of sql.all`SELECT * FROM tet_releases WHERE environmentId=${computer.environmentId} AND state='held' AND told=0 ORDER BY started`) {
-      await trouble(computer, { job: row.job, reason: row.reason ?? "" }, signal);
+      // It belongs to the Space that started it. One that cannot be told now does not hold up the others.
+      try { await trouble({ ...computer, spaceId: row.spaceId }, { job: row.job, reason: row.reason ?? "" }, signal); }
+      catch (error) {
+        if (signal.aborted) return;
+        console.warn("A stopped release has no task yet:", error.status ?? error.name);
+        continue;
+      }
       sql.run`UPDATE tet_releases SET told=1 WHERE id=${row.id}`;
     }
   }
@@ -102,8 +118,9 @@ export function createReleaseTimetable(db, { computers, run, trouble, now = Date
   function ask(environmentId, job, why) {
     const computer = computers().find(row => row.environmentId === environmentId && row.timetable.some(item => item.job === job));
     if (!computer) return false;
-    sql.run`INSERT INTO tet_timetable (environmentId,job,slot,asked) VALUES (${environmentId},${job},${slotOf(computer.timetable.find(item => item.job === job), now()).slot ?? null},${why})
-      ON CONFLICT(environmentId,job) DO UPDATE SET asked=COALESCE(asked,excluded.asked)`;
+    sql.run`INSERT INTO tet_timetable (environmentId,job,slot,asked,askedBy) VALUES (${environmentId},${job},${slotOf(computer.timetable.find(item => item.job === job), now()).slot ?? null},${why},${computer.spaceId})
+      ON CONFLICT(environmentId,job) DO UPDATE SET
+      asked=IIF(asked IS NOT NULL AND COALESCE(askedBy,excluded.askedBy)=excluded.askedBy,asked,excluded.asked),askedBy=excluded.askedBy`;
     void check();
     return true;
   }

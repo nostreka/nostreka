@@ -937,7 +937,7 @@ Nostreka merges on GitHub by itself. For another forge, or releases that only yo
 ```
 
 - `pulls` names repositories, or everything below a path with `/*`. They appear under **Act on pull requests for me** in the settings of a Space. Your tool then takes the place of GitHub for them. A repository that you also added by its own name follows that entry.
-- `timetable` starts a job at these hours. With `"daily": true` it is done for the day after its first success, and until then it is tried at each hour. A home that was off starts the latest hour it missed, once. **Start releases on schedule** allows it and pauses it. One job at a time runs on a computer. A job that ends as `held` becomes a task in `project`, once for each first line of its `reason`.
+- `timetable` starts a job at these hours. With `"daily": true` it is done for the day after its first success, and until then it is tried at each hour. A home that was off starts the latest hour it missed, once. **Start releases on schedule** allows it and pauses it. One job at a time runs on a computer. A job that ends as `held` becomes a task in `project`, or in another project of the Space that allowed it, once for each first line of its `reason`.
 
 `command pull` gets one JSON object on standard input, prints one and exits nonzero when it cannot tell. `repository`, `number`, `head` and `base` name the pull request.
 

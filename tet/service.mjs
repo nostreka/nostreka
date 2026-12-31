@@ -734,10 +734,10 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
   });
   const runJob = (spaceId, order, signal) => jobs.run(lib.space(spaceId), order, signal);
   const timetable = grants && createReleaseTimetable(db, {
-    computers: () => grants.timetables(), now: config.now, run: runJob,
+    computers: () => grants.timetables(), now: config.now, run: runJob, outcome: (spaceId, id, signal) => jobs.outcome({ id: spaceId }, id, signal),
     // The first line of the reason names the problem, so the same one makes one task until somebody has closed it.
     async trouble({ spaceId, project }, { job, reason }, signal) {
-      const owner = lib.spaces().find(row => row.kataProject && row.kataProject === project) ?? lib.spaces().find(row => row.kataProject && row.parentId === spaceId);
+      const owner = lib.spaces().filter(row => row.kataProject && row.parentId === spaceId).sort((a, b) => (b.kataProject === project) - (a.kataProject === project))[0];
       if (!owner) fail(404, "This Space has no project.");
       const { tasks } = await assistant.kata.board([owner], signal), pl = polish(...tasks.slice(0, 50).map(task => task.title));
       const first = reason.split("\n")[0] || (pl ? "bez podanej przyczyny" : "no reason given");

@@ -80,18 +80,18 @@ async function build(revision, signal) {
   const record = join(dir, "images", `${key.digest("hex")}.json`);
   if (existsSync(record)) {
     const known = JSON.parse(readFileSync(record, "utf8"));
-    if ((await kottos("image", "list", "nostreka")).images.some(({ id }) => id === known.image)) return { ...known, reused: true };
+    if ((await kottos("image", "list", "nostreka")).images.some(({ id }) => id === known.image)) return { ...known, reused: true, build: { cache: "reused", lock_wait_sec: 0 } };
   }
 
   const work = mkdtempSync(join(dir, "work."));
   try {
     const image = join(work, "image");
-    const { package: _, ...manifest } = await buildTestPackage({ source, revision, out: join(image, ".release/nostreka-ai"), signal });
+    const { package: _, build, ...manifest } = await buildTestPackage({ source, revision, out: join(image, ".release/nostreka-ai"), signal });
     for (const [i, file] of files.entries()) copyFileSync(file, join(image, IMAGE_FILES[i]));
     const result = { image: (await kottos("image", "add", image)).image.id, ...manifest };
     mkdirSync(join(dir, "images"), { recursive: true });
     writeFileSync(record, JSON.stringify(result) + "\n");
-    return { ...result, reused: false };
+    return { ...result, reused: false, build };
   } finally {
     rmSync(work, { recursive: true, force: true });
   }

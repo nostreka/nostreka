@@ -84,7 +84,8 @@ test("a test package holds the uncommitted worktree under its own revision", opt
   assert.equal(readFileSync(join(out, "NOTICE"), "utf8").trim(), changed.revision);
   assert.equal(git("show", `${changed.revision}:tet/main.mjs`), "changed");
   assert.equal(changed.sources.seszat.version, "1.2.3");
-  const { package: path, ...manifest } = changed;
+  const { package: path, build, ...manifest } = changed;
+  assert.deepEqual([clean.build.cache, build.cache], ["cold", "warm"]);
   assert.equal(path, out);
   assert.deepEqual(readTestPackage(out), manifest);
 
@@ -170,7 +171,8 @@ test("another machine builds the exact worktree once and leaves nothing behind",
   assert.equal(readTestPackage(join(dir, "image/.release/nostreka-ai")).revision, built.revision);
   assert.ok(existsSync(join(dir, "image/kottos.profile.json")));
   assert.deepEqual([git("status", "--porcelain"), git("for-each-ref"), git("remote")], before);
-  assert.deepEqual(await run(), { ...built, reused: true });
+  assert.equal(built.build.cache, "cold");
+  assert.deepEqual(await run(), { ...built, reused: true, build: { cache: "reused", lock_wait_sec: 0 } });
   assert.equal(readFileSync(added, "utf8"), "x\n");
   assert.deepEqual(leftovers(), []);
 

@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
 import { useCallback, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
-import { AppWindow, ChevronLeft, ChevronRight, FileText, Layers, MapPin, NotebookText, Trash2, X } from "lucide-react";
+import { AppWindow, ChevronLeft, ChevronRight, FileText, Folder, Layers, MapPin, NotebookText, Trash2, X } from "lucide-react";
 import { ComposerFrame } from "../t3/ComposerFrame.jsx";
 import { ComposerPrimaryActions } from "../t3/ComposerPrimaryActions.jsx";
 import { flash, hostError, noConfirmation, report, request, run, sendLater, t } from "./ui.js";
 import { fileLabel, previewFile } from "./content.js";
 import { readFile, threadFiles } from "./file-links.js";
-import { chooseSpace, currentSpace, onlySpaces } from "./spaces.js";
+import { chooseSpace, chooseThreadProject, currentSpace, onlySpaces, threadProject } from "./spaces.js";
 import { addChosen, spaceLabel } from "./integration.js";
 import { chosenDraft, fromSelected, splitChosen } from "../chosen-files.mjs";
 import { chooseFiles } from "./file-picker.js";
@@ -207,6 +207,7 @@ export function Composer({ ref, state, pro, history, sent, preview, onPoint, jum
   const missingSpace = composing && destination.spaceId && destination.spaceId !== "personal" && !space;
   const showSpace = composing && (missingSpace || space && (space.archived || space.id !== "personal" ||
     onlySpaces(destination.spaces).filter(s => !s.archived).length > 1));
+  const project = !tet && composing && threadProject(state);
   const problem = (missingSpace && t("Space unavailable. Choose another Space.", "Space niedostępny. Wybierz inny Space.")) ||
     fileError(files, web) ||
     !state.canReferenceFiles && splitChosen(files, destination).selected.some(row => !row.attached) &&
@@ -571,6 +572,11 @@ export function Composer({ ref, state, pro, history, sent, preview, onPoint, jum
         title={space ? spaceLabel(space, t) + t(" · Choose Space", " · Wybierz Space") : t("Choose Space", "Wybierz Space")}
         onClick={() => { flushDraft(); chooseSpace(state); }}>
         <Layers size={14} /><span className="truncate">{space ? spaceLabel(space, t) : t("Choose Space", "Wybierz Space")}</span>
+      </button>}
+      {project && <button type="button" className="draft-space" disabled={sending || choosing || !!adding || state.readOnly || state.unconfirmed}
+        title={project.name + t(" · Change project", " · Zmień projekt")}
+        onClick={() => { flushDraft(); chooseThreadProject(state); }}>
+        <Folder size={14} /><span className="truncate">{project.name}</span>
       </button>}
       <ContextUsage context={state.context} pro={pro} />
       {(showModels || state.modelLocked) && <Models ref={models} state={state} disabled={blocked || offline} choosing={setChoosing} focus={focus} />}

@@ -191,6 +191,7 @@ function saveView(tab, view) {
       screen: view.screen,
       routeId: view.routeId,
       spaceId: view.spaceId,
+      spaceProjectId: view.spaceProjectId,
       all: view.all,
       originRef: view.originRef,
       item: view.item,
@@ -1359,7 +1360,7 @@ function ready(entry) {
   }
   const pending = view.sealedPending && readLocal(view.sealedPending);
   return broker("open", { id, environmentId, threadId: threadTab?.childId ?? threadId,
-    parentThreadId: view.parentThreadId, mode, spaceId, projectId,
+    parentThreadId: view.parentThreadId, mode, spaceId, spaceProjectId: view.spaceProjectId, projectId,
     chatModes: JSON.parse(Services.prefs.getStringPref(modelPref(view, "chatModes"), "{}")),
     autoTiers: JSON.parse(Services.prefs.getStringPref(modelPref(view, "autoTiers"), "{}")),
     pending: mode === "space" ? undefined : pending, choice: draft(view).choice ?? null, runtimeMode: draft(view).runtimeMode, originRef, focusId, section: position || section, query, all, show }).then(state => {
@@ -1562,7 +1563,7 @@ async function handle(entry, method, params, current = () => valid(entry)) {
     if (method === "askFiles" && view.mode === "space") {
       const files = params.files.map(({ id, name, revision }) => ({ id: String(id), name: String(name), mime: "application/octet-stream",
         revision: chosenRevision(revision) }));
-      return void await openDraft(win, "", { files }, listedSpace(params.spaceId) ? params.spaceId : spaceId);
+      return void await openDraft(win, "", { files }, listedSpace(params.spaceId) ? params.spaceId : spaceId, undefined, params.spaceProjectId);
     }
     if (method === "openTet" && view.mode === "space") {
       const target = params.spaceId && listedSpace(params.spaceId) ? params.spaceId : spaceId;
@@ -1582,7 +1583,7 @@ async function handle(entry, method, params, current = () => valid(entry)) {
       saveDraft(entry, { text: String(params.text || ""), spaceId: params.spaceId });
       return showField(view);
     }
-    if (method === "startThread" && view.mode === "space") return startThread(win, tab, view, params.text, view.all ? params.spaceId : spaceId);
+    if (method === "startThread" && view.mode === "space") return startThread(win, tab, view, params.text, view.all ? params.spaceId : spaceId, params.spaceProjectId ?? null);
     if (method === "peekThreads" && view.mode === "space") {
       const { environmentId, threadIds } = params;
       const shown = new Set(activity(entry).threads.filter(row => row.environmentId === environmentId).map(row => row.threadId));
@@ -1603,6 +1604,7 @@ async function handle(entry, method, params, current = () => valid(entry)) {
       if (!listedSpace(listed?.spaceId) || (!view.all && holder(listed.spaceId) !== spaceId) || !target) throw new Error("Thread unavailable");
       return listedThread(win, target, threadId, listed.spaceId, method, params);
     }
+    if (method === "createProject" && view.mode === "space") return call(method, params);
     if (!["openLink", "openTask", "openSource"].includes(method)) throw new Error("Unavailable in project view");
   }
   if (view.attachmentId) throw new Error("Inactive file view");
@@ -1865,7 +1867,7 @@ async function handle(entry, method, params, current = () => valid(entry)) {
       if (target === owner) return;
       // Bind a fresh view so late events from the original host cannot affect the draft.
       const { choice, ...content } = draft(view);
-      const next = { environmentId: target.environmentId, account: target.account, spaceId: spaceOf(view),
+      const next = { environmentId: target.environmentId, account: target.account, spaceId: spaceOf(view), spaceProjectId: view.spaceProjectId,
         projectId: projectFor(target)?.id ?? null, sourceId: view.sourceId, sealedDraft: protectLocal(content) };
       release(view);
       remember(tab, next);
@@ -1984,6 +1986,7 @@ async function handle(entry, method, params, current = () => valid(entry)) {
       }
       if ((view.mode && view.mode !== "spaces") || view.threadId || view.originRef) break;
       view.spaceId = params.spaceId;
+      delete view.spaceProjectId;
       if (view.mode === "spaces") {
         view.section = params.section;
         delete view.query;
@@ -1991,6 +1994,14 @@ async function handle(entry, method, params, current = () => valid(entry)) {
       persist(entry);
       push(entry, { type: "state", state: await ready(entry) });
       return;
+    }
+    case "setThreadProject": {
+      const result = await call(method, params);
+      if (valid(entry) && !view.threadId && !view.originRef) {
+        view.spaceProjectId = params.projectId ?? undefined;
+        persist(entry);
+      }
+      return result;
     }
     case "checkProviders": case "previewFile": case "readThreadResource": case "inspectThread": case "changePermissions": case "devLink": case "editQueued": case "promoteQueued": case "resumeQueue": case "refreshPullRequests": case "retryFileDelivery": case "savedChunk": case "workDetail": case "waitingRequests":
     case "spaceStorageStatus": case "setSpaceStorage": case "recreateSpaceFolder":
@@ -2000,6 +2011,7 @@ async function handle(entry, method, params, current = () => valid(entry)) {
     case "stop": case "cancelQueued": case "retryTet": case "focusMessage": case "react": case "older": case "watch": case "pause":
     case "resume": case "cancel": case "readNotification": case "helper": case "startWork":
     case "steerWork": case "stopWork": case "editSpace": case "spaceDeletePreview": case "deleteSpace": case "createSpace":
+    case "createProject": case "previewProjectMove":
     case "conversationLookup": case "threadFiles":
     case "previewMove": case "move": case "fileSearch": case "messageFiles": case "fileHistory": case "separateFile": case "mergeFiles": case "chooseFileVersion": case "restoreFileVersion": case "undoFileCorrection":
       case "search": case "library": case "saveFile":
@@ -2217,8 +2229,10 @@ async function listedThread(win, owner, threadId, spaceId, method, params) {
 
 // Starts a thread with exactly this text. The Space keeps the text and its pending message until the computer has it,
 // and no other draft changes.
-async function startThread(win, tab, view, text, spaceId) {
+async function startThread(win, tab, view, text, spaceId, spaceProjectId = null) {
   if (!listedSpace(spaceId)) throw new Error("Space unavailable");
+  const candidateProject = spaceProjectId ? listedSpace(spaceProjectId) : listedSpace(spaceId);
+  const resolvedProjectId = candidateProject?.parentId ? candidateProject.id : null;
   const field = spaceField(view), id = key(field);
   if (sendingFields.has(id)) throw Object.assign(new Error("This view cannot send now."), { userSafe: true, status: 409 });
   const earlier = fieldPending(field);
@@ -2234,7 +2248,7 @@ async function startThread(win, tab, view, text, spaceId) {
   sendingFields.set(id, text);
   showField(field);
   try {
-    ref = await offScreen(win, { environmentId, projectId: again ? again.projectId : projectFor(owner)?.id ?? null, spaceId: again?.spaceId ?? holder(spaceId),
+    ref = await offScreen(win, { environmentId, projectId: again ? again.projectId : projectFor(owner)?.id ?? null, spaceId: again?.spaceId ?? holder(spaceId), spaceProjectId: resolvedProjectId,
       choice: again?.choice ?? null, chatModes: choices("chatModes"), autoTiers: choices("autoTiers"), pending: again }, async id => {
       // It may have arrived although the reply was lost.
       const arrived = again && await broker("call", { id, method: "sendOutcome", params: again });
@@ -4048,13 +4062,13 @@ function newThreadHost(win, owner = defaultHost()) {
   void openSettings(win, "computer");
 }
 
-async function openDraft(win, text = "", selection = {}, spaceId = "personal", wanted) {
+async function openDraft(win, text = "", selection = {}, spaceId = "personal", wanted, spaceProjectId) {
   if (!windows.has(win)) return;
   const source = win.gBrowser.selectedTab;
   const owner = newThreadHost(win, wanted);
   if (!owner) return;
   const projectId = projectFor(owner)?.id ?? null;
-  return openView(win, { environmentId: owner.environmentId, projectId, spaceId: holder(spaceId),
+  return openView(win, { environmentId: owner.environmentId, projectId, spaceId: holder(spaceId), spaceProjectId,
     sourceId: selection.quote ? source.id : undefined, sealedDraft: protectLocal({ text, ...selection }) });
 }
 

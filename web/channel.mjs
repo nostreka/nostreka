@@ -111,6 +111,12 @@ function servePage(channel, device, host, tet, current, hostClient, guidance) {
       if (status !== 200) fail(status, reply.error);
       return reply.value;
     }
+    if (action === "setThreadProject" && home) {
+      const { status, data: reply } = await home.request({ method: action, spaceId: data.spaceId,
+        params: { ref: { source: "seszat", ...data.ref }, projectId: data.projectId ?? null } }, signal);
+      if (status !== 200) fail(status, reply.error);
+      return reply.value;
+    }
     if ((action === "previewMove" || action === "move") && home) {
       const { spaceId, ref, to, preview } = data;
       // Keep an in-flight move attached to the home until it settles so a reconnected channel waits for its outcome.
@@ -132,7 +138,8 @@ function servePage(channel, device, host, tet, current, hostClient, guidance) {
         return reply.value;
       };
       const { archive } = data;
-      const ref = await ask("reserve", { environmentId: data.environmentId, archive, replaces: data.replaces, handoffFrom: data.handoffFrom });
+      const ref = await ask("reserve", { environmentId: data.environmentId, archive, replaces: data.replaces, handoffFrom: data.handoffFrom,
+        ...(data.projectId !== undefined && { projectId: data.projectId }) });
       if (!archive) return ref;
       const { context, contextFiles } = await ask("history", { ref: archive });
       return { ...ref, context, contextFiles };

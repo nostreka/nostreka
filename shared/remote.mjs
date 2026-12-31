@@ -207,7 +207,7 @@ const homeMethods = new Set([
   "identity", "changes", "catalog", "panel", "projectTasks", "projectDocuments", "spaceTasks", "spaceDocuments", "spaceTopics", "editSpaceTopics", "spaceDecisions", "documentDecisions", "resolveTaskProposal", "resolveTask",
   "documentLinks", "citedSource", "taskBoard", "createTask", "changeTasks", "answerTask", "caretaker", "delivery", "frictionReports",
   "history", "search", "similarThreads", "reference", "library", "openFile", "openSaved", "savedChunk",
-  "conversationLookup", "createSpace", "editSpace", "spaceDeletePreview", "deleteSpace", "previewMove", "move", "moveSaved", "saveFile", "saveNote", "undoSave",
+  "conversationLookup", "createSpace", "createProject", "setThreadProject", "previewProjectMove", "editSpace", "spaceDeletePreview", "deleteSpace", "previewMove", "move", "moveSaved", "saveFile", "saveNote", "undoSave",
   "fileSearch", ...deliveredFileMethods, "threadFiles", "deleteThreadFiles",
   "spaceStorageBindings", "spaceStorageStatus", "setSpaceStorage", "recreateSpaceFolder",
   "contact", "contactReference", "contactSearch", "contactFile", "searchSettings", "memoryPages", "contactMemory", "resolveGuidanceProposal", "contactWork", "retryFileDelivery", "writeMatter",
@@ -235,8 +235,9 @@ export function homeGrant(tet, native = false, guidance) {
     // The owner decides where a thread belongs from any device. Nothing else here may name a live thread.
     const moving = ["previewMove", "move"].includes(method) && params.ref?.source === "seszat";
     const lookup = ["conversationLookup", "threadFiles", "deleteThreadFiles", "retryFileDelivery"].includes(method) && params.ref?.source === "seszat";
+    const projectAssign = method === "setThreadProject" && params.ref?.source === "seszat";
     if ((!homeMethods.has(method) && !routing) ||
-        (method !== "contactReference" && !moving && !lookup && params.ref?.source === "seszat") ||
+        (method !== "contactReference" && !moving && !lookup && !projectAssign && params.ref?.source === "seszat") ||
         params.statement?.source === "seszat" || params.thread?.source === "seszat" ||
         (params.origin && params.origin.source !== "tet") ||
         (["preparePost", "postOutcome"].includes(method) && (params.kind !== "tet" || params.targetEnvironmentId !== undefined)) ||
@@ -247,6 +248,10 @@ export function homeGrant(tet, native = false, guidance) {
       const { ref: { environmentId, threadId }, to, preview } = params;
       params = { ref: { source: "seszat", environmentId, threadId }, to, preview };
     }
+    if (projectAssign) {
+      const { ref: { environmentId, threadId }, projectId = null } = params;
+      params = { ref: { source: "seszat", environmentId, threadId }, projectId };
+    }
     if (method === "threadFiles" || method === "deleteThreadFiles") {
       const { ref, files, pending } = params;
       params = { ref: { source: "seszat", environmentId: ref?.environmentId, threadId: ref?.threadId }, files, pending };
@@ -256,7 +261,7 @@ export function homeGrant(tet, native = false, guidance) {
       params = { ...(ref && { ref: { source: "seszat", environmentId: ref.environmentId, threadId: ref.threadId } }), off };
     }
     // A caller cannot nominate live threads for the home's own SDK sessions.
-    if (method === "reserve") params = { environmentId: params.environmentId, archive: params.archive, replaces: params.replaces, handoffFrom: params.handoffFrom };
+    if (method === "reserve") params = { environmentId: params.environmentId, archive: params.archive, replaces: params.replaces, handoffFrom: params.handoffFrom, ...(params.projectId !== undefined && { projectId: params.projectId }) };
     if (method === "search" || method === "fileSearch" || method === "sendTet") params = { ...params, visibleThreads: [] };
     if ((method === "writeMatter" || (!tet.request && (method === "sendTet" || method === "respondTet"))) &&
         params.files?.some(file => file.stream instanceof ReadableStream)) {

@@ -852,7 +852,16 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
   }
 
   // The home has to learn where a thread went to keep it in its Space, or to keep an imported chat with it.
-  const reservesMove = v => currentSpace(v) !== "personal" || !!v.originRef;
+  // The project of the thread, or the one chosen for a new one, while it is in the same Space.
+  function spaceProject(v) {
+    if (v.mode === "tet" || v.mode === "spaces") return;
+    const id = v.ref ? catalog?.assignments?.find(a => same(a.ref, v.ref))?.projectId :
+      v.originRef ? catalog?.history?.find(h => same(h.ref, v.originRef))?.projectId : v.spaceProjectId;
+    return id && catalog?.spaces?.find(s => s.id === id && s.parentId === currentSpace(v))?.id;
+  }
+  const mustReserveMove = v => currentSpace(v) !== "personal" || !!v.originRef;
+  // The home also carries the project over. A computer that cannot reserve still moves a thread of Personal.
+  const reservesMove = (v, reservation) => mustReserveMove(v) || !!(spaceProject(v) && reservation && catalog?.handoffs);
   function moveAction(v, host) {
     if (!hasThread(v) || !host?.ready || !granted(host) || v.parentThreadId || readOnly(v) ||
         catalog?.assignments.some(a => a.helper && same(a.ref, v.ref)) ||
@@ -866,7 +875,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     const capabilities = host.config?.environment.capabilities;
     const reservation = !!capabilities?.threadHandoffReservation;
     const blocked = homeConfig && (!catalog || homeOffline || listed[threadKey(v.ref)] == null) ? "home" :
-      !capabilities?.peerLinks || (homeConfig && reservesMove(v) && (!reservation || !catalog.handoffs)) ||
+      !capabilities?.peerLinks || (homeConfig && mustReserveMove(v) && (!reservation || !catalog.handoffs)) ||
       (v.originRef && !catalog?.continuationsFollow) ? "update" :
       row.subagentsWorking || row.runningSubagentCount ? "agents" :
       row.handoffBlocked || v.live.running || busy(row) || v.outbox.sending || v.outbox.checking ? "working" : undefined;
@@ -921,6 +930,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     const host = hosts.get(v.environmentId);
     const spaceId = currentSpace(v);
     if (v.mode === "space") return {
+      projectsVersion: catalog?.projectsVersion,
       mode: v.mode, folder: v.section?.folder, fileList: v.section?.fileList, document: v.section?.name ? v.section : undefined, issue: v.section?.issue,
       threadTasks: Array.isArray(v.section?.threads) ? threadTasks(spaceId, v.section.threads) : undefined,
       all: v.all, show: v.show, environmentId: v.environmentId, spaceId, spaces: catalog?.spaces ?? [], activeProjects: activeProjects(),
@@ -982,6 +992,8 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       pullRequests: v.mode === "thread" && !v.threadTab ? current?.pullRequests : undefined,
       threadTabs, threadTab: v.threadTab, parentThreadId: v.parentThreadId, nativeTabs: !!native, jobThreads: jobThreads || undefined,
       deliveryHost,
+      projectsVersion: catalog?.projectsVersion,
+      spaceProjectId: spaceProject(v),
       canAttachRevision: catalog?.fileDeliveryVersion === 1 && !homeOffline &&
         (v.mode === "tet" || deliveryHost) &&
         catalog.files?.some(f => f.spaceId === spaceId && f.fileRef?.delivery === "confirmed"),
@@ -1813,7 +1825,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
   async function open(spec) {
     const previous = views.get(spec.id);
     close(spec.id);
-    const { id, environmentId, threadId, parentThreadId, spaceId, projectId, originRef, focusId, pending } = spec;
+    const { id, environmentId, threadId, parentThreadId, spaceId, spaceProjectId, projectId, originRef, focusId, pending } = spec;
     if (spec.mode === "browser") {
       // Only a conversation sets top-level environmentId. routes.mjs would wake a sleeping work host for it.
       if (!native || !spec.routeId || !spec.page?.environmentId || !spec.page.remote?.tab) fail(403, "Browser unavailable.");
@@ -1839,7 +1851,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     // The desktop popover and tabs retry the same command and cannot send it concurrently.
     const peer = native && spec.mode === "tet" && [...views.values()].find(other =>
       other.mode === "tet" && other.environmentId === environmentId);
-    const v = { id, environmentId, parentThreadId, spaceId: spaceId || "personal", projectId, originRef,
+    const v = { id, environmentId, parentThreadId, spaceId: spaceId || "personal", spaceProjectId: spaceProjectId || null, projectId, originRef,
       outbox: peer?.outbox ?? { pending },
       ...(isCard(focusId) ? { focusCard: focusId } : { focusId }), mode: spec.mode || "thread", ref: threadId && !originRef ? liveRef(environmentId, threadId) : null,
       asked: threadId && originRef ? liveRef(environmentId, threadId) : undefined,
@@ -2011,7 +2023,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     const again = repeat?.create && !archive && repeat.ref;
     if (again && (again.environmentId !== environmentId || typeof again.threadId !== "string")) fail(409, "Invalid thread reservation.");
     const ref = again ? liveRef(environmentId, again.threadId) :
-      connected ? await library("reserve", spaceId, { environmentId, archive, ...(replaces && { replaces }) }, signal) : liveRef(environmentId);
+      connected ? await library("reserve", spaceId, { environmentId, archive, ...(spaceProject(v) && { projectId: spaceProject(v) }), ...(replaces && { replaces }) }, signal) : liveRef(environmentId);
     if (replaces) continueIn(v, ref, spaceId);
     return { ref, create: true };
   }
@@ -2591,7 +2603,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
         if (!params.environmentId) fail(400, "Invalid destination.");
         const action = checkMove(v, host, !!requestId);
         let reservation = !homeConfig && !native && params.handoff && params.reservation;
-        if (homeConfig && reservesMove(v)) {
+        if (homeConfig && reservesMove(v, action.reservation)) {
           reservation = await library("reserve", space, { environmentId: params.environmentId, handoffFrom: v.ref }, signal);
         }
         if (reservation && (!action.reservation || !/^[a-f0-9]{32}$/.test(reservation.handoffId) ||
@@ -2895,7 +2907,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     if (method === "library") {
       // Agents here can reach other Spaces too. The page is about this one and its projects.
       const held = new Set([spaceId, ...catalog.spaces.filter(s => s.parentId === spaceId).map(s => s.id)]);
-      return (await library(method, spaceId, {}, v.cancel.signal)).filter(item => held.has(item.spaceId));
+      return (await library(method, spaceId, {}, v.cancel.signal)).filter(item => held.has(item.spaceId) || item.projectIds?.includes(spaceId));
     }
     if (method === "savedChunk") return library(method, spaceId, params, v.cancel.signal);
     if (method === "fileSearch") return library(method, spaceId, params, v.cancel.signal);
@@ -2926,6 +2938,10 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       if (readOnly(v)) fail(403, "Read-only Space.");
       const { project, title, body, priority, once, report, assessment } = params;
       return library(method, spaceId, { project, title, body, priority, once, report, assessment }, v.cancel.signal).finally(scheduleRefresh);
+    }
+    if (method === "createProject") {
+      if (readOnly(v)) fail(403, "Read-only Space.");
+      return library(method, spaceId, { name: params.name, parentId: spaceId }, v.cancel.signal).finally(scheduleRefresh);
     }
     if (method === "changeTasks") return library(method, spaceId, { changes: params.changes }, v.cancel.signal).finally(scheduleRefresh);
     if (method === "caretaker") {
@@ -3794,9 +3810,22 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
         result = await library(method, params.spaceId ?? space, params, signal);
         break;
       case "steerWork": case "stopWork": case "watch": case "pause": case "resume": case "cancel":
-      case "helper": case "createSpace": case "editSpace": case "spaceDeletePreview": case "deleteSpace":
+      case "helper": case "createSpace": case "createProject": case "previewProjectMove": case "editSpace": case "spaceDeletePreview": case "deleteSpace":
         result = await action(method, params);
         break;
+      case "setThreadProject": {
+        const ref = v.originRef ?? v.ref;
+        const projectId = params.projectId ?? null;
+        if (!ref) {
+          v.spaceProjectId = projectId;
+          push(v);
+          return { spaceId: space, projectId };
+        }
+        if (v.parentThreadId || v.mode === "tet") fail(409, "This conversation cannot be assigned to a project.");
+        result = await action(method, { ref, projectId });
+        v.spaceProjectId = projectId;
+        break;
+      }
       case "previewMove": case "move": case "moveSaved": {
         const saved = method === "moveSaved" || (method === "previewMove" && params.id !== undefined);
         const ref = v.originRef ?? v.ref;
@@ -3808,6 +3837,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
         if (method === "previewMove") return result;
         if (saved) break;
         v.spaceId = to;
+        v.spaceProjectId = null;
         if (v.ref) placement.set(threadKey(v.ref), to);
         await native?.("placement", { id: v.id, spaceId: to });
         break;

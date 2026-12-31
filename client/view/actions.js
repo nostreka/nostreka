@@ -3,7 +3,7 @@ import { button, confirm, dialog, el, field, notice, request, t } from "./ui.js"
 import { moveTitle, moveBlock, openHandoff } from "./request-cards.jsx";
 import { memoryTitle, showMemory } from "./memory.js";
 import { guidanceAction } from "./guidance.js";
-import { chooseSpace, onlySpaces, showReminders } from "./spaces.js";
+import { chooseSpace, chooseThreadProject, currentSpace, onlySpaces, showReminders } from "./spaces.js";
 
 export const connectProvider = t("Connect a provider", "Połącz dostawcę");
 
@@ -200,6 +200,12 @@ export function menu(state, focus, more = []) {
   } else if (!threadMenu && state.spaceMove && !tet && !state.offline && !state.readOnly && !state.parentThreadId &&
       (!state.threadId || onlySpaces(state.spaceMove.spaces).length > 1)) {
     add(!state.threadId ? t("Choose or create a Space", "Wybierz lub utwórz Space") : t("Move to…", "Przenieś do…"), "spaces", () => chooseSpace(state));
+  }
+  const placement = state.spaceMove ?? state;
+  if (!tet && (state.libraryAvailable || state.spaceMove) && placement.projectsVersion === 1 && currentSpace(state) &&
+      !state.offline && !state.readOnly && !state.parentThreadId) {
+    add(placement.spaceProjectId ? t("Change project…", "Zmień projekt…") : state.threadId ? t("Continue as a project…", "Kontynuuj jako projekt…") :
+      t("Choose project…", "Wybierz projekt…"), "folder", () => chooseThreadProject(state));
   }
   if (!tet && !state.parentThreadId && !state.readOnly && !state.recordKind && !state.offline && !active) {
     if (state.modelRequired) add(connectProvider, "panel", () => providers(state, focus));

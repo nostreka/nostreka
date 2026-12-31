@@ -130,18 +130,32 @@ export function createFileSearch(db, { lib, readers, storage, contact, deliverie
     return archives.get(key).get(attachmentId);
   }
 
-  function documents(spaceId, archives) {
-    const rows = sql.all`SELECT id, revisionId, data FROM lib_revisions WHERE spaceId=${spaceId} ORDER BY seq DESC`;
+  function documents(spaceId, archives, { projectId = null, sourceSpaceId = spaceId } = {}) {
+    let rows;
+    if (projectId && sourceSpaceId !== projectId) {
+      const keys = lib.projectThreadKeys?.(projectId) ?? [];
+      if (!keys.length) return new Map();
+      const placeholders = keys.map(() => "?").join(",");
+      rows = db.prepare(`SELECT DISTINCT r.seq, r.id, r.revisionId, r.data
+        FROM lib_revisions r
+        JOIN lib_deliveries d ON d.itemId=r.id AND d.state='confirmed'
+        WHERE r.spaceId=? AND d.root IN (${placeholders})
+        ORDER BY r.seq DESC`).all(sourceSpaceId, ...keys);
+    } else {
+      rows = sql.all`SELECT id, revisionId, data FROM lib_revisions WHERE spaceId=${sourceSpaceId} ORDER BY seq DESC`;
+    }
     const migrated = lib.spaceFiles?.enabled && new Set(sql.all`SELECT itemId FROM lib_file_migrations WHERE status='done'`.map(r => r.itemId));
     const links = deliveries && archives ? sql.all`SELECT d.key->>0 environmentId, d.key->>1 operationId, d.threadId, d.attachmentId, d.revisionId
       FROM lib_deliveries d JOIN lib_revisions r ON r.id=d.itemId AND r.revisionId=d.revisionId
-      WHERE r.spaceId=${spaceId} AND d.state='confirmed' AND d.threadId IS NOT NULL` : [];
+      WHERE r.spaceId=${sourceSpaceId} AND d.state='confirmed' AND d.threadId IS NOT NULL` : [];
     const byRevision = Map.groupBy(links, row => row.revisionId);
+    const projects = deliveries ? lib.deliveredProjects?.() ?? new Map() : new Map();
     return Map.groupBy(rows.filter(row => !migrated?.has(row.id)).map(row => {
-      const item = { ...JSON.parse(row.data), spaceId };
+      const item = { ...JSON.parse(row.data), spaceId: sourceSpaceId };
       const sources = item.fileRef ? [item.fileRef] :
         (byRevision.get(row.revisionId) ?? []).map(link => sourceOf(link, archives)).filter(Boolean);
-      return { item, sources };
+      const projectIds = projects.get(row.id);
+      return { item, sources, projectIds, associatedProjectId: projectId ?? projectIds?.[0] };
     }), row => row.item.id);
   }
 
@@ -165,7 +179,8 @@ export function createFileSearch(db, { lib, readers, storage, contact, deliverie
     await parallel(spaces, 4, async space => {
       signal.throwIfAborted();
       const spaceId = space.id;
-      const label = { spaceId, spaceName: space.name, ...(space.kataProject && { projectId: spaceId }) };
+      const isProj = Boolean(space.kataProject || space.parentId);
+      const label = { spaceId, spaceName: space.name, ...(isProj && { projectId: spaceId }) };
       const add = row => results.push({ ...label, ...row });
       const reason = (name, path) => !q ? { kind: "recent", text: name } :
         fold(name).includes(q) ? { kind: "name", text: name } :
@@ -177,7 +192,16 @@ export function createFileSearch(db, { lib, readers, storage, contact, deliverie
         if (found.incomplete) gaps.push({ spaceId, source: "folder" });
         entries = found.entries;
       }
-      collections.push({ spaceId, entries, docs: path === undefined ? documents(spaceId, archives) : new Map(), add, reason });
+      const docs = path === undefined ? documents(spaceId, archives) : new Map();
+      // When searching a project directly (without its parent Space in `spaces`), include delivered files
+      // stored in the parent Space that belong to threads assigned to this project, once each.
+      if (path === undefined && deliveries && space.parentId && !spaces.some(other => other.id === space.parentId)) {
+        const linkedDocs = documents(spaceId, archives, { projectId: spaceId, sourceSpaceId: space.parentId });
+        for (const [id, versions] of linkedDocs) {
+          if (!docs.has(id)) docs.set(id, versions);
+        }
+      }
+      collections.push({ spaceId, entries, docs, add, reason });
     });
     const all = new Map();
     for (const { spaceId, docs } of collections) {
@@ -230,12 +254,13 @@ export function createFileSearch(db, { lib, readers, storage, contact, deliverie
       for (const versions of docs.values()) {
         const head = versions[0].item;
         let added = false;
-        for (const { item, sources } of versions) {
+        for (const { item, sources, projectIds, associatedProjectId } of versions) {
           if (wanted && !wanted.has(item.revisionId)) continue;
           const refs = thread ? sources.filter(inThread) : sources;
           if (thread && !refs.length) continue;
           const { name, id: itemId, revisionId, mime, size, version } = item;
-          const found = inText(spaceId, revisionId, revisionId, item);
+          const itemSpaceId = item.spaceId ?? spaceId;
+          const found = inText(itemSpaceId, revisionId, revisionId, item);
           if (added && (q || !wanted)) continue;
           let match = reason(name);
           if (match && item !== head && q) match.kind = "previousName";
@@ -249,13 +274,19 @@ export function createFileSearch(db, { lib, readers, storage, contact, deliverie
           }
           if (!match) continue;
           const live = sql.get`SELECT id, spaceId FROM lib_revisions WHERE revisionId=${revisionId}`;
-          if (live?.spaceId !== spaceId || live.id !== itemId || sql.get`SELECT revisionId FROM lib_revisions WHERE id=${itemId} ORDER BY seq DESC LIMIT 1`?.revisionId !== head.revisionId) {
-            gaps.push({ spaceId, source: "library" });
+          if (live?.spaceId !== itemSpaceId || live.id !== itemId || sql.get`SELECT revisionId FROM lib_revisions WHERE id=${itemId} ORDER BY seq DESC LIMIT 1`?.revisionId !== head.revisionId) {
+            gaps.push({ spaceId: itemSpaceId, source: "library" });
             break;
           }
-          add({ collection: item.stored ? "delivery" : "saved", kind: item.kind === "note" ? "note" : "file",
+          const refOut = catalogRef(item, head.revisionId);
+          const ownerSpace = itemSpaceId === spaceId ? null : lib.space(itemSpaceId);
+          add({ ...(ownerSpace && { spaceId: ownerSpace.id, spaceName: ownerSpace.name }),
+            collection: item.stored ? "delivery" : "saved", kind: item.kind === "note" ? "note" : "file",
             name, itemId, revisionId, mime, size, version, versionCount: versions.length, updatedAt: head.createdAt,
-            ...catalogRef(item, head.revisionId), match });
+            ...(associatedProjectId && { projectId: associatedProjectId }), ...(projectIds && { projectIds }),
+            ...refOut,
+            ...(associatedProjectId && refOut.fileRef && { fileRef: { ...refOut.fileRef, projectId: associatedProjectId } }),
+            match });
           added = true;
         }
       }

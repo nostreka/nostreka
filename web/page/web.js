@@ -390,7 +390,8 @@ function edit(next) {
 function storeDraft(next) {
   // Tet has one composer. Keep its original storage key and bind the destination to the unfinished message.
   const tetSpaceId = view.route.mode === "tet" && filled(next) ? view.route.spaceId || "personal" : undefined;
-  drafts.set(view.draft, { tetSpaceId, content: next, choice: view.choice, runtimeMode: view.runtimeMode, grant: view.route.grant,
+  const spaceProjectId = !view.route.threadId && filled(next) ? view.route.spaceProjectId : undefined;
+  drafts.set(view.draft, { tetSpaceId, spaceProjectId, content: next, choice: view.choice, runtimeMode: view.runtimeMode, grant: view.route.grant,
     answers: view.answers, cursor: view.cursor });
   if (portal) {
     sealReply(view);
@@ -398,11 +399,11 @@ function storeDraft(next) {
   }
   if (next.text) sessionStorage.setItem(view.draft, next.text);
   else sessionStorage.removeItem(view.draft);
-  if (tetSpaceId || (next.text && next.spaceId) || next.point || next.reply || next.quote || next.source || next.files?.length || view.choice || view.runtimeMode) {
+  if (tetSpaceId || spaceProjectId !== undefined || (next.text && next.spaceId) || next.point || next.reply || next.quote || next.source || next.files?.length || view.choice || view.runtimeMode) {
     // Keep File objects in this page only. A reload must not silently send without them.
     const files = next.files?.map(({ id, name, mime }) => ({ id, name, mime, missing: true }));
     sessionStorage.setItem(view.draft + ".context", JSON.stringify({
-      tetSpaceId, spaceId: next.spaceId, point: next.point, reply: next.reply, quote: next.quote, source: next.source, files, choice: view.choice, runtimeMode: view.runtimeMode,
+      tetSpaceId, spaceProjectId, spaceId: next.spaceId, point: next.point, reply: next.reply, quote: next.quote, source: next.source, files, choice: view.choice, runtimeMode: view.runtimeMode,
     }));
   } else sessionStorage.removeItem(view.draft + ".context");
 }
@@ -1843,7 +1844,7 @@ async function sendFromSpace(active, { method, params, operationId }) {
   const call = async id => (await post("call", { id, method, params, operationId }, signal)).value;
   if (method === "send") return call(active.starter);
   const environmentId = (method === "sendOutcome" ? params : params.repeat)?.ref.environmentId ?? active.startOn;
-  const route = { environmentId, spaceId: holder(active.pending?.spaceId ?? active.route.spaceId) };
+  const route = { environmentId, spaceId: holder(active.pending?.spaceId ?? active.route.spaceId), ...(active.startProject && { spaceProjectId: active.startProject }) };
   portal?.target(route);
   const { value } = await post("open", { ...route, starts: true, ...modes(environmentId) }, signal);
   let kept = false;
@@ -1869,12 +1870,13 @@ function recover(active) {
 }
 
 // Starts a thread with exactly this text. The draft of a new thread in this Space stays as it is.
-async function startThread(environmentId, text, spaceId) {
+async function startThread(environmentId, text, spaceId, spaceProjectId = null) {
   const active = view;
   if (starting.has(active.draft)) throw uncertain();
   starting.add(active.draft);
   active.startOn = environmentId;
   active.startIn = spaceId;
+  active.startProject = spaceProjectId;
   showField();
   const earlier = active.pending?.checkpoint ? active.pending : null;
   let sent;
@@ -2404,14 +2406,15 @@ function threadSpaceMove(data, state) {
 function threadPlacement(data, state) {
   if (!portal || state.libraryAvailable || state.mode !== "thread" || state.recordKind) return undefined;
   if (!state.threadId && (data?.home || view.route.spaceId)) {
-    return { spaceId: view.route.spaceId || "personal", spaces: data?.home ? data.spaces : state.spaces };
+    return { spaceId: view.route.spaceId || "personal", spaces: data?.home ? data.spaces : state.spaces,
+      projectsVersion: data?.home ? data.projectsVersion : undefined, spaceProjectId: view.route.spaceProjectId ?? undefined };
   }
   if (!data?.home || !state.threadId) return undefined;
   const rootId = state.parentThreadId || state.threadId;
-  const assigned = data.assignments?.find(({ ref }) => ref.environmentId === state.environmentId && ref.threadId === rootId)?.spaceId;
-  const rawId = assigned ?? data.threads?.find(row => row.environmentId === state.environmentId && row.threadId === rootId)?.spaceId ?? "personal";
+  const assigned = data.assignments?.find(({ ref }) => ref.environmentId === state.environmentId && ref.threadId === rootId);
+  const rawId = assigned?.spaceId ?? data.threads?.find(row => row.environmentId === state.environmentId && row.threadId === rootId)?.spaceId ?? "personal";
   const space = data.spaces.find(s => s.id === rawId);
-  return { spaceId: space?.parentId ?? rawId, spaces: data.spaces };
+  return { spaceId: space?.parentId ?? rawId, spaces: data.spaces, projectsVersion: data.projectsVersion, spaceProjectId: assigned?.projectId };
 }
 
 // The page of a Space cannot see the list of threads. It gets the ones it shows with every change of the list.
@@ -2668,6 +2671,8 @@ async function open({ follow, show, ...route }, { reconnect = false, background 
   if (route.mode === "tet" && view?.draft === key) publish({ type: "flushDraft" });
   const saved = portal ? drafts.get(key) ?? {} : JSON.parse(sessionStorage.getItem(key + ".context") || "{}");
   if (route.mode === "tet" && saved.tetSpaceId && !changeTetSpace) route.spaceId = saved.tetSpaceId;
+  // An unsent message keeps the project it was meant for.
+  if ((route.mode ?? "thread") === "thread" && !route.threadId && !route.originRef) route.spaceProjectId ??= saved.spaceProjectId;
   // A draft that moves to another computer or Space brings its own permissions, or none.
   if (runtimeMode === undefined) ({ runtimeMode } = saved);
   const { chatModes, autoTiers } = route.environmentId ? modes(route.environmentId) : {};
@@ -3209,9 +3214,14 @@ bind(async (method, params) => {
     case "startThread": {
       // An unconfirmed text goes out again to the same computer and Space, which accepts it once.
       const { checkpoint, edited, spaceId } = active.pending ?? {};
-      if (checkpoint && !edited) return startThread(checkpoint.ref.environmentId, params.text, spaceId ?? active.route.spaceId);
-      const chosen = current.all ? params.spaceId : active.route.spaceId;
-      await newConversation(chosen, environmentId => startThread(environmentId, params.text, chosen));
+      const resolvedSpace = current.all ? params.spaceId : active.route.spaceId;
+      const candidateProject = params.spaceProjectId
+        ? nav.spaces.find(s => s.id === params.spaceProjectId)
+        : nav.spaces.find(s => s.id === resolvedSpace);
+      const spaceProjectId = nav.projectsVersion === 1 && candidateProject?.parentId ? candidateProject.id : null;
+      if (checkpoint && !edited) return startThread(checkpoint.ref.environmentId, params.text, spaceId ?? active.route.spaceId, spaceProjectId);
+      const chosen = holder(resolvedSpace);
+      await newConversation(chosen, environmentId => startThread(environmentId, params.text, chosen, spaceProjectId));
       return;
     }
     case "openHandoff": {
@@ -3234,7 +3244,7 @@ bind(async (method, params) => {
       if (!nav.environments.some(h => h.environmentId === environmentId && h.ready))
         throw new Error(t("Computer offline.", "Komputer jest offline."));
       if (current.environmentId === environmentId) return;
-      return switchDraft({ environmentId, spaceId: active.route.spaceId });
+      return switchDraft({ environmentId, spaceId: active.route.spaceId, spaceProjectId: active.route.spaceProjectId });
     }
     case "openTet": return open({ mode: "tet", spaceId: params.spaceId });
     case "openSpaces": return open({ mode: "spaces", spaceId: params.spaceId, section: params.section });
@@ -3251,7 +3261,7 @@ bind(async (method, params) => {
         publish({ type: "flushDraft" });
         return open({ ...active.route, spaceId: params.spaceId }, { changeTetSpace: true });
       }
-      return switchDraft({ ...active.route, spaceId: params.spaceId, focusId: undefined });
+      return switchDraft({ ...active.route, spaceId: params.spaceId, spaceProjectId: undefined, focusId: undefined });
     }
     case "forkThread":
       publish({ type: "flushDraft" });
@@ -3267,7 +3277,7 @@ bind(async (method, params) => {
     case "askFiles": {
       const spaceId = holder(params.spaceId);
       await newConversation(spaceId, async environmentId => {
-        if (!await open({ environmentId, spaceId }, { from: { tab: "files" } })) return;
+        if (!await open({ environmentId, spaceId, spaceProjectId: nav.projectsVersion === 1 ? params.spaceProjectId : undefined }, { from: { tab: "files" } })) return;
         const content = { ...draft(), files: addChosen(draft().files, params.files) };
         edit(content);
         publish({ type: "draft", draft: content });
@@ -3275,6 +3285,17 @@ bind(async (method, params) => {
       return;
     }
     case "openRef": return openReference(await call("reference", { ref: params.ref }));
+    case "setThreadProject": {
+      if (current.mode !== "thread" || current.threadId || active.route.originRef) return call(method, params);
+      // A new thread keeps the choice in this tab until its first message reserves it.
+      publish({ type: "flushDraft" });
+      active.route.spaceProjectId = params.projectId ?? null;
+      storeDraft(draft());
+      if (!current.spaceMove) return call(method, params);
+      current = { ...current, spaceMove: threadSpaceMove(nav, current) };
+      publish({ type: "state", state: current });
+      return;
+    }
     case "openSaved": case "openFile": return showFile(await call(method, params));
     case "chooseProject": return chooseProject();
     default: return call(method, params);

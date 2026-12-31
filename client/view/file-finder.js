@@ -68,9 +68,10 @@ export function foundFile(item, { spaceId, project, known }) {
   const { collection, name, path, itemId, revisionId, version, versionCount, mime, size, updatedAt, match, fileRef } = item;
   const at = Date.parse(updatedAt), hit = { match, revisionId, version, name, older: !!fileRef && fileRef.currentRevisionId !== revisionId };
   const place = item.spaceId === spaceId ? undefined : project ?? item.spaceName;
-  if (known) return { ...known, project: known.project ?? place, itemId, hit };
+  const { projectIds } = item;
+  if (known) return { ...known, project: known.project ?? place, projectIds: projectIds ?? known.projectIds, itemId, hit };
   if (collection !== "folder") return { key: savedKey(itemId), kind: "saved", collection, spaceId: item.spaceId, project: place, name, revisionId: fileRef?.currentRevisionId ?? revisionId,
-    at, versionCount, itemId, versions: [{ id: revisionId, name, createdAt: updatedAt, version }], item: { id: itemId, mime, fileRef, kind: "file" }, outside: true, hit };
+    at, versionCount, itemId, versions: [{ id: revisionId, name, createdAt: updatedAt, version }], item: { id: itemId, mime, fileRef, kind: "file" }, projectIds, outside: true, hit };
   if (item.spaceId === spaceId) return { key: folderKey(path), kind: "folder", spaceId, name, path, revisionId, at, size, itemId, hit,
     entry: { kind: "file", name, path, itemId, revisionId, mime, size, mtimeMs: at, dataless: item.dataless } };
   return { key: projectKey(item.spaceId, path), kind: item.projectId ? "project" : "space", spaceId: item.spaceId, project: place, name, path, revisionId, at, size, itemId, outside: true, hit };

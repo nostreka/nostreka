@@ -305,18 +305,22 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
       },
     },
   );
+  const projectsEnabled = config.projects === true;
   const storageDir = config.storageDir ?? (path !== ":memory:" ? dirname(path) : null);
-  lib = createLibrary(db, sourceThread.bind(null, readers), storageDir ? {
-    storage: {
-      tetDir: storageDir,
-      localHostId: homeEnvironmentId,
-      roots: config.storageRoots,
-      backupRoots: config.backupRoots,
-      libraryRoots: config.libraryRoots,
-      remoteHosts: work.storage,
-      onChange() { changed(); documentText?.wake(); },
-    },
-  } : undefined);
+  lib = createLibrary(db, sourceThread.bind(null, readers), {
+    ...(projectsEnabled && { projects: true }),
+    ...(storageDir && {
+      storage: {
+        tetDir: storageDir,
+        localHostId: homeEnvironmentId,
+        roots: config.storageRoots,
+        backupRoots: config.backupRoots,
+        libraryRoots: config.libraryRoots,
+        remoteHosts: work.storage,
+        onChange() { changed(); documentText?.wake(); },
+      },
+    }),
+  });
   // The local host checks this view on demand, so a move counts at once. The switches between Spaces limit what
   // agents find. The owner's Rules & Skills reach their work in every Space, also an archived one.
   const engine = config.mergedEngineId === undefined ? "home" : "(SELECT environmentId FROM tet_merged_engine WHERE id=1)";
@@ -830,6 +834,12 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
     const id = assigned(threadId) ?? (threadId ? assigned(parentThreadId) : null) ?? "personal";
     return lib.spaces().find(row => row.id === id) ?? { id, seesOthers: false, visibleToOthers: false };
   }
+  function agentProject(environmentId, threadId, parentThreadId) {
+    const assigned = id => typeof environmentId === "string" && environmentId && typeof id === "string" && id
+      ? lib.projectOf(liveRef(environmentId, id)) : null;
+    const id = assigned(threadId) ?? (threadId ? assigned(parentThreadId) : null);
+    return id ? lib.spaces().find(row => row.id === id && row.parentId) ?? null : null;
+  }
   // A subagent asks within seconds of its start. Until its parent is known it would pass for a conversation in Personal.
   async function meetThread({ environmentId, threadId }) {
     if (typeof environmentId !== "string" || !environmentId || typeof threadId !== "string" || !threadId) return;
@@ -895,6 +905,9 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
 
   function resolveAgentSpaces(environmentId, threadId, spaceQuery, { parentThreadId = null, from } = {}) {
     const caller = from ?? agentSpace(environmentId, threadId, parentThreadId);
+    const callerProject = agentProject(environmentId, threadId, parentThreadId);
+    const projectContext = callerProject && callerProject.parentId === caller.id
+      ? { callerProjectId: callerProject.id, callerProjectName: callerProject.name } : {};
     const bindingOf = row => {
       const eff = lib.spaceFiles?.enabled
         ? lib.spaceFiles.effectiveBinding(row)
@@ -913,11 +926,12 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
     if (spaceQuery === undefined || spaceQuery === null || spaceQuery === "") {
       return {
         callerSpaceId: caller.id,
+        ...projectContext,
         spaces: lib.spaces().filter(row => (!row.archived || row.id === caller.id) && agentSees(caller)(row)).map(bindingOf),
       };
     }
     const match = findAgentSpace(caller, spaceQuery);
-    return { callerSpaceId: caller.id, space: bindingOf(match), spaceRow: match };
+    return { callerSpaceId: caller.id, ...projectContext, space: bindingOf(match), spaceRow: match };
   }
 
   // Resolve names within the caller's grant, including when a search has to wait for another computer.
@@ -928,7 +942,7 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
       const selected = args.space ? findAgentSpace(from, args.space) : args.everywhere ? null : from;
       const spaces = lib.spaces().filter(sp => sees(from, sp) &&
         (selected ? sp.id === selected.id || (sp.parentId === selected.id && !sp.archived) : !sp.archived) &&
-        (args.projectId === undefined || (sp.kataProject && (sp.id === args.projectId || sp.kataProject === args.projectId))));
+        (args.projectId === undefined || ((sp.kataProject || sp.parentId) && (sp.id === args.projectId || sp.kataProject === args.projectId))));
       return { reader: from.id, spaces, visible };
     };
   }
@@ -969,19 +983,20 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
     ({ id, name, description, archived, ...(kataProject && { project: kataProject }), ...(parentId && { space: lib.space(parentId).name }),
       ...(caretaker && !kataProject && !parentId && !archived && (({ mode, threads, reviews }) => ({ caretaker: mode, caretakerThreads: threads, reviewPullRequests: reviews }))(caretaker.read({ id }))) });
 
-  async function listAgentSpaces(caller, { includeArchived = false }, signal, atWork) {
+  async function listAgentSpaces(caller, { includeArchived = false }, signal, atWork, callerProject = null) {
     const rows = lib.spaces().filter(row => (includeArchived || !row.archived || row.id === caller.id) && agentSees(caller)(row));
     const projects = new Set(rows.filter(row => row.kataProject).map(row => row.id));
     const overview = projects.size ? await assistant.kata.overview(projects, signal).catch(() => null) : new Map();
     signal.throwIfAborted();
     // Tet asks without a computer. What agents at work may decide is not its business.
     const autonomy = atWork ? assistant.autonomy.exception(caller) : undefined;
-    return { currentSpaceId: caller.id, ...(autonomy && { autonomy }), ...(!overview && { tasksUnavailable: true }),
+    return { currentSpaceId: caller.id, ...(callerProject && { currentProjectId: callerProject.id, currentProjectName: callerProject.name }),
+      ...(autonomy && { autonomy }), ...(!overview && { tasksUnavailable: true }),
       spaces: rows.map(row => ({ ...describeSpace(row), ...overview?.get(row.id) })) };
   }
 
   // Without a name it is the Space of the conversation that asks. A project answers for itself.
-  async function agentSpaceStatus(caller, { space: query, offset = 0 }, signal) {
+  async function agentSpaceStatus(caller, { space: query, offset = 0 }, signal, callerProject = null) {
     if (!Number.isSafeInteger(offset) || offset < 0) fail(400, "Invalid task offset.");
     const row = query === undefined ? caller : findAgentSpace(caller, query);
     const holder = row.parentId ?? row.id;
@@ -1008,7 +1023,8 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
         status: thread.pendingRuntimeRequest ? "asks the person" : active ? "running" : "ended its turn", ...(hiddenHelper && { caretaker: true }) }];
     }).sort((a, b) => b.at - a.at);
     const setting = caretaker && !row.kataProject && !row.archived ? caretaker.read(row) : undefined;
-    return { space: row.name, ...spaceStatus({ projects, board, threads, away, offset, now,
+    return { space: row.name, ...(query === undefined && callerProject && { project: { id: callerProject.id, name: callerProject.name } }),
+      ...spaceStatus({ projects, board, threads, away, offset, now,
       caretaker: setting && { mode: setting.mode, threads: setting.threads, rest: setting.rest, ...(setting.host === false && { cannotStart: true }),
         reviewsPullRequests: setting.reviews, work: setting.work.map(({ reason, tasks }) => ({ reason, tasks: tasks.map(task => task.title) })) } }) };
   }
@@ -1168,6 +1184,54 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
     return { moved: true, ...place, ...moved };
   }
 
+  async function createProject(parentSpaceId, p, signal) {
+    if (!projectsEnabled) fail(503, "Projects are not enabled here yet.");
+    const name = typeof p?.name === "string" ? p.name.trim() : "";
+    if (!name) fail(400, "Project name is required.");
+    const parent = lib.space(p?.parentId ?? parentSpaceId);
+    if (parent.parentId || parent.kataProject) fail(400, "Choose a Space for this project.");
+    const existing = lib.spaces().find(row => row.parentId === parent.id && !row.archived && row.name.toLowerCase() === name.toLowerCase());
+    if (existing) fail(409, "A project with this name already exists in this Space.");
+    let created;
+    if (assistant.kata) {
+      const { id, kataProject } = await assistant.kata.createNamedProject(name, signal);
+      created = lib.createProject({ id, name, kataProject, parentId: parent.id, description: p?.description ?? "" });
+      projectEdits++;
+      void discoverProjects();
+    } else {
+      created = lib.createProject({ name, parentId: parent.id, description: p?.description ?? "" });
+    }
+    if (lib.spaceFiles?.enabled) {
+      const binding = lib.spaceFiles.effectiveBinding(created);
+      if (!lib.spaceFiles.isLocalHost(binding.storageHostId)) {
+        try {
+          await work.storage.ensureSpace(binding.storageHostId, {
+            id: created.id, name: created.name, folderName: created.folderName, storageRootId: binding.storageRootId,
+          }, { exclusive: true });
+          lib.markSpaceFolderCreated(created.id);
+        } catch { /* leave folderCreated=0 if remote storage is unavailable */ }
+        scheduleStorageSync(binding.storageHostId);
+      }
+    }
+    return created;
+  }
+
+  async function setThreadProject(s, p, signal) {
+    if (!projectsEnabled) fail(503, "Projects are not enabled here yet.");
+    const ref = p?.ref;
+    if (!ref?.source || !ref.environmentId || !ref.threadId) fail(400, "Choose a conversation.");
+    if (conversation.isContact(lib.continuation(ref) ?? ref) || ref.source === "tet") {
+      fail(409, "A Tet conversation cannot be assigned to a project.");
+    }
+    if (ref.source === "seszat") await loadThreads(readers, [ref]).catch(() => {});
+    signal?.throwIfAborted();
+    if (lib.spaceOf(ref) !== s) fail(409, "The conversation belongs to another Space.");
+    const projectId = p.projectId ?? null;
+    if (projectId !== null && typeof projectId !== "string") fail(400, "Choose a project.");
+    const result = lib.setThreadProject(ref, projectId);
+    return modified(result);
+  }
+
   async function createSpace(p) {
     const created = lib.createSpace(p);
     if (lib.spaceFiles?.enabled) {
@@ -1279,7 +1343,9 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
     if (!granted(home)) fail(403, "Access to your home ended.");
     const spaces = lib.spaces();
     let space = available(spaces.find(row => row.id === s));
+    let requestedProjectId = projectsEnabled && typeof p?.projectId === "string" && p.projectId ? p.projectId : null;
     if (space.parentId && THREAD_METHODS.has(method)) {
+      if (projectsEnabled && !requestedProjectId) requestedProjectId = space.id;
       s = space.parentId;
       space = available(spaces.find(row => row.id === s));
     }
@@ -1393,7 +1459,7 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
       if (method === "spaceFilesResolve") {
         if (s !== "personal") fail(403, "Space files bridge requires the Personal sync scope.");
         const res = resolveAgentSpaces(p.environmentId, p.threadId, p.space, { parentThreadId: p.parentThreadId });
-        return res.space ? { callerSpaceId: res.callerSpaceId, space: res.space } : res;
+        return res.space ? { callerSpaceId: res.callerSpaceId, ...(res.callerProjectId && { callerProjectId: res.callerProjectId, callerProjectName: res.callerProjectName }), space: res.space } : res;
       }
       if (method === "spaceFilesHomeOp") {
         if (s !== "personal") fail(403, "Space files bridge requires the Personal sync scope.");
@@ -1480,10 +1546,11 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
           if (typeof p.threadId !== "string" || !p.threadId) fail(400, "Spaces need the calling conversation.");
         }
         const caller = p.environmentId === undefined ? space : agentSpace(p.environmentId, p.threadId, p.parentThreadId);
-        if (method === "agentSpaceStatus") return agentSpaceStatus(caller, p, signal);
+        const callerProject = p.environmentId === undefined ? null : agentProject(p.environmentId, p.threadId, p.parentThreadId);
+        if (method === "agentSpaceStatus") return agentSpaceStatus(caller, p, signal, callerProject);
         if (method === "agentSpaceReport") return agentSpaceReport(caller, p, signal);
         if (method === "agentMoveToSpace") return agentMove(caller, p, signal);
-        return method === "agentListSpaces" ? listAgentSpaces(caller, p, signal, p.environmentId !== undefined) : modified(await editAgentSpace(caller, p, signal));
+        return method === "agentListSpaces" ? listAgentSpaces(caller, p, signal, p.environmentId !== undefined, callerProject) : modified(await editAgentSpace(caller, p, signal));
       }
       // An owner conversation on a host uses the integrations enabled in its own Space, resolved as for its files.
       // A confirm tool becomes a pending action linked to that conversation.
@@ -1979,7 +2046,7 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
           return { ref: job.ref, messageId: job.messageId };
         }
         if (kind !== "tet") requireWorker(contactOnly);
-        return prepare ? conversation.prepare(s, p) : conversation.outcome(s, p, signal);
+        return prepare ? conversation.prepare(s, { ...p, ...(requestedProjectId && { projectId: requestedProjectId }) }) : conversation.outcome(s, p, signal);
       }
       case "retryFileDelivery": {
         const { ref } = p;
@@ -2027,17 +2094,18 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
         await loadThreads(hosts, refs);
         for (const { environmentId, threadId } of refs) {
           const ref = liveRef(environmentId, threadId);
+          const projectId = lib.projectOf(ref);
           if (!hosts.has(environmentId)) {
             // A computer reached through Connect. Without an assignment its thread is in Personal.
             const spaceId = lib.spaceOf(ref, { requireAssignment: true });
-            if (spaceId) assignments.push({ ref, spaceId });
+            if (spaceId) assignments.push({ ref, spaceId, ...(projectId && { projectId }) });
             continue;
           }
           // Older local conversations were implicitly personal. Bind only roots seen by the home itself.
           const spaceId = lib.spaceOf(ref, { bindPersonal: environmentId === homeEnvironmentId &&
             owner === `local:${contactId}` && listed(home, threadId) });
-          if (spaceId !== "personal" || lib.spaceOf(ref, { requireAssignment: true }) === "personal")
-            assignments.push({ ref, spaceId });
+          if (spaceId !== "personal" || lib.spaceOf(ref, { requireAssignment: true }) === "personal" || projectId)
+            assignments.push({ ref, spaceId, ...(projectId && { projectId }) });
         }
         assistant.background.labelHelpers(assignments, visibleMatter);
         caretaker?.hide(assignments);
@@ -2082,7 +2150,7 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
             ...(closed && { closed }), ...(accept && { accept }) }];
         };
         return changedParts({ owner, homeEnvironmentId: contactId, tetOnly: contactOnly, postCheckpoints: true, tetQuestions: true, continuationsFollow: true, fileRefVersion, fileSearchVersion: 1,
-          ...(deliveries && { fileDeliveryVersion: 1, savedChunkVersion: 1 }), spaces, handoffs, assignments, history, files,
+          ...(deliveries && { fileDeliveryVersion: 1, savedChunkVersion: 1 }), ...(projectsEnabled && { projectsVersion: 1 }), spaces, handoffs, assignments, history, files,
           defaultStorageHostId: lib.spaceFiles?.getDefaultBinding().storageHostId,
           canManageStorage: ownerRequest, guidanceSync: ownerRequest && work.syncOptions()
             ? { ...work.syncOptions(), synced: assistant.hostSyncs() } : undefined,
@@ -2173,7 +2241,16 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
       case "savedChunk": return available(deliveries).savedChunk(s, p);
       case "openSaved": return catalog.document(s, p.id, p.versionId);
       case "createSpace": return modified(await createSpace(p));
-      case "editSpace": return modified(lib.updateSpace(p.id, p));
+      case "createProject": return modified(await createProject(s, p, signal));
+      case "setThreadProject": return await setThreadProject(s, p, signal);
+      case "previewProjectMove": return catalog.previewProjectMove(p.id, p.parentId);
+      case "editSpace": {
+        if (p.parentId !== undefined && p.preview !== undefined) {
+          const current = catalog.previewProjectMove(p.id, p.parentId);
+          if (current.preview !== p.preview) fail(409, "Access changed. Review the move again.");
+        }
+        return modified(lib.updateSpace(p.id, p));
+      }
       case "spaceDeletePreview": {
         const sp = lib.space(p.id);
         let remoteStats = null;
@@ -2262,7 +2339,7 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
           if (live.environmentId !== p.environmentId) fail(409, "Open the continuation on its work host.");
           return modified(live);
         }
-        lib.assign(ref, s);
+        lib.assign(ref, s, requestedProjectId);
         return modified(ref);
       }
       case "saveFile": return modified(await catalog.saveFile(s, p));
@@ -2403,12 +2480,12 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
       case "startWork": {
         if (p.targetEnvironmentId == null || p.targetEnvironmentId === homeEnvironmentId) {
           requireWorker(contactOnly);
-          return conversation.submit(s, "work", p, signal);
+          return conversation.submit(s, "work", { ...p, ...(requestedProjectId && { projectId: requestedProjectId }) }, signal);
         }
         // Bind the worker's reserved ID before its first turn can ask for private context.
         const reserved = await work.call(p.targetEnvironmentId, "prepare", { space: s, commandId: p.commandId });
         signal.throwIfAborted();
-        lib.assign(reserved.ref, s);
+        lib.assign(reserved.ref, s, requestedProjectId);
         p.onReserved?.(reserved.ref);
         const result = await work.call(p.targetEnvironmentId, "start", {
           space: s, text: p.text, files: p.files, commandId: p.commandId, requireResult: p.requireResult === true,

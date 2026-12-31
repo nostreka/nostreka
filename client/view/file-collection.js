@@ -24,10 +24,11 @@ export function collection({ space, projects = [], listing, library = [], docume
   // A file moved from the library into the folder keeps its ID.
   const known = new Set([...listing?.entries ?? [], ...listing?.nested ?? []].map(entry => entry.itemId).filter(Boolean));
   const names = new Map(projects.map(({ id, name }) => [id, name]));
-  const held = item => item.spaceId === space.id || names.has(item.spaceId);
+  // A result of a conversation stays in its Space and shows in the project of that conversation too.
+  const held = item => item.spaceId === space.id || names.has(item.spaceId) || item.projectIds?.includes(space.id);
   const saved = library.filter(item => !inFolder(item) && item.kind !== "note" && !known.has(item.id) && held(item))
     .map(item => ({ key: savedKey(item.id), kind: "saved", spaceId: item.spaceId, project: names.get(item.spaceId), name: item.title,
-      revisionId: item.revisionId, at: Date.parse(item.createdAt), versions: item.versions ?? [], item }));
+      revisionId: item.revisionId, at: Date.parse(item.createdAt), versions: item.versions ?? [], projectIds: item.projectIds, item }));
   // The library also lists what it knows from folders. The folder itself answers for this Space, so only the projects count here.
   const others = new Map([...library.filter(inFolder).map(item => ({ spaceId: item.spaceId, name: item.title, revisionId: item.revisionId, updatedAt: item.createdAt })),
     ...documents].filter(row => names.has(row.spaceId)).map(row => {
@@ -36,6 +37,14 @@ export function collection({ space, projects = [], listing, library = [], docume
       revisionId: row.revisionId, at: Date.parse(row.updatedAt) }];
   }));
   return [...files, ...saved, ...others.values()];
+}
+
+// The project a thread about these files belongs to: one that all of them share. `home` is their Space and `preferred` the
+// project on screen, which wins when a file is in several.
+export function sharedProject(files, home, preferred) {
+  const [first = [], ...rest] = files.map(({ spaceId, projectIds = [] }) => spaceId === home ? projectIds : [spaceId, ...projectIds]);
+  const shared = first.filter(id => rest.every(ids => ids.includes(id)));
+  return shared.includes(preferred) ? preferred : shared.length === 1 ? shared[0] : undefined;
 }
 
 // The name a file had before, when only that one matches.

@@ -7,7 +7,7 @@ import { details } from "./project.js";
 import { unseenSpaces } from "./file-finder.js";
 import { forgetFilePlaces, spaceFiles } from "./space-files.js";
 import { spaceTopics } from "./space-topics.js";
-import { currentSpace } from "./spaces.js";
+import { currentSpace, newProjectDialog } from "./spaces.js";
 import { storageView } from "./storage.js";
 import { stageMark, taskBoard } from "./task-board.js";
 import { createTask } from "./task-create.js";
@@ -181,7 +181,10 @@ export function spacePage(main) {
     starting = true;
     drawField();
     // The shell clears the draft once the computer has the text. A lost reply is told by the note.
-    try { await request("startThread", { spaceId: all ? target.value : space.id, text }); }
+    try {
+      const targetSpaceId = all ? target.value : (space.parentId ?? space.id);
+      await request("startThread", { spaceId: targetSpaceId, ...(space.parentId && { spaceProjectId: space.id }), text });
+    }
     catch (error) { if (!state.unconfirmed) throw error; }
     finally {
       starting = false;
@@ -547,9 +550,14 @@ export function spacePage(main) {
   }
 
   // An unconfirmed text in the field keeps the thread it is meant for, so nothing else may start from here.
-  const canStart = () => !space.parentId && !starting && !sending && !state.unconfirmed;
-  const handOver = ({ project, ref, title }) => request("startThread", { spaceId: holderOf(project ?? space.id),
-    text: t("Take on the task ", "Zajmij się zadaniem ") + `${state.spaces.find(s => s.id === project)?.kataProject}#${ref}: ${title}` });
+  const canStart = () => (!space.parentId || state?.projectsVersion === 1) && !starting && !sending && !state.unconfirmed;
+  const handOver = ({ project, ref, title }) => {
+    const projectSpace = state.spaces.find(s => s.id === (project ?? space.id));
+    const spaceProjectId = projectSpace?.parentId ? projectSpace.id : undefined;
+    return request("startThread", { spaceId: holderOf(project ?? space.id),
+      ...(spaceProjectId && { spaceProjectId }),
+      text: t("Take on the task ", "Zajmij się zadaniem ") + `${state.spaces.find(s => s.id === project)?.kataProject}#${ref}: ${title}` });
+  };
 
   const segments = tabs.map(([key, label]) => {
     const choice = el("button", "", label);
@@ -658,11 +666,14 @@ export function spacePage(main) {
   const projectRows = keyed(projectRow), quietRows = keyed(projectRow);
   const quietLabel = el("summary", "");
   const quiet = el("details", "", quietLabel, quietRows.list);
-  projects.node.append(projectRows.list, quiet);
+  const newProjectButton = button(t("New project", "Nowy projekt"), () => newProjectDialog(state, space.id, created => request("openSpace", { spaceId: created.id })), "space-more", "add");
+  projects.node.append(projectRows.list, quiet, newProjectButton);
   function drawProjects() {
     // On the page of all Spaces the line of each one leads to its projects.
     const inside = isProject || all ? [] : state.spaces.filter(s => s.parentId === space.id);
-    projects.node.hidden = !inside.length;
+    const canCreateProject = !isProject && !all && !space.archived && state.projectsVersion === 1;
+    newProjectButton.hidden = !canCreateProject;
+    projects.node.hidden = !inside.length && !canCreateProject;
     const counts = new Map(tasks?.projects.map(row => [row.id, row.open]));
     const active = new Set(state.activeProjects);
     // Quiet are the ones without open tasks. Before the tasks arrive, the ones no thread or decision touches.
@@ -957,7 +968,7 @@ export function spacePage(main) {
         }
         return all ? undefined : storage.update(state);
       }
-      isProject = !!space.kataProject;
+      isProject = !!(space.kataProject || space.parentId);
       if (revision !== access) {
         first = revision === undefined;
         revision = access;
@@ -975,7 +986,7 @@ export function spacePage(main) {
         topicsArea.replaceChildren();
         boardArea.replaceChildren();
         reset();
-        compose.hidden = !!space.parentId;
+        compose.hidden = !!space.parentId && state.projectsVersion !== 1;
         browseTopics.textContent = isProject ? t("Project topics", "Tematy projektu") : t("Browse topics", "Przeglądaj tematy");
         browseTopics.hidden = isProject && !space.parentId;
         manage.hidden = false;

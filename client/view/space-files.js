@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { button, confirm, date, dialog, el, field, hostError, icon, locale, notice, report, request, t, tool } from "./ui.js";
 import { eachFile, moveFiles, reversed } from "../file-batch.mjs";
-import { collection, folderKey, match, projectKey, savedKey, selection, series, sorted } from "./file-collection.js";
+import { collection, folderKey, match, projectKey, savedKey, selection, series, sorted, sharedProject } from "./file-collection.js";
 import { dragFiles } from "./file-drag.js";
 import { chosenFile, chosenLabel, draftOf, findFiles, foundFile, foundKey, gapText, reason, scopeKey, scopeSelect } from "./file-finder.js";
 import { childPath, parentPath } from "./space-path.js";
@@ -964,7 +964,8 @@ export function spaceFiles(container, space, { folder: initial, fileList, pane, 
     if (homes.size > 1) return void dialog(t("Files from several Spaces", "Pliki z kilku Spaces"), el("p", "",
       t("A thread belongs to one Space, and its agent may not see the others. Choose files from one Space.",
         "Wątek należy do jednego Space, a jego agent może nie widzieć pozostałych. Wybierz pliki z jednego Space.")));
-    return leave("askFiles", { spaceId: [...homes][0], files: rows.map(draftOf) });
+    const [home] = homes;
+    return leave("askFiles", { spaceId: home, spaceProjectId: sharedProject(rows, home, scope.kind === "project" ? scope.id : space.id), files: rows.map(draftOf) });
   }
 
   function menu(file) {

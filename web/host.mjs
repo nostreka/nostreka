@@ -319,7 +319,7 @@ export function connect({ hosts, tet, storageHosts, standaloneLibrary, remote = 
     const waiting = thread?.workState == null ? thread?.pendingRuntimeRequest : thread.workState === "waiting";
     const inbox = { contact, unread: catalog?.unread ?? 0, notices: catalog?.notices, waitingJobs: catalog?.waitingJobs,
       integrationActions: catalog?.integrationActions?.filter(a => a.origin),
-      integrationSignIns: catalog?.integrationSignIns, fileDeliveryVersion: catalog?.fileDeliveryVersion, fileSearchVersion: catalog?.fileSearchVersion, lookupOff: catalog?.lookupOff,
+      integrationSignIns: catalog?.integrationSignIns, fileDeliveryVersion: catalog?.fileDeliveryVersion, fileSearchVersion: catalog?.fileSearchVersion, projectsVersion: catalog?.projectsVersion, lookupOff: catalog?.lookupOff,
       taskLinks: catalog?.taskLinks, decisions: catalog?.decisions, decisionsPartial: catalog?.decisionsPartial,
       contactWaiting: waiting ?? catalog?.contactWaiting, contactPresence: catalog?.contactPresence };
     if (homeOnly) return { environments: [], threads: [], home: !!catalog, homeId: catalog?.homeEnvironmentId, ...inbox,
@@ -359,7 +359,7 @@ export function connect({ hosts, tet, storageHosts, standaloneLibrary, remote = 
     }
     return reply;
   }
-  async function open(client, { mode = "thread", environmentId, threadId, parentThreadId, spaceId = "personal", originRef,
+  async function open(client, { mode = "thread", environmentId, threadId, parentThreadId, spaceId = "personal", spaceProjectId, originRef,
     focusId, section, all, show, projectId, choice, runtimeMode, chatModes, autoTiers, seen, have, pagesOnly }, signal) {
     if (!authorized(client)) fail(401, "Access ended.");
     if (homeOnly && (threadId || parentThreadId || projectId || (environmentId && environmentId !== primary) ||
@@ -395,7 +395,7 @@ export function connect({ hosts, tet, storageHosts, standaloneLibrary, remote = 
     views.set(id, v);
     try {
       const initial = await app.open({ id, environmentId, mode, threadId: mode === "thread" ? threadId : null,
-        parentThreadId, spaceId, originRef, focusId, section, all, show, projectId, choice, runtimeMode, chatModes, autoTiers });
+        parentThreadId, spaceId, spaceProjectId, originRef, focusId, section, all, show, projectId, choice, runtimeMode, chatModes, autoTiers });
       // A panel update may precede the contact subscription during open.
       if (!v.state || (initial.contactOnly && !v.state.contactOnly)) setState(v, initial);
       // On a remote channel, a quick projection fits in the opening reply and saves a round trip.
@@ -490,7 +490,7 @@ export function connect({ hosts, tet, storageHosts, standaloneLibrary, remote = 
     if (!v.pagesOnly && method === "scheduledTasks") return tasks(v.client, params, signal);
     if (!v.pagesOnly && method === "peekThreads") return app.peekThreads(params, signal);
     if (mode === "space") {
-      if (!spaceFileMethods.includes(method) && !["library", "previewSaved", "savedChunk", "fileSearch", "messageFiles", ...deliveredFileMethods, "spaceTasks", "spaceDocuments", "spaceTopics", "editSpaceTopics", "spaceDecisions", "documentDecisions", "projectTasks", "projectDocuments", "resolveTaskProposal", "resolveTask", "documentLinks", "citedSource", "taskBoard", "createTask", "changeTasks", "answerTask", "caretaker", "delivery", "frictionReports", "spaceStorageBindings", "spaceStorageStatus", "recreateSpaceFolder"].includes(method))
+      if (!spaceFileMethods.includes(method) && !["library", "previewSaved", "savedChunk", "fileSearch", "messageFiles", ...deliveredFileMethods, "spaceTasks", "spaceDocuments", "spaceTopics", "editSpaceTopics", "spaceDecisions", "documentDecisions", "projectTasks", "projectDocuments", "resolveTaskProposal", "resolveTask", "documentLinks", "citedSource", "taskBoard", "createTask", "changeTasks", "answerTask", "caretaker", "delivery", "frictionReports", "spaceStorageBindings", "spaceStorageStatus", "recreateSpaceFolder", "createProject"].includes(method))
         fail(403, "Unavailable in Space view.");
       const result = await call(method, params);
       check(v);
@@ -610,7 +610,7 @@ export function connect({ hosts, tet, storageHosts, standaloneLibrary, remote = 
       case "spaceFilesUploadCommit": case "spaceFilesUploadAbort":
       case "spaceFilesUndoList": case "spaceFilesUndoRead": case "spaceFilesUndoRestore":
       case "steerWork": case "stopWork": case "watch": case "pause": case "resume": case "cancel":
-      case "helper": case "readNotification": case "createSpace": case "editSpace": case "spaceDeletePreview": case "deleteSpace":
+      case "helper": case "readNotification": case "createSpace": case "createProject": case "setThreadProject": case "previewProjectMove": case "editSpace": case "spaceDeletePreview": case "deleteSpace":
       case "previewMove": case "move": case "moveSaved": case "saveFile": case "saveNote": case "undoSave":
         return call(method, params);
       default: fail(400, "Unknown conversation action.");

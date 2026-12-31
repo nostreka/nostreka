@@ -93,9 +93,9 @@ export function createCatalog(lib, hosts, readers = hosts, matterSpace = () => n
   }
 
   function library(spaceId) {
-    const history = lib.versionHistory(spaceId);
+    const history = lib.versionHistory(spaceId), projects = readStored ? lib.deliveredProjects() : new Map();
     return lib.items(spaceId).map(row => ({
-      ...saved(row), versions: history.get(row.id).map(({ revisionId, name, createdAt, version }) =>
+      ...saved(row), ...(projects.has(row.id) && { projectIds: projects.get(row.id) }), versions: history.get(row.id).map(({ revisionId, name, createdAt, version }) =>
         ({ id: revisionId, name, createdAt, ...(version && { version }) })),
     }));
   }
@@ -165,6 +165,7 @@ export function createCatalog(lib, hosts, readers = hosts, matterSpace = () => n
     }
     // `undo` is the preview of the way back as things stand now, so an undo is refused once access has changed.
     return { readers: named.map(x => x.name), ...(hiddenReaders && { hiddenReaders }), unavailable: plan.unavailable.map(x => x.name),
+      ...(plan.clearsProject && { clearsProject: plan.clearsProject }),
       matter: matter && !visible(agreed.id) ? { continues: matter.continues } : matter, preview: digest,
       ...(commit && { undo: planMove(target, plan.from, agreedIn).digest }) };
   }
@@ -174,5 +175,21 @@ export function createCatalog(lib, hosts, readers = hosts, matterSpace = () => n
     return { ...reviewMove(spaceId, id, to, preview, commit, null, visible), ...(!commit && { busy: false }) };
   }
 
-  return { checkSource, requireAccess, message, file, document, library, saveFile, saveNote, move, moveSaved };
+  function previewProjectMove(id, to, visible = () => true) {
+    const plan = lib.previewProjectMove(id, to);
+    const named = plan.gained.filter(({ id: spaceId }) => visible(spaceId));
+    const hiddenReaders = plan.gained.length - named.length;
+    const digest = createHash("sha256").update(JSON.stringify([id, plan.from, plan.to, plan.gained, plan.movingThreads, plan.detachedThreads])).digest("hex");
+    return {
+      from: plan.from,
+      to: plan.to,
+      readers: named.map(x => x.name),
+      ...(hiddenReaders && { hiddenReaders }),
+      movingThreads: plan.movingThreads,
+      detachedThreads: plan.detachedThreads,
+      preview: digest,
+    };
+  }
+
+  return { checkSource, requireAccess, message, file, document, library, saveFile, saveNote, move, moveSaved, previewProjectMove };
 }

@@ -317,16 +317,30 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     return id === "personal" || grants("tet").some(home => home.known?.spaces.some(space => space.id === id));
   }
 
+  function lastProject(ref) {
+    const nav = navigation();
+    const row = nav.assignments?.find(a => a.ref.environmentId === ref.environmentId && a.ref.threadId === ref.threadId);
+    if (!row?.projectId) return null;
+    const proj = nav.spaces.find(s => s.id === row.projectId && s.parentId === (row.spaceId || "personal"));
+    return proj?.id ?? null;
+  }
+
   // Only Tet chooses the new ID. The work channel receives no Space or Tet credentials.
   async function reserveThread(route, fork, signal) {
     const [home, other] = grants("tet");
     const { environmentId } = route;
     const spaceId = fork ? lastSpace(route)?.id : route.spaceId || "personal";
-    if (!home && (fork || spaceId === "personal")) return;
+    const nav = navigation();
+    const wanted = fork ? lastProject(route) : route.spaceProjectId;
+    // Without the home nobody could keep the project the person chose.
+    if (!fork && wanted && !nav.home) throw keepSpace();
+    const project = wanted && nav.spaces.find(s => s.id === wanted && s.parentId === spaceId);
+    const projectId = project?.id ?? null;
+    if (!home && (fork || (spaceId === "personal" && !projectId))) return;
     const request = !other && home?.request;
-    if (!request && spaceId === "personal") return;
+    if (!request && spaceId === "personal" && !projectId) return;
     if (!request || !spaceId) throw keepSpace();
-    const ref = await request("reserve", { environmentId, spaceId }, signal);
+    const ref = await request("reserve", { environmentId, spaceId, ...(projectId && { projectId }) }, signal);
     if (home.request !== request || ref?.environmentId !== environmentId || !ref.threadId) throw ended();
     return ref.threadId;
   }
@@ -427,7 +441,9 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     const row = nav.threads.find(from);
     if (other || !request || !nav.home || !row?.spaceId || row.unplaced) throw keepSpace();
     if (nav.assignments.some(a => a.helper && from(a.ref))) throw ended();
-    if (row.spaceId === "personal" && !row.originRef) return;
+    // The home also carries the project over. A computer that cannot reserve still moves a thread of Personal.
+    const carries = lastProject(view) && view.moveAction?.reservation && home.nav.handoffs;
+    if (row.spaceId === "personal" && !row.originRef && !carries) return;
     if (!view.moveAction?.reservation || !home.nav.handoffs || (row.originRef && !home.nav.continuationsFollow)) throw failure(409, t("Update Nostreka AI on this computer and Tet’s computer.",
       "Zaktualizuj Nostreka AI na tym komputerze i komputerze Teta."));
     const handoffFrom = { environmentId: view.environmentId, threadId: view.threadId };
@@ -878,11 +894,25 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       if (views.get(data.id) !== view) throw ended();
       return { value };
     }
-    if (action === "call" && body.method === "createSpace" && view?.host.route.service === "host") {
+    if (action === "call" && ["createSpace", "createProject", "previewProjectMove"].includes(body.method) && view?.host.route.service === "host") {
       const [home, other] = grants("tet");
       if (other || !home?.request || !home.nav?.homeId) throw offline();
-      if (view.threadId || view.readOnly || view.archive) throw ended();
-      const value = await callHome(home, view, "personal", body.method, body.params, signal);
+      if (body.method === "createSpace" && (view.threadId || view.readOnly || view.archive)) throw ended();
+      if (view.readOnly) throw ended();
+      const targetSpace = body.params?.parentId ?? lastSpace(view)?.id ?? "personal";
+      const value = await callHome(home, view, targetSpace, body.method, body.params, signal);
+      if (body.method !== "previewProjectMove") readNavigation(home);
+      if (views.get(data.id) !== view) throw ended();
+      return { value };
+    }
+    if (action === "call" && body.method === "setThreadProject" && view?.host.route.service === "host") {
+      const [home, other] = grants("tet");
+      if (other || !home?.request || !home.nav?.homeId) throw offline();
+      if (!view.threadId || view.parentThreadId || view.readOnly) throw ended();
+      const { environmentId, threadId } = view;
+      const spaceId = lastSpace(view)?.id ?? "personal";
+      const value = await home.request("setThreadProject", { spaceId, ref: { environmentId, threadId },
+        projectId: body.params?.projectId ?? null }, signal);
       readNavigation(home);
       if (views.get(data.id) !== view) throw ended();
       return { value };
@@ -1026,7 +1056,10 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     if (action === "open") {
       body.seen = host.nav?.revision;
       // A host channel has no home. Sending the placement would make its view wait for Tet.
-      if (host.route.service === "host") delete body.spaceId;
+      if (host.route.service === "host") {
+        delete body.spaceId;
+        delete body.spaceProjectId;
+      }
     }
     // The host leaves out the lists that this tab has. An answer completes the ones named here.
     const listed = host.nav;
@@ -1157,7 +1190,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     if (action === "open") {
       const id = crypto.randomUUID();
       views.set(id, { host, id: value.id, spaceId: data.spaceId || "personal", parentThreadId: data.parentThreadId,
-        starts: starts ? { environmentId: data.environmentId, spaceId: data.spaceId } : undefined,
+        starts: starts ? { environmentId: data.environmentId, spaceId: data.spaceId, spaceProjectId: data.spaceProjectId } : undefined,
         archive: archive ?? (["chatgpt", "backup"].includes(data.originRef?.source) ? data.originRef : undefined) });
       value.id = id;
       // Later sends keep these rules even if the home goes away first.

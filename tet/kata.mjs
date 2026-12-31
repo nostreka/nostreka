@@ -690,6 +690,20 @@ export function createKata(tasks, questionReasons = () => undefined) {
       if (!data?.project?.uid) fail(502, "Invalid Tasks project.");
       return spaceId(data.project.uid);
     },
+    // Creates a repository-free project for a person. Keeps Polish characters and spaces when valid;
+    // falls back to a safe unique identifier if the ledger rejects or already uses that technical name.
+    async createNamedProject(displayName, signal) {
+      const trimmed = typeof displayName === "string" ? displayName.trim() : "";
+      if (!trimmed) fail(400, "Project name is required.");
+      const taken = new Set((await activeProjects(signal)).map(row => row.name.toLowerCase()));
+      const base = trimmed.replaceAll("#", "-").replace(/\s+/g, " ").trim() || "project";
+      let candidate = base;
+      for (let i = 2; taken.has(candidate.toLowerCase()); i++) candidate = `${base} ${i}`;
+      const { data } = await tasks.request("POST", "/api/v1/projects", { signal,
+        body: { name: candidate, actor: "owner" } });
+      if (!data?.project?.uid || typeof data.project.name !== "string") fail(502, "Invalid Tasks project.");
+      return { id: spaceId(data.project.uid), kataProject: data.project.name };
+    },
 
     async candidates(space, select, signal) {
       const project = await resolveProject(space, signal);

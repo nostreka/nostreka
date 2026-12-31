@@ -264,13 +264,14 @@ test("people and agents find the same exact photo by a live message, until the s
   const { itemId: id, revisionId } = fileRef;
   globalThis.searchMessages = [
     { threadId: "talk", messageId: "wrong", text: "ulewa nie ta", attachments: [{ id: "another" }] },
-    { threadId: "talk", messageId: "right", text: "Ale ulewa!", attachments: [{ id: "photo" }] },
+    { threadId: "talk", messageId: "right", text: "Ale ulewa! ![IMG_4821.jpg](t3-context://v1/image/e40285db-be62-4a7d-8fa9-29e452857c3d) [map](https://example.org)", attachments: [{ id: "photo" }] },
   ];
   t.after(() => { delete globalThis.searchMessages; delete globalThis.beforeFileContext; delete globalThis.searchUnavailable; });
   const search = (query, params) => w.call("fileSearch", { query, ...params });
   const expected = await search("ulewa");
   assert.equal(expected.items.length, 1);
-  assert.deepEqual(expected.items[0].match, { kind: "message", text: "Ale ulewa!", ref: { ...w.ref("talk"), messageId: "right" } });
+  assert.deepEqual((await search("e40285db")).items, []);
+  assert.deepEqual(expected.items[0].match, { kind: "message", text: "Ale ulewa! IMG_4821.jpg [map](https://example.org)", ref: { ...w.ref("talk"), messageId: "right" } });
   assert.deepEqual(expected.items[0].fileRef, fileRef);
   assert.deepEqual(await w.call("spaceFilesDelivery", { environmentId: "laptop", threadId: "other", op: "search", query: "ulewa" }), expected);
   assert.deepEqual(await w.call("agentSearchDocuments", { query: "ulewa" }), expected);

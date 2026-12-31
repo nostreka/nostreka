@@ -12,6 +12,8 @@ import { archiveAttachment } from "./history-ids.mjs";
 const fold = text => text.normalize("NFC").toLowerCase();
 const address = ({ source, environmentId, threadId, messageId }) => ({ source, environmentId, threadId, messageId });
 const same = (a, b) => a.source === b.source && a.environmentId === b.environmentId && a.threadId === b.threadId;
+// The image label belongs in the search result. Its internal composer address does not.
+const messageText = text => text.replace(/!\[([^\]\n]*)\]\(t3-context:\/\/v1\/image\/[\w-]+\)/g, "$1");
 const excerpt = (text, query) => {
   const start = Math.max(0, fold(text).indexOf(query) - 60);
   return text.slice(start, start + query.length + 140);
@@ -40,7 +42,7 @@ async function messageMatches({ lib, readers, sql, contact }, sources, { reader,
     const message = archivedMessage(lib, reader, ref);
     if (!message?.text || !fold(message.text).includes(query)) continue;
     const current = () => archivedMessage(lib, reader, ref)?.text === message.text;
-    found.set(ref, { ref: address(ref), text: message.text, current });
+    found.set(ref, { ref: address(ref), text: messageText(message.text), current });
   }
   await parallel([...Map.groupBy(live, row => row.environmentId)], 4, async ([environmentId, rows]) => {
     const host = readers.get(environmentId);
@@ -96,7 +98,7 @@ async function messageMatches({ lib, readers, sql, contact }, sources, { reader,
           const at = { ...ref, fileId: source.fileId };
           const current = () => valid(at) && contact(ref) === tet && (!tet ||
             (post && readablePost(sql, reader, threadId)(post)));
-          if (current()) found.set(source, { ref, text: target.text ?? "", current });
+          if (current()) found.set(source, { ref, text: messageText(target.text ?? ""), current });
         }
       });
     } catch {

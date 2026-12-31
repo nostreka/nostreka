@@ -28,6 +28,7 @@ import { createHistoryBackfill } from "./history-backfill.mjs";
 import { createDeliveryGrants } from "./delivery-grants.mjs";
 import { createReleaseJobGrants } from "./release-jobs.mjs";
 import { polish } from "./pull-reviews.mjs";
+import { covers } from "../shared/delivery-patterns.mjs";
 import { createReleaseTimetable } from "./release-timetable.mjs";
 import { createBackup } from "./backup.mjs";
 import { createAssistant } from "./assistant.mjs";
@@ -2006,8 +2007,12 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
         if (!ownerRequest) fail(403, "Use your own Tet home.");
         available(grants && !space.kataProject && !space.archived);
         const excludedHost = contactOnly ? homeEnvironmentId : undefined;
-        if (contactOnly && (p.look?.environmentId === homeEnvironmentId || p.add?.environmentId === homeEnvironmentId))
-          fail(403, "Choose a remote work host.");
+        const asked = p.look ?? p.add;
+        if (contactOnly && asked?.environmentId === homeEnvironmentId) {
+          const listed = grants.toolRepositories(homeEnvironmentId);
+          if (p.look && asked.repository === undefined && listed.length) return { repositories: listed };
+          if (!covers(listed, String(asked.repository ?? ""))) fail(403, "Choose a remote work host.");
+        }
         if (p.look) {
           const found = await work.deliveryTargets(p.look.environmentId, { repository: p.look.repository }, signal);
           return found.tool ? { ...found, actions: grants.toolActions(p.look.environmentId) } : found;

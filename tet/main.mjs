@@ -134,6 +134,8 @@ async function main(path) {
       }
       config.connectTet = { owner: config.owner, homeEnvironmentId: config.homeEnvironmentId,
         operatorHome: socket && config.tetOnly ? resolve(tetDir, "../../..") : undefined,
+        // Tet and the work share this computer, so its operator's own delivery tool is here too.
+        engineHome: config.mergedEngineId ? resolve(tetDir, "../../..") : undefined,
         // The native contact also manages Fleet routing. Web contacts cannot forward these calls.
         request: (input, signal) => request(input, signal, connectOwnerMethods.has(input.method)),
         guidance: (input, signal) => request(input, signal, true),

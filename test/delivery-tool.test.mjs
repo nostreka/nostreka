@@ -317,8 +317,7 @@ test("a red target branch never loses a merged change", wait, async t => {
       home.world(now => { now.pulls[1].mergeChecks = ok; });
       await home.round();
     } else assert.match((await home.delivery().problems())[0].text, /failed on the target branch/);
-    assert.equal(home.delivery().repairs("CI on main in team/app\nred"), !slow);
-    assert.equal(home.delivery().list(() => true).length, 1);
+      assert.equal(home.delivery().list(() => true).length, 1);
     home.world(confirm("web", "desk"));
     await home.round(20 * minute);
     assert.equal((await home.meta(ref))["nostreka.delivery"].pulls[0].state, "done");

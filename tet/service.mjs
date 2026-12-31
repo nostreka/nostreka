@@ -739,7 +739,6 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
     async trouble({ spaceId, project }, { job, reason }, signal) {
       const owner = lib.spaces().find(row => row.kataProject && row.kataProject === project) ?? lib.spaces().find(row => row.kataProject && row.parentId === spaceId);
       if (!owner) fail(404, "This Space has no project.");
-      if (delivery.repairs(reason.split("\n")[0])) return;
       const { tasks } = await assistant.kata.board([owner], signal), pl = polish(...tasks.slice(0, 50).map(task => task.title));
       const first = reason.split("\n")[0] || (pl ? "bez podanej przyczyny" : "no reason given");
       const title = `${pl ? "Wydanie stanęło" : "A release stopped"} (${job}): ${first}`.slice(0, 200);

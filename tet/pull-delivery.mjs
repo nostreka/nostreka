@@ -858,8 +858,6 @@ export function createPullDelivery(db, { handovers, grants, look, task, woke = (
       }
       return found;
     },
-    // Whether an author repairs the red branch of a repository that this text names, so nobody else has to.
-    repairs: text => rows().some(row => row.problem?.kind === "main_ci_failed" && text.includes(row.id.slice(row.id.indexOf("/") + 1, row.id.lastIndexOf("#")))),
     // The author has it, or a task has it in their place.
     heard(id) {
       for (const row of rows()) if (row.unheard && !row.problem && stuckId(row) === id) save({ ...row, unheard: undefined });

@@ -2381,7 +2381,7 @@ test("small confirmed problems become agents' tasks by themselves, once for a ca
     return reports.assess(space, { report: id, verdict: "confirmed", conclusion: "Odsyłacz nie działa", evidence: "404", proposal: "Popraw odsyłacz", repair: "link", project: "studio", ...more }, t.signal);
   };
   const entry = async id => (await reports.list(space, t.signal)).groups.flatMap(group => group.entries).find(row => row.id === id).assessment;
-  const undo = async id => { clock.now += 1000; return reports.undo(space, id, t.signal); };
+  const undo = async (id, uid) => { clock.now += 1000; return reports.undo(space, id, uid, t.signal); };
 
   // The kind says that nothing needs the person, so it stands only with a confirmed problem and a project.
   const link = await report("Stary odsyłacz do kopii");
@@ -2428,12 +2428,16 @@ test("small confirmed problems become agents' tasks by themselves, once for a ca
   await pass(minute);
   const second = (await made()).find(row => row.stage !== "done");
   assert.match((await tasks.request("GET", "/api/v1/issues/" + second.uid)).data.issue.body, new RegExp(`Wcześniejsze próby[^]*studio#${task.ref}`));
-  await assert.rejects(undo(again), { status: 409 });
+  await assert.rejects(undo(again, second.uid), { status: 409 });
 
   // The person has it undone. Two clicks make one task, and only a report from later can start another repair.
   await end(second.ref);
-  const undone = await undo(link);
-  assert.deepEqual(await undo(again), undone);
+  // A page from before the second repair still shows the first one. Its click must not undo another.
+  await assert.rejects(undo(link, task.uid), { status: 409 });
+  await assert.rejects(undo(link), { status: 400 });
+  const undone = await undo(link, second.uid);
+  assert.deepEqual(await undo(again, second.uid), undone);
+  await assert.rejects(undo(link, task.uid), { status: 409 });
   const shown = await entry(again);
   assert.deepEqual([shown.undone.ref, shown.task, shown.undo], [undone.ref, undefined, undefined]);
   assert.equal(reports.endsHere([shown.undone.uid]), true);
@@ -2446,6 +2450,23 @@ test("small confirmed problems become agents' tasks by themselves, once for a ca
   assert.equal((await made()).length, total + 1);
   const third = (await made()).find(row => row.stage !== "done" && row.uid !== shown.undone.uid);
   assert.match((await tasks.request("GET", "/api/v1/issues/" + third.uid)).data.issue.body, /cofnięta przez człowieka/);
+
+  // A report during a repair names its task. Its result answers the first report too, and the repair can still be undone.
+  const broken = await report("Skrypt kopii nie startuje");
+  await assess(broken, { repair: "tool" });
+  await pass(minute);
+  const { task: script } = await entry(broken);
+  const during = await report("Kopia nie rusza");
+  await assess(during, { verdict: "handled", proposal: undefined, repair: undefined, project: undefined, task: "studio#" + script.ref, same: [broken] });
+  assert.deepEqual([(await entry(broken)).verdict, (await entry(broken)).undo], ["handled", undefined]);
+  await end(script.ref);
+  assert.deepEqual([(await entry(broken)).undo, (await entry(during)).undo], [true, true]);
+  const taken = await undo(broken, script.uid);
+  assert.deepEqual(await undo(during, script.uid), taken);
+  for (const id of [broken, during]) {
+    const { verdict, task, undo, undone } = await entry(id);
+    assert.deepEqual([verdict, task, undo, undone.ref], ["confirmed", undefined, undefined, taken.ref]);
+  }
 
   // Work the person paused is left alone, also when they pause it after the assessment.
   const [source] = (await board()).filter(row => row.title === "Noticed here");
@@ -2488,7 +2509,7 @@ test("other small repairs wait for ten finished ones since the last that was und
   const other = await confirm("other");
   const last = await repaired(9);
   assert.equal(await alone(), 0);
-  await reports.undo(space, last, t.signal);
+  await reports.undo(space, last, (await taskOf(last)).uid, t.signal);
   clock.now += 1000;
   await repaired(9);
   assert.equal(await taskOf(other), undefined);

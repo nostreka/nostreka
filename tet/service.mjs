@@ -697,7 +697,7 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
 
   const handovers = assistant.kata && createPullHandovers(db, {
     kata: assistant.kata, getSpace: lib.space, now: config.now, discoverProjects,
-    care: space => caretaker.read(space), findProject: (caller, name) => findAgentSpace(caller, name, row => row.kataProject),
+    care: space => caretaker.read(space), checkNewTask: from => checkNewTask(from), findProject: (caller, name) => findAgentSpace(caller, name, row => row.kataProject),
     reported: project => reported(project), automatic: op => grants.automatic(op), enrolled: (...args) => grants.enrolled(...args),
   });
   const documentLinks = createDocumentLinks(db, {
@@ -792,15 +792,20 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
     if (caretaker && space && !space.archived && caretaker.read(space).mode !== "off") return assistant.autonomy.inSpace(space.id).reasons;
   }
 
+  // A repair that comes from a report leads to no further tasks. A subagent works on the task of its main thread. Once the
+  // person writes in that thread, they lead what comes of it.
+  function checkNewTask({ environmentId, threadId, parentThreadId }) {
+    if (!threadId) return;
+    const main = sourceThread(readers, liveRef(environmentId, threadId)) ?? { environmentId, threadId: parentThreadId || threadId };
+    if (caretaker?.owns(main.threadId) && frictionReports.endsHere([...origin.tasksOf(main.environmentId, main.threadId).all]))
+      fail(409, "Nothing was saved. This repair comes from a report and leads to no further tasks. Note what you found with `report_friction` and finish the task you have. Name that task when you hand over a pull request.");
+  }
+
   async function checkTaskWrite(write, signal) {
     const threadId = write.headers["x-seszat-thread-id"];
     const { environmentId } = write;
     await meetThread({ environmentId, threadId });
-    // A subagent works on the task of its main thread. Once the person writes in that thread, they lead what comes of it.
-    const main = threadId && write.method === "POST" && /^\/api\/v1\/projects\/\d+\/issues$/.test(write.pathname) &&
-      (sourceThread(readers, liveRef(environmentId, threadId)) ?? { environmentId, threadId });
-    if (main && caretaker?.owns(main.threadId) && frictionReports.endsHere([...origin.tasksOf(main.environmentId, main.threadId).all]))
-      fail(409, "Nothing was saved. This repair comes from a report and leads to no further tasks. Note what you found with `report_friction` and finish the task you have.");
+    if (write.method === "POST" && /^\/api\/v1\/projects\/\d+\/issues$/.test(write.pathname)) checkNewTask({ environmentId, threadId });
     const body = await documentLinks.taskWrite(write, signal);
     // Resolve the parent first so a new part inherits the conversation of its case.
     const grouped = await origin.apply({ ...write, body: body ?? write.body }, signal);
@@ -1882,7 +1887,7 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
           return { ...removed, ...await frictionReports.list(reader, signal) };
         }
         if (p.undo !== undefined) {
-          const undone = await frictionReports.undo(reader, p.undo, signal);
+          const undone = await frictionReports.undo(reader, p.undo, p.task, signal);
           projectEdits++;
           changed();
           void discoverProjects();

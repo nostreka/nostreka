@@ -145,16 +145,16 @@ export function spaceReports({ openTask, openSource, openSpace, spaceName, isPro
       details,
       result.task && renderTaskRow(result.task, t("Repair", "Naprawa")),
       result.undone && renderTaskRow(result.undone, t("Undone", "Cofnięcie")),
-      !readOnly() && result.undo && button(t("Undo the repair", "Cofnij naprawę"), () => undoRepair(entry.id), "secondary report-hand-over"),
+      !readOnly() && result.undo && button(t("Undo the repair", "Cofnij naprawę"), () => undoRepair(entry.id, result.task.uid), "secondary report-hand-over"),
       hand);
   }
 
-  // An agent does it in a task of its own, which then stands with the report.
-  async function undoRepair(entryId) {
+  // An agent does it in a task of its own, which then stands with the report. It names the repair the person sees here.
+  async function undoRepair(entryId, task) {
     const myLife = lifetime, myRead = ++readVersion;
     loading = false;
     try {
-      const next = await request("frictionReports", { undo: entryId });
+      const next = await request("frictionReports", { undo: entryId, task });
       if (myLife !== lifetime || myRead !== readVersion) return;
       data = filterRemoved(next);
       flash(t("An agent will undo this repair. Later edits stay.", "Agent cofnie tę naprawę. Późniejsze edycje zostaną."));

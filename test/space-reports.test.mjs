@@ -362,7 +362,7 @@ test("a repair that agents made by themselves can be undone from its report", as
   await tick();
   page.reportsSection().querySelector(".report-hand-over").click();
   await tick();
-  assert.deepEqual({ ...h.asked.filter(([method]) => method === "frictionReports").at(-1)[1] }, { undo: "fr-1" });
+  assert.deepEqual({ ...h.asked.filter(([method]) => method === "frictionReports").at(-1)[1] }, { undo: "fr-1", task: "a1" });
   assert.match(page.reportsSection().textContent, /Still happens[^]*Undone.*plan#b2/);
   assert.equal(page.reportsSection().querySelector(".report-hand-over"), null);
   page.close();

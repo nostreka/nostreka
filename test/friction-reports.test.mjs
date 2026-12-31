@@ -1262,11 +1262,21 @@ test("a home repairs a small confirmed problem by itself, keeps that repair from
   assert.equal(refused.status, 409);
   assert.match(JSON.stringify(refused.data), /report_friction/);
   assert.equal((await create(other)).status, 200);
+  // Handing over a pull request makes no other task either, from the thread or its subagent, but the repair itself can take it.
+  const child = "child-" + randomUUID();
+  home.threads.home.push({ id: child, title: "Podagent", lineage: { parentThreadId: worker, relationshipToParent: "subagent" } });
+  home.list();
+  const count = async () => (await home.tasksApi("GET", "/api/v1/issues")).data.issues.length, before = await count();
+  await home.call("caretaker", { reviews: true }, open.id);
+  const hand = (threadId, more) => home.call("agentHandOverPull", { environmentId: "home", threadId, pull: "https://github.com/acme/app/pull/1", head: "a".repeat(40), ...more });
+  for (const threadId of [worker, child]) await assert.rejects(hand(threadId, { title: "Inna zmiana", ...(threadId === child && { parentThreadId: worker }) }), error => error.status === 409 && /report_friction/.test(error.message));
+  assert.equal(await count(), before);
+  assert.equal((await hand(worker, { task: "studio#" + task.ref })).task, "studio#" + task.ref);
   await home.tasksApi("POST", `${issues}/${task.ref}/actions/close`, { actor: "agent", reason: "done", message: "Odsyłacz prowadzi do właściwej procedury, sprawdzone.",
     evidence: [{ type: "test", command: "curl" }] }, worker);
 
   assert.equal((await result()).undo, true);
-  const { undone, groups } = await home.call("frictionReports", { undo: report }, open.id);
+  const { undone, groups } = await home.call("frictionReports", { undo: report, task: task.uid }, open.id);
   assert.equal(groups[0].entries[0].assessment.undone.ref, undone.ref);
   const { issue } = (await home.tasksApi("GET", `${issues}/${undone.ref}`)).data;
   assert.deepEqual([issue.title, issue.author, issue.metadata["nostreka.go"], issue.metadata["nostreka.involve"]], ["Cofnięcie naprawy: Stary odsyłacz", "owner", true, "trust"]);

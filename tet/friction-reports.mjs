@@ -753,9 +753,11 @@ export function createFrictionReports(db, { lib, sourceThread, kata = null, find
     return made && { task: visibleTask(made.taskUid, state), unread: !state.tasks.has(made.taskUid) };
   }
 
+  // The task shown as the repair of this problem: the one the result names, or the one made from it.
+  const repairTask = (matter, state) => matter.task ?? (matter.saved.verdict === "confirmed" ? repairOf(matter, state)?.task : null) ?? null;
   // The repair without the person's word that they can have undone, once it is finished.
   function undoable(matter, state) {
-    const task = matter.saved.verdict === "confirmed" && repairOf(matter, state)?.task;
+    const task = repairTask(matter, state);
     return task && state.tasks.get(task.uid).closedAs === "done" ? triesOf(matter.ids).find(made => made.kind && made.taskUid === task.uid && !made.undone) : undefined;
   }
 
@@ -766,11 +768,13 @@ export function createFrictionReports(db, { lib, sourceThread, kata = null, find
     const matter = matterOf(id, found);
     if (!matter) return null;
     const { latest, saved, same } = matter;
-    const task = matter.task ?? (saved.verdict === "confirmed" ? repairOf(matter, state)?.task : null);
-    const undone = saved.verdict === "confirmed" && !task && visibleTask(triesOf(matter.ids)[0]?.undoUid, state);
+    const shown = repairTask(matter, state), tries = triesOf(matter.ids);
+    const undone = visibleTask((shown ? tries.find(made => made.taskUid === shown.uid) : saved.verdict === "confirmed" ? tries[0] : null)?.undoUid, state);
+    // A result that named the repair no longer holds once it is undone. The problem is there again.
+    const task = undone ? null : shown;
     return {
       id: resultId(matter),
-      verdict: saved.verdict,
+      verdict: undone ? "confirmed" : saved.verdict,
       conclusion: saved.conclusion,
       ...(saved.evidence && { evidence: saved.evidence }),
       ...(saved.missing && { missing: saved.missing }),
@@ -988,14 +992,16 @@ export function createFrictionReports(db, { lib, sourceThread, kata = null, find
   }
 
   // The person has a repair undone that they never asked for. An agent does it, because only what the repair changed may go.
-  // The problem counts as unrepaired again. A second click, on any client, gets the same task.
-  async function undo(readerSpace, id, signal) {
+  // `uid` is the repair they saw, because
+  // another one can have followed since. The problem counts as unrepaired again. A second click, on any client, gets the same task.
+  async function undo(readerSpace, id, uid, signal) {
+    if (typeof uid !== "string" || !TASK_UID_RE.test(uid)) fail(400, "Name the repair to undo.");
     const state = await load(readerSpace, signal);
     const item = state.rows.find(({ row }) => row.id === id);
     if (!item || state.reader.archived) fail(404, "Report not found.");
     const matter = matterOf(id, assessed(state)), made = matter && undoable(matter, state);
-    if (!made) {
-      const undone = matter && visibleTask(triesOf(matter.ids)[0]?.undoUid, state);
+    if (made?.taskUid !== uid) {
+      const undone = matter && visibleTask(triesOf(matter.ids).find(row => row.taskUid === uid)?.undoUid, state);
       if (undone) return { project: undone.projectId, ref: undone.ref };
       if (state.tasksUnavailable) fail(503, "Tasks are unavailable.");
       fail(409, "This repair can no longer be undone here. Refresh the reports.");

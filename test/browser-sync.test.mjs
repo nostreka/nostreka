@@ -411,3 +411,46 @@ test("unchanged sidebar notifications leave remote tabs pending until the user r
   await a.tick();
   assert.equal(a.count(), 7);
 });
+
+// Two computers sent megabytes of history back and forth over a page that renamed itself after loading.
+test("a page title changed without a visit is sent once, not echoed between computers", async () => {
+  function computer(pages) {
+    const history = { insertMany: async added => {
+      for (const { url, title, visits } of added) {
+        const page = pages[url] ??= { visits: [] };
+        page.title = title;
+        page.visits.push(...visits.map(v => [v.date.getTime(), v.transition]));
+      }
+    } };
+    const places = runInNewContext(source("Places") + "\n({ mergePlaces, applyPlaces })",
+      { ...sharing, PlacesUtils: { bookmarks: {}, history } });
+    let base = structuredClone(pages);
+    return { pages, async sync(shared) {
+      const current = structuredClone(pages);
+      const merged = places.mergePlaces("history", base, current, shared.pages, new Set());
+      if (JSON.stringify(merged) !== JSON.stringify(shared.pages)) {
+        shared.pages = structuredClone(merged);
+        shared.writes++;
+      }
+      base = await places.applyPlaces("history", current, merged);
+    } };
+  }
+  const url = "https://example.org/";
+  const start = { [url]: { title: "Inbox", visits: [[1000, 1]] } };
+  const shared = { pages: structuredClone(start), writes: 0 };
+  const a = computer(structuredClone(start)), b = computer(structuredClone(start));
+  a.pages[url].title = "Inbox (1)";
+  for (let i = 0; i < 4; i++) {
+    await a.sync(shared);
+    await b.sync(shared);
+  }
+  assert.equal(shared.writes, 1);
+  assert.equal(shared.pages[url].title, "Inbox (1)");
+
+  // The next visit brings the title along.
+  a.pages[url].visits.push([2000, 1]);
+  await a.sync(shared);
+  await b.sync(shared);
+  assert.deepEqual(b.pages, a.pages);
+  assert.equal(shared.writes, 2);
+});

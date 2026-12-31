@@ -334,6 +334,11 @@ async function applyHistory(local, next) {
     if (visits.length) additions.push({
       url, title: page.title, visits: visits.map(([time, transition]) => ({ date: new Date(time), transition })),
     });
+    // Places takes a title only together with a visit. The baseline keeps the
+    // local one, or the next sync would send it back as an edit made here.
+    else if (baseline[url] && local[url] && page.title !== local[url].title) {
+      baseline[url] = { ...baseline[url], title: local[url].title };
+    }
   }
   for (let i = 0; i < additions.length; i += 250) await history.insertMany(additions.slice(i, i + 250));
   return baseline;

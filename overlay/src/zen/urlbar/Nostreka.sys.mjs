@@ -1995,14 +1995,6 @@ async function handle(entry, method, params, current = () => valid(entry)) {
       push(entry, { type: "state", state: await ready(entry) });
       return;
     }
-    case "checkProviders": case "previewFile": case "readThreadResource": case "inspectThread": case "changePermissions": case "devLink": case "editQueued": case "promoteQueued": case "resumeQueue": case "refreshPullRequests": case "retryFileDelivery": case "savedChunk": case "workDetail": case "waitingRequests":
-    case "spaceStorageStatus": case "setSpaceStorage": case "recreateSpaceFolder":
-    case "resolveIntegrationAction":
-    case "searchSettings": case "memoryPages": case "contactMemory": case "reminders": case "watches": case "changeReminder": case "quietHours": case "backgroundSettings": case "autonomySettings": case "tetModel":
-    case "backgroundCommand": case "threadCommand": case "retryMessage": case "rewindMessage": case "limitRecovery": case "skills": case "dictate":
-    case "stop": case "cancelQueued": case "retryTet": case "focusMessage": case "react": case "older": case "watch": case "pause":
-    case "resume": case "cancel": case "readNotification": case "helper": case "startWork":
-    case "steerWork": case "stopWork": case "editSpace": case "spaceDeletePreview": case "deleteSpace": case "createSpace":
     case "setThreadProject": {
       const result = await call(method, params);
       if (valid(entry) && !view.threadId && !view.originRef) {
@@ -2011,6 +2003,14 @@ async function handle(entry, method, params, current = () => valid(entry)) {
       }
       return result;
     }
+    case "checkProviders": case "previewFile": case "readThreadResource": case "inspectThread": case "changePermissions": case "devLink": case "editQueued": case "promoteQueued": case "resumeQueue": case "refreshPullRequests": case "retryFileDelivery": case "savedChunk": case "workDetail": case "waitingRequests":
+    case "spaceStorageStatus": case "setSpaceStorage": case "recreateSpaceFolder":
+    case "resolveIntegrationAction":
+    case "searchSettings": case "memoryPages": case "contactMemory": case "reminders": case "watches": case "changeReminder": case "quietHours": case "backgroundSettings": case "autonomySettings": case "tetModel":
+    case "backgroundCommand": case "threadCommand": case "retryMessage": case "rewindMessage": case "limitRecovery": case "skills": case "dictate":
+    case "stop": case "cancelQueued": case "retryTet": case "focusMessage": case "react": case "older": case "watch": case "pause":
+    case "resume": case "cancel": case "readNotification": case "helper": case "startWork":
+    case "steerWork": case "stopWork": case "editSpace": case "spaceDeletePreview": case "deleteSpace": case "createSpace":
     case "createProject": case "previewProjectMove":
     case "conversationLookup": case "threadFiles":
     case "previewMove": case "move": case "fileSearch": case "messageFiles": case "fileHistory": case "separateFile": case "mergeFiles": case "chooseFileVersion": case "restoreFileVersion": case "undoFileCorrection":

@@ -356,3 +356,31 @@ test("a page that reaches its work computer apart from Tet creates, reserves and
   await request("setThreadProject", { spaceId: "personal", ref, projectId: project.id });
   assert.deepEqual(stored(threadId), { spaceId: "personal", projectId: project.id });
 });
+
+// Catches a draft in the desktop browser that forgets its project after dictation, a list of skills or a change of computer.
+test("a new thread in the desktop browser keeps the chosen project until the person changes it", async () => {
+  const source = fs.readFileSync(new URL("../overlay/src/zen/urlbar/Nostreka.sys.mjs", import.meta.url), "utf8");
+  const tab = {}, home = { environmentId: "home" }, laptop = { environmentId: "laptop", account: "me" }, calls = [];
+  let saved;
+  const view = { id: "draft", environmentId: "home", spaceId: "garden", sealedDraft: "text" };
+  const win = { gBrowser: { selectedTab: tab } }, entry = { win, view, tab };
+  const handle = runInNewContext("(" + source.match(/^async function handle\([\s\S]*?^}/m)[0] + ")", {
+    panels: new Map(), closing: new Set(), catalog: { spaces: [{ id: "garden" }, { id: "work" }] },
+    ownerOf: () => home, valid: () => true, broker: async (_, { method }) => { calls.push(method); return {}; },
+    persist: ({ view: { spaceProjectId } }) => { saved = spaceProjectId; }, push() {}, ready: async () => ({}),
+    hostFor: () => laptop, canDraft: () => true, allHosts: () => [home, laptop], draft: () => ({ text: "text" }), spaceOf: v => v.spaceId,
+    projectFor: () => null, protectLocal: value => value, release() {}, remember: (_, next) => { saved = next.spaceProjectId; }, load() {},
+  });
+  await handle(entry, "setThreadProject", { projectId: "shed" });
+  for (const method of ["skills", "dictate", "checkProviders", "createProject"]) await handle(entry, method, {});
+  assert.deepEqual([view.spaceProjectId, saved], ["shed", "shed"]);
+  assert.deepEqual(calls, ["setThreadProject", "skills", "dictate", "checkProviders", "createProject"]);
+  await handle(entry, "switchComputer", { environmentId: "laptop" });
+  assert.equal(saved, "shed");
+  await handle(entry, "setThreadProject", { projectId: null });
+  assert.deepEqual([view.spaceProjectId, saved], [undefined, undefined]);
+  // A project belongs to one Space.
+  await handle(entry, "setThreadProject", { projectId: "shed" });
+  await handle(entry, "switchSpace", { spaceId: "work" });
+  assert.deepEqual([view.spaceId, view.spaceProjectId, saved], ["work", undefined, undefined]);
+});

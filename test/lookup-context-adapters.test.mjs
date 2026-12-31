@@ -129,6 +129,11 @@ test("MCP lookup_context forwards trusted caller metadata, refuses non-owner tur
     SESZAT_PARENT_THREAD_ID: "thread-parent",
   });
   const toolInfo = (await ownerClient.listTools()).tools.find(tool => tool.name === "lookup_context");
+  const tet = tools.find(tool => tool.name === "lookup_context");
+  assert.equal(toolInfo?.description, tet.description);
+  assert.match(tet.description, /exceptions/);
+  assert.match(tet.description, /scope\.projects.*scope\.documents.*add a query/);
+  assert.match(tet.description, /off.*search.*no query or ids/);
   assert.equal(toolInfo?.annotations?.readOnlyHint, true);
 
   const args = {
@@ -198,7 +203,7 @@ test("MCP lookup_context forwards trusted caller metadata, refuses non-owner tur
 });
 
 function makeTetHarness(db, { call = () => ({}), threadMessages = [] } = {}) {
-  let invoke;
+  let invoke, registration;
   const sends = [];
   const messages = new Map();
   const threads = new Map();
@@ -213,7 +218,8 @@ function makeTetHarness(db, { call = () => ({}), threadMessages = [] } = {}) {
     config: { environment: { capabilities: { threadModelRouting: true, ephemeralGeneration: true } } },
     client: {
       applicationAgents: {
-        register(_options, cb) {
+        register(options, cb) {
+          registration = options;
           invoke = cb;
           return { bind() {}, close() {}, startEventTurn() {}, say() {} };
         },
@@ -270,6 +276,7 @@ function makeTetHarness(db, { call = () => ({}), threadMessages = [] } = {}) {
   agent.attach({ feeds: [], list: async () => [], updateWake: async () => new Date(now() + 60_000).toISOString() });
   return {
     lib, conversation, agent, sends, guestMessageIds,
+    get registration() { return registration; },
     invoke: event => invoke(event),
   };
 }
@@ -332,6 +339,8 @@ test("Tet lookup_context is owner-only, un-truncated, and isolates warm sessions
   // 1. Owner turn can call lookup_context and gets the full un-truncated paginated result.
   const owner1 = await submitTurn("personal", "Check workspace rules", true);
   await owner1.use("seszat_turn_context", { sessionState: "fresh" });
+  assert.match(h.registration.instructions, /lookup_context.*before.*product behavior/);
+  assert.ok(h.registration.tools.some(tool => tool.name === "lookup_context"));
   const reqArgs = { scope: { space: projectSpace.id, projects: ["alpha"] }, query: "rules", cursor: "c1" };
   const result = await owner1.use("lookup_context", reqArgs);
   assert.equal(result.decisions[0].text, bigBody);

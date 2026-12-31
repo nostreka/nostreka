@@ -156,6 +156,38 @@ test("Tet and a paired thread read the same current context, and lose it on a mo
   assert.equal((await agent({ scope: { space: space.id } })).index.total, 1);
 });
 
+test("both callers can follow a preview exception beyond the first hits and refresh it before acting", async t => {
+  const { own } = await openHome(t, 1);
+  const space = kata(1);
+  const { threadId } = await own("reserve", space, { environmentId: "paired" });
+  const scope = { projects: ["p1"] };
+  const write = (hours, baseRevisionId = null) => own("spaceFilesWrite", space, { path: "decisions.md", baseRevisionId,
+    text: ["**Preview access.** Only invited readers can view a preview.", "**Preview size.** Small preview.",
+      "**Preview color.** Blue preview.", `**Link lifetime.** Expires ${hours} hours after creation.`,
+      "## Drafts\n\n**Preview forever.** Never expires."].join("\n\n") });
+  const book = await write(24);
+  const callers = [args => own("agentLookupContext", space, { scope, ...args }),
+    args => own("agentLookupContext", "personal", { scope, environmentId: "paired", threadId, ...args })];
+  const lookup = async (read, hours) => {
+    const result = await read({ query: "preview" });
+    assert.equal(result.index.total, 4);
+    assert.equal(result.decisions.length, 3);
+    assert.ok(result.decisions.some(row => row.text.includes("invited readers")));
+    assert.doesNotMatch(JSON.stringify(result), /forever|Never expires|after creation/);
+    const id = result.index.sources.flatMap(source => source.entries).find(row => row.title.includes("Link lifetime")).id;
+    const opened = await read({ ids: [id] });
+    assert.ok(opened.decisions[0].text.includes(`${hours} hours after creation`));
+    return id;
+  };
+  const ids = [];
+  for (const read of callers) ids.push(await lookup(read, 24));
+  await write(12, book.revisionId);
+  for (const [i, read] of callers.entries()) {
+    assert.equal((await read({ ids: [ids[i]] })).status, "stale");
+    await lookup(read, 12);
+  }
+});
+
 // Catches a citation that shows another version or entry than the one read, or outlives access to it.
 test("a cited entry opens in the version that was read, says when it is old, and follows its document", { timeout: 15000 }, async t => {
   const { own, home } = await openHome(t, 1);

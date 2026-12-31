@@ -16,7 +16,7 @@ const elsewhere = { review: false, status: "already-handed-over", next: "This pu
 const manual = { review: false, next: "Nobody reviews pull requests here by itself. Where the change deserves it " +
   "or the project asks for it, have a fresh subagent review it first. Then go on with this project's own way of delivery." };
 
-export function createPullHandovers(db, { kata, getSpace, findProject, discoverProjects, care, automatic = () => false, reported = () => false, enrolled = () => false, now = Date.now }) {
+export function createPullHandovers(db, { kata, getSpace, findProject, discoverProjects, care, checkNewTask = () => {}, automatic = () => false, reported = () => false, enrolled = () => false, now = Date.now }) {
   db.exec("CREATE TABLE IF NOT EXISTS tet_pull_handovers (id TEXT PRIMARY KEY, data TEXT NOT NULL)");
   const sql = db.createTagStore();
   const read = id => JSON.parse(sql.get`SELECT data FROM tet_pull_handovers WHERE id=${id}`?.data ?? "null");
@@ -305,6 +305,7 @@ export function createPullHandovers(db, { kata, getSpace, findProject, discoverP
       ref = op.tasks[0].ref;
     } else {
       if (typeof title !== "string" || !title.trim()) fail(400, "Name the task, or give a title that says in one sentence what changes for people.");
+      checkNewTask({ environmentId, threadId, parentThreadId });
       let projectId = await kata.projectOf(parsed.repository, signal);
       if (!projectId) {
         projectId = await kata.createProject(parsed.repository, signal);

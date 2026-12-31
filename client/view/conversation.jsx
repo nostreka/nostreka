@@ -6,7 +6,7 @@ import { ArrowDown, ArrowLeft, ChevronDown, Ellipsis, Eye, Files, Folder, Layers
 import { makeWorkspaceFileDropHandlers } from "../t3/workspaceFileDrop";
 import { useTimelineFollow } from "../t3/useTimelineFollow";
 import { date, flash, hostError, report, request, run, sendLater, t } from "./ui.js";
-import { chooseThreadProject, currentSpace, notifications, onlySpaces } from "./spaces.js";
+import { chooseThreadProject, currentSpace, notifications, onlySpaces, threadProject } from "./spaces.js";
 import { spaceLabel } from "./integration.js";
 import { withGuidance } from "./guidance-data.js";
 import { BackgroundCommands } from "./background-commands.jsx";
@@ -19,7 +19,7 @@ import { connectProvider, menu, providers, work } from "./actions.js";
 import { withAnswerLabels } from "./history.js";
 import { arrive, askedCard, askedRequest, firstFocus, followPage, hear, keyOf, look, pageTab } from "./pages.js";
 import { conversationContent, foldWork, followTab, helperAuthors, switchView, withHandBacks, withWorkLog } from "./details.js";
-import { forgetLost, inLibrary, linkedFile, withCurrentVersions } from "./file-links.js";
+import { forgetLost, inLibrary, linkedFile, threadFiles, withCurrentVersions } from "./file-links.js";
 import { openReference, PartialJobs, Record, Tool, useGrace } from "./controls.jsx";
 import { MessagesTimeline, keyExtractor as rowKey } from "../t3/MessagesTimeline.jsx";
 import { TimelineMinimap } from "../t3/TimelineMinimap.jsx";
@@ -69,8 +69,7 @@ function Header({ state, details, select, canDetail, preview, toggle, focus, pan
     details && state.readOnly && state.model,
     state.archived && t("Archived", "Archiwum")].filter(Boolean).join(" · ");
   const space = !tet && state.threadId && (state.libraryAvailable || !!state.spaceMove) && currentSpace(state);
-  const assignedProject = !tet && state.projectsVersion === 1 && space && state.spaceProjectId
-    ? state.spaces?.find(s => s.id === state.spaceProjectId && s.parentId === space.id) : null;
+  const assignedProject = space && threadProject(state);
   // Beside no other Space it is named only on a narrow page, like on the phone.
   const lone = !!space && !space.archived && onlySpaces(state.spaceMove?.spaces ?? state.spaces).filter(s => !s.archived).length < 2;
   const busy = state.running || state.requests.length > 0;
@@ -124,7 +123,7 @@ function Header({ state, details, select, canDetail, preview, toggle, focus, pan
         </button>}
         {!lost && (space || (tet && state.libraryAvailable)) && !tetPopover && <button className="thread-files" title={t("Files of this Space", "Pliki tego Space")}
           aria-label={t("Files", "Pliki")} disabled={offline || state.homeOffline}
-          onClick={e => run(e.currentTarget, () => request("openSpace", { spaceId: tet ? state.spaceId : space.id, show: { tab: "files" } }))}>
+          onClick={e => run(e.currentTarget, () => request("openSpace", { spaceId: tet ? state.spaceId : space.id, show: { tab: "files", thread: threadFiles(state) } }))}>
           <Files /><span>{t("Files", "Pliki")}</span>
         </button>}
         {!lost && !tet && details && !recordKind && (!web || state.threadId || state.projectId) && (!state.readOnly || state.projectId) &&
@@ -635,6 +634,7 @@ function Conversation({ ref, state }) {
       else if (!container.current.querySelector("footer .answering")) composer.current?.focus();
     },
     draft(next) { composer.current?.replace(next); },
+    attachRevision(selection) { return composer.current?.attachRevision(selection) ?? false; },
     comment,
     flushDraft() { composer.current?.flushDraft(); },
     draftStatus() { return recipient ? null : composer.current?.draftStatus(); },

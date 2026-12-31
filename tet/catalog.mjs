@@ -93,9 +93,9 @@ export function createCatalog(lib, hosts, readers = hosts, matterSpace = () => n
   }
 
   function library(spaceId) {
-    const history = lib.versionHistory(spaceId);
+    const history = lib.versionHistory(spaceId), projects = readStored ? lib.deliveredProjects() : new Map();
     return lib.items(spaceId).map(row => ({
-      ...saved(row), versions: history.get(row.id).map(({ revisionId, name, createdAt, version }) =>
+      ...saved(row), ...(projects.has(row.id) && { projectIds: projects.get(row.id) }), versions: history.get(row.id).map(({ revisionId, name, createdAt, version }) =>
         ({ id: revisionId, name, createdAt, ...(version && { version }) })),
     }));
   }

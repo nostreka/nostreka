@@ -109,10 +109,11 @@ async function startHome(t, existing = null) {
     req.end(JSON.stringify({ method, spaceId, params }));
   });
   const { url: tasksUrl, token: tasksToken } = JSON.parse(readFileSync(descriptor, "utf8"));
-  const tasksApi = async (method, path, body) => {
+  const tasksApi = async (method, path, body, threadId) => {
     const res = await fetch(tasksUrl + path, {
       method,
       headers: {
+        ...(threadId && { "x-seszat-thread-id": threadId }),
         authorization: "Bearer " + tasksToken,
         ...(body !== undefined && { "content-type": "application/json" }),
       },
@@ -1227,6 +1228,58 @@ test("the person hands a confirmed problem over once, only to a project that see
   await move(moving.threadId, open.id, secret.id);
   await assert.rejects(make(moving, tools), refused(404));
   assert.equal(await count(), 6);
+});
+
+test("a home repairs a small confirmed problem by itself, keeps that repair from making tasks and lets the person undo it", { timeout: 60_000 }, async t => {
+  const home = await startHome(t);
+  const open = await home.call("createSpace", { name: "Open" });
+  const { data: { project } } = await home.tasksApi("POST", "/api/v1/projects", { name: "studio", actor: "agent" });
+  const studio = "kata-" + project.uid.toLowerCase(), issues = `/api/v1/projects/${project.id}/issues`;
+  while (!(await home.call("agentListSpaces")).spaces.some(row => row.id === studio)) await delay(50);
+  await home.call("editSpace", { id: studio, parentId: open.id });
+  const thread = async () => {
+    const { threadId } = await home.call("reserve", { environmentId: "home" }, open.id);
+    home.threads.home.push({ id: threadId, title: "Wątek" });
+    home.list();
+    return threadId;
+  };
+  const caller = async () => ({ environmentId: "home", threadId: await thread() });
+  const { id: report } = await home.call("recordFrictionReport", { ...await caller(), symptom: "Stary odsyłacz", impact: "Agent błądzi" });
+  await home.call("agentAssessReport", { ...await caller(), report, verdict: "confirmed", conclusion: "Nie działa", evidence: "404", proposal: "Popraw", repair: "link", project: "studio" });
+  const result = async () => (await home.call("frictionReports", {}, open.id)).groups[0].entries[0].assessment;
+  assert.equal((await result()).task, undefined);
+  await home.call("caretaker", { mode: "act" }, open.id);
+  while (!(await result()).task) await delay(50);
+  const { task } = await result();
+
+  // The caretaker's thread that took it up can close it, but starts nothing else.
+  const worker = await thread(), other = await thread();
+  using db = new DatabaseSync(join(home.dir, "tet.sqlite"), { timeout: 5000 });
+  db.prepare("INSERT INTO tet_care_threads (environmentId,threadId,wrote) VALUES ('home',?,?)").run(worker, Date.now());
+  db.prepare("INSERT INTO tet_task_claims VALUES (?,'home',?)").run(task.uid, worker);
+  const create = threadId => home.tasksApi("POST", issues, { title: "Kolejne", actor: "agent", metadata: { "nostreka.source": "none" } }, threadId);
+  const refused = await create(worker);
+  assert.equal(refused.status, 409);
+  assert.match(JSON.stringify(refused.data), /report_friction/);
+  assert.equal((await create(other)).status, 200);
+  // Handing over a pull request makes no other task either, from the thread or its subagent, but the repair itself can take it.
+  const child = "child-" + randomUUID();
+  home.threads.home.push({ id: child, title: "Podagent", lineage: { parentThreadId: worker, relationshipToParent: "subagent" } });
+  home.list();
+  const count = async () => (await home.tasksApi("GET", "/api/v1/issues")).data.issues.length, before = await count();
+  await home.call("caretaker", { reviews: true }, open.id);
+  const hand = (threadId, more) => home.call("agentHandOverPull", { environmentId: "home", threadId, pull: "https://github.com/acme/app/pull/1", head: "a".repeat(40), ...more });
+  for (const threadId of [worker, child]) await assert.rejects(hand(threadId, { title: "Inna zmiana", ...(threadId === child && { parentThreadId: worker }) }), error => error.status === 409 && /report_friction/.test(error.message));
+  assert.equal(await count(), before);
+  assert.equal((await hand(worker, { task: "studio#" + task.ref })).task, "studio#" + task.ref);
+  await home.tasksApi("POST", `${issues}/${task.ref}/actions/close`, { actor: "agent", reason: "done", message: "Odsyłacz prowadzi do właściwej procedury, sprawdzone.",
+    evidence: [{ type: "test", command: "curl" }] }, worker);
+
+  assert.equal((await result()).undo, true);
+  const { undone, groups } = await home.call("frictionReports", { undo: report, task: task.uid }, open.id);
+  assert.equal(groups[0].entries[0].assessment.undone.ref, undone.ref);
+  const { issue } = (await home.tasksApi("GET", `${issues}/${undone.ref}`)).data;
+  assert.deepEqual([issue.title, issue.author, issue.metadata["nostreka.go"], issue.metadata["nostreka.involve"]], ["Cofnięcie naprawy: Stary odsyłacz", "owner", true, "trust"]);
 });
 
 test("serious friction reports for the daily report deduplicate matters, filter by window and enforce viewer visibility", async t => {

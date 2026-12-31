@@ -39,6 +39,10 @@ export const canSave = ({ missing, fileRef }) => !missing && !["pending", "faile
 // The library keeps a confirmed version, whatever happens to the computer it came from.
 export const inLibrary = ({ fileRef }) => fileRef?.delivery === "confirmed";
 
+// The versions this conversation delivered or received, for a search in it alone.
+export const threadFiles = ({ threadId, environmentId, messages, hasOlder, recordKind }) => threadId && !recordKind ? { environmentId, threadId, more: !!hasOlder,
+  revisionIds: [...new Set(messages.flatMap(message => message.files ?? []).filter(inLibrary).map(file => file.fileRef.revisionId))].slice(-100) } : undefined;
+
 // Versions that answered "gone", so that nothing around them still promises or offers the file.
 const lost = new Set(), watchers = new Set();
 // Every message with the same library version shares its fate.

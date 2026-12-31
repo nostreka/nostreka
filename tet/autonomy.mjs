@@ -79,7 +79,7 @@ export const questions = reasons => `${standards}\n\nSet \`decide\` only with on
 const guide = (level, items = {}) => {
   const values = { ...levels[level], ...items };
   const asks = [values.configuration, values.access, values.details].includes("ask") || values.repair !== "rollback";
-  return { lines: linesOf(level, values), acceptsAll: values.acceptance === "all", reasons: Object.keys(why).filter(key => asks || key !== "level") };
+  return { lines: linesOf(level, values), acceptsAll: values.acceptance === "all", repairs: values.repair !== "wait", reasons: Object.keys(why).filter(key => asks || key !== "level") };
 };
 export const balanced = guide("balanced");
 

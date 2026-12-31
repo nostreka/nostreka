@@ -96,8 +96,7 @@ export function createLibraryTrash(db, { lib, onStorage }) {
 
   // A waiting delivery that goes with its conversation. Its attachment counts as deleted too, or a later import of it
   // under another operation would bring the file back.
-  function drop({ key, attachmentId, input }) {
-    sql.run`UPDATE lib_deliveries SET state='cancelled' WHERE key=${key}`;
+  function hideAttachment({ key, attachmentId, input }) {
     if (attachmentId) lib.hideFile({ environmentId: JSON.parse(key)[0], attachmentId, sha256: JSON.parse(input).sha256 });
   }
 
@@ -125,7 +124,10 @@ export function createLibraryTrash(db, { lib, onStorage }) {
       const take = entry => {
         discard(entry);
         // Its own unfinished changes go with it, so their computers drop the copies.
-        for (const row of changes(entry.id)) if (row.root === root) drop(row);
+        for (const row of changes(entry.id)) if (row.root === root) {
+          hideAttachment(row);
+          sql.run`UPDATE lib_deliveries SET state='cancelled' WHERE key=${row.key}`;
+        }
         deleted++;
       };
       for (const { id, revisionId, spaceId } of files) {
@@ -139,7 +141,9 @@ export function createLibraryTrash(db, { lib, onStorage }) {
         if (!row || shared || row.spaceId !== home) continue;
         if (row.state === "pending") {
           if (JSON.parse(row.input).itemId) continue;
-          drop(row);
+          hideAttachment(row);
+          // The sender may still hold the only copy. Finish the upload straight into the trash.
+          sql.run`UPDATE lib_deliveries SET input=json_set(input, '$.trashOnArrival', 1) WHERE key=${delivery}`;
           deleted++;
         } else if (row.state !== "confirmed" || find(row.itemId)) deleted++;
         else {
@@ -152,5 +156,5 @@ export function createLibraryTrash(db, { lib, onStorage }) {
     });
   }
 
-  return { find, remove, list, restore, purge, sweep, used, threadFiles, deleteThreadFiles };
+  return { find, discard, remove, list, restore, purge, sweep, used, threadFiles, deleteThreadFiles };
 }

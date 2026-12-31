@@ -32,8 +32,9 @@ import { createDynamicHelpers } from "./dynamic-helpers.mjs";
 import { createContactReader } from "./contact.mjs";
 import { createConversations, memoryContext } from "./conversations.mjs";
 import { watchRepositories } from "../connect/thread-repositories.mjs";
+import { canRetryJob, retryJobDelivery } from "./retry-delivery.mjs";
 import { presentJobResult } from "./jobs.mjs";
-import { catalogRef, fileRefVersion, legacyRef } from "../shared/file-ref.mjs";
+import { catalogRef, fileRefVersion, legacyRef, retryable } from "../shared/file-ref.mjs";
 import { parallel } from "../shared/parallel.mjs";
 import { changedParts } from "../shared/parts.mjs";
 import { heldProjects } from "../shared/spaces.mjs";
@@ -700,7 +701,7 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
 
   const handovers = assistant.kata && createPullHandovers(db, {
     kata: assistant.kata, getSpace: lib.space, now: config.now, discoverProjects,
-    care: space => caretaker.read(space), findProject: (caller, name) => findAgentSpace(caller, name, row => row.kataProject),
+    care: space => caretaker.read(space), checkNewTask: from => checkNewTask(from), findProject: (caller, name) => findAgentSpace(caller, name, row => row.kataProject),
     reported: project => reported(project), automatic: op => grants.automatic(op), enrolled: (...args) => grants.enrolled(...args),
   });
   const documentLinks = createDocumentLinks(db, {
@@ -742,6 +743,7 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
     handovers, problems: signal => delivery.problems(signal),
     callbacks: signal => delivery.callbacks(signal), acknowledge: id => delivery.acknowledge(id),
     reports: (space, signal) => frictionReports.nextBatch(space, signal),
+    repairs: (space, signal) => frictionReports.repairAlone(space, signal),
     kata: assistant.kata, readers, projectsIn, changed, result: (s, job, signal) => assistant.jobResult(s, job, signal, { inputsOnly: true }), taskHost: () => work.taskHost(), now: config.now,
     spaces: () => granted(home) ? lib.spaces().filter(row => !row.archived && !row.kataProject) : [],
     autonomy: assistant.autonomy.inSpace, reported,
@@ -794,10 +796,20 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
     if (caretaker && space && !space.archived && caretaker.read(space).mode !== "off") return assistant.autonomy.inSpace(space.id).reasons;
   }
 
+  // A repair that comes from a report leads to no further tasks. A subagent works on the task of its main thread. Once the
+  // person writes in that thread, they lead what comes of it.
+  function checkNewTask({ environmentId, threadId, parentThreadId }) {
+    if (!threadId) return;
+    const main = sourceThread(readers, liveRef(environmentId, threadId)) ?? { environmentId, threadId: parentThreadId || threadId };
+    if (caretaker?.owns(main.threadId) && frictionReports.endsHere([...origin.tasksOf(main.environmentId, main.threadId).all]))
+      fail(409, "Nothing was saved. This repair comes from a report and leads to no further tasks. Note what you found with `report_friction` and finish the task you have. Name that task when you hand over a pull request.");
+  }
+
   async function checkTaskWrite(write, signal) {
     const threadId = write.headers["x-seszat-thread-id"];
     const { environmentId } = write;
     await meetThread({ environmentId, threadId });
+    if (write.method === "POST" && /^\/api\/v1\/projects\/\d+\/issues$/.test(write.pathname)) checkNewTask({ environmentId, threadId });
     const body = await documentLinks.taskWrite(write, signal);
     // Resolve the parent first so a new part inherits the conversation of its case.
     const grouped = await origin.apply({ ...write, body: body ?? write.body }, signal);
@@ -1941,6 +1953,14 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
           onChanged();
           return { ...removed, ...await frictionReports.list(reader, signal) };
         }
+        if (p.undo !== undefined) {
+          const undone = await frictionReports.undo(reader, p.undo, p.task, signal);
+          projectEdits++;
+          changed();
+          void discoverProjects();
+          void caretaker?.check();
+          return { undone, ...await frictionReports.list(reader, signal) };
+        }
         return frictionReports.list(reader, signal);
       }
       // Where Nostreka may act on pull requests for the person. Only they decide it, so agents have no tool for it.
@@ -2027,21 +2047,39 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
         if (kind !== "tet") requireWorker(contactOnly);
         return prepare ? conversation.prepare(s, { ...p, ...(requestedProjectId && { projectId: requestedProjectId }) }) : conversation.outcome(s, p, signal);
       }
+      case "retryFileDelivery": {
+        const { ref } = p;
+        available(home.ready && ref?.source === "seszat" && conversation.isContact(ref) &&
+          typeof ref.messageId === "string" && !!ref.messageId && typeof ref.fileId === "string" && !!ref.fileId);
+        try {
+          if (!ref.fileId.startsWith("job-")) return await readContact(method, space, p, signal);
+          const { matters } = assistant.background.contactWork(visibleMatter);
+          const result = available(await retryJobDelivery({ home, work, conversation, deliveries }, matters, p, signal));
+          if (result.ok !== true) fail(502, "The work host did not confirm the retry.");
+          return { ok: true };
+        } finally { changed(); }
+      }
       case "contactWork": {
         const { targetThreadId, eventIds } = p;
         const ref = available(conversation.contact());
         available(home.ready && ref.threadId === targetThreadId && Array.isArray(eventIds));
-        const work = assistant.background.contactWork(visibleMatter);
+        const cards = assistant.background.contactWork(visibleMatter);
         // Resolve files only for results the home made visible, never for a client-supplied matter ID.
         const legacy = eventIds.filter(id => typeof id === "string" && !id.startsWith("matter/"));
-        const results = work.matters.flatMap(m => [m, ...(m.replies ?? [])]).filter(item => item.result);
+        const results = cards.matters.flatMap(m => [m, ...(m.replies ?? [])]).filter(item => item.result);
         const files = Map.groupBy(conversation.jobFiles(targetThreadId, results.map(item => item.result)), f => f.eventId);
-        for (const matter of work.matters) {
+        for (const matter of cards.matters) {
           for (const item of [matter, ...(matter.replies ?? [])]) {
-            if (item.result) presentJobResult(item, matter, files.get(item.result) ?? [], deliveries);
+            if (!item.result) continue;
+            presentJobResult(item, matter, files.get(item.result) ?? [], deliveries);
+            for (const file of item.files) {
+              if (!retryable(file) || !canRetryJob(home, work, matter.thread)) continue;
+              file.canRetryDelivery = true;
+              file.ref = { ...ref, messageId: item.result, fileId: file.id, spaceId: matter.spaceId };
+            }
           }
         }
-        return { ...work, files: conversation.jobFiles(targetThreadId, legacy, s) };
+        return { ...cards, files: conversation.jobFiles(targetThreadId, legacy, s) };
       }
       case "contact": case "contactFile": case "contactSearch": case "stopTet": return readContact(method, space, p, signal);
       case "finishHandoff": {
@@ -2110,8 +2148,8 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
           return [{ spaceId, issue: ref, title: shown(spaceId) ? title : undefined, ...(threadIds && { threadIds }),
             ...(closed && { closed }), ...(accept && { accept }) }];
         };
-        return changedParts({ owner, homeEnvironmentId: contactId, tetOnly: contactOnly, postCheckpoints: true, tetQuestions: true, continuationsFollow: true, fileRefVersion,
-          ...(deliveries && { fileDeliveryVersion: 1 }), ...(projectsEnabled && { projectsVersion: 1 }), spaces, handoffs, assignments, history, files,
+        return changedParts({ owner, homeEnvironmentId: contactId, tetOnly: contactOnly, postCheckpoints: true, tetQuestions: true, continuationsFollow: true, fileRefVersion, fileSearchVersion: 1,
+          ...(deliveries && { fileDeliveryVersion: 1, savedChunkVersion: 1 }), ...(projectsEnabled && { projectsVersion: 1 }), spaces, handoffs, assignments, history, files,
           defaultStorageHostId: lib.spaceFiles?.getDefaultBinding().storageHostId,
           canManageStorage: ownerRequest, guidanceSync: ownerRequest && work.syncOptions()
             ? { ...work.syncOptions(), synced: assistant.hostSyncs() } : undefined,
@@ -2182,7 +2220,8 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
       }
       case "askMemory": return memoryContext(await memory.ask(s, p.question, { thread: p.thread, visibleThreads: p.visibleThreads, signal }));
       case "fileSearch": {
-        const visible = ref => ref.source !== "seszat" || (ownerRequest && (!p.visibleThreads ||
+        // A device lists the threads it can open. Tet's own conversation comes with the home.
+        const visible = ref => ref.source !== "seszat" || (ownerRequest && (!p.visibleThreads || conversation.isContact(ref) ||
           p.visibleThreads.some(row => row.environmentId === ref.environmentId && row.threadId === ref.threadId)));
         const scope = fileScope(() => lib.spaces().find(row => row.id === s), p, visible);
         return searchFiles(scope, { ...p, thread: p.thread && { environmentId: homeEnvironmentId, ...p.thread } }, signal);
@@ -2198,6 +2237,7 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
       }
       case "library": return catalog.library(s);
       case "openFile": return catalog.file(s, p.ref);
+      case "savedChunk": return available(deliveries).savedChunk(s, p);
       case "openSaved": return catalog.document(s, p.id, p.versionId);
       case "createSpace": return modified(await createSpace(p));
       case "createProject": return modified(await createProject(s, p, signal));

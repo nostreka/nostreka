@@ -9,7 +9,7 @@ import { deflateRawSync, gunzipSync, gzipSync, inflateRawSync } from "node:zlib"
 import {
   ORCHESTRATION_PROTOCOL_HEADER, ORCHESTRATION_PROTOCOL_VERSION, PROVIDER_SEND_TURN_MAX_FILE_BYTES as maxFile, SOURCE_CONTROL_MEDIA_ASSET,
 } from "@seszat/contracts";
-import { spaceFileMethods, tetRequest } from "../client/home.mjs";
+import { deliveredFileMethods, spaceFileMethods, tetRequest } from "../client/home.mjs";
 import { loadSample, readHostLoad } from "../client/inspection.mjs";
 import { hostDictation, maxRecording } from "./dictation.mjs";
 import { deviceScreenshot, mediaSocket, openMedia } from "./media.mjs";
@@ -206,12 +206,11 @@ const homeMethods = new Set([
   ...spaceFileMethods,
   "identity", "changes", "catalog", "panel", "projectTasks", "projectDocuments", "spaceTasks", "spaceDocuments", "spaceTopics", "editSpaceTopics", "spaceDecisions", "documentDecisions", "resolveTaskProposal", "resolveTask",
   "documentLinks", "citedSource", "taskBoard", "createTask", "changeTasks", "answerTask", "caretaker", "delivery", "frictionReports",
-  "history", "search", "similarThreads", "reference", "library", "openFile", "openSaved",
+  "history", "search", "similarThreads", "reference", "library", "openFile", "openSaved", "savedChunk",
   "conversationLookup", "createSpace", "createProject", "setThreadProject", "previewProjectMove", "editSpace", "spaceDeletePreview", "deleteSpace", "previewMove", "move", "moveSaved", "saveFile", "saveNote", "undoSave",
-  "fileSearch", "fileHistory", "separateFile", "mergeFiles", "chooseFileVersion", "restoreFileVersion", "undoFileCorrection",
-  "threadFiles", "deleteThreadFiles", "deletedFiles", "deleteFile", "restoreFile", "purgeFile",
+  "fileSearch", ...deliveredFileMethods, "threadFiles", "deleteThreadFiles",
   "spaceStorageBindings", "spaceStorageStatus", "setSpaceStorage", "recreateSpaceFolder",
-  "contact", "contactReference", "contactSearch", "contactFile", "searchSettings", "memoryPages", "contactMemory", "resolveGuidanceProposal", "contactWork", "writeMatter",
+  "contact", "contactReference", "contactSearch", "contactFile", "searchSettings", "memoryPages", "contactMemory", "resolveGuidanceProposal", "contactWork", "retryFileDelivery", "writeMatter",
   "integrations", "resolveIntegrationAction",
   "reminders", "watches", "changeReminder", "quietHours", "backgroundSettings", "autonomySettings", "tetModel", "readNotification", "pause", "resume", "cancel", "watch", "helper",
   "reserve", "finishHandoff", "preparePost", "postOutcome", "sendTet", "respondTet", "stopTet", "cancelQueuedTet",
@@ -235,7 +234,7 @@ export function homeGrant(tet, native = false, guidance) {
     if (guidance && !homeMethods.has(method) && !routing) return guidance({ method, spaceId, params }, signal);
     // The owner decides where a thread belongs from any device. Nothing else here may name a live thread.
     const moving = ["previewMove", "move"].includes(method) && params.ref?.source === "seszat";
-    const lookup = ["conversationLookup", "threadFiles", "deleteThreadFiles"].includes(method) && params.ref?.source === "seszat";
+    const lookup = ["conversationLookup", "threadFiles", "deleteThreadFiles", "retryFileDelivery"].includes(method) && params.ref?.source === "seszat";
     const projectAssign = method === "setThreadProject" && params.ref?.source === "seszat";
     if ((!homeMethods.has(method) && !routing) ||
         (method !== "contactReference" && !moving && !lookup && !projectAssign && params.ref?.source === "seszat") ||

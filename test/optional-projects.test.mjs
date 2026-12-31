@@ -132,7 +132,8 @@ test("moving threads and projects across Spaces with different visibility previe
 
   // Reassign a manually placed thread in hidden and preview moving the project from hidden -> visible.
   const tStay = thread("t-stay");
-  lib.assign(tStay, hidden.id, proj.id);
+  lib.assign(tStay, hidden.id);
+  lib.setThreadProject(tStay, proj.id);
   const projPreview = catalog.previewProjectMove(proj.id, visible.id);
   assert.ok(projPreview.readers.includes("Personal"));
   assert.equal(projPreview.detachedThreads, 1);
@@ -142,6 +143,21 @@ test("moving threads and projects across Spaces with different visibility previe
   lib.updateSpace(proj.id, { parentId: visible.id });
   assert.equal(lib.spaceOf(tStay), hidden.id);
   assert.equal(lib.projectOf(tStay), null);
+
+  // Where only the new Space itself could read them, the threads started in the project follow it. One taken out of it stays,
+  // and so does one that the person put into the project later.
+  const open = lib.createProject({ name: "Ogród", parentId: visible.id });
+  const tFollow = thread("t-follow"), tLeft = thread("t-left"), tLater = thread("t-later");
+  lib.assign(tFollow, visible.id, open.id);
+  lib.assign(tLeft, visible.id, open.id);
+  lib.setThreadProject(tLeft, null);
+  lib.assign(tLater, visible.id);
+  lib.setThreadProject(tLater, open.id);
+  const openPreview = catalog.previewProjectMove(open.id, hidden.id);
+  assert.deepEqual([openPreview.movingThreads, openPreview.detachedThreads, openPreview.readers], [1, 1, ["Prywatne"]]);
+  lib.updateSpace(open.id, { parentId: hidden.id });
+  assert.deepEqual([tFollow, tLeft, tLater].map(ref => [lib.spaceOf(ref), lib.projectOf(ref)]),
+    [[hidden.id, open.id], [visible.id, null], [visible.id, null]]);
 
   // Old-app simulation: move a thread in SQLite directly without clearing projectId, then restart library.
   const tOld = thread("t-old-app");
@@ -218,6 +234,10 @@ test("delivered files appear in the assigned project via association without cop
 
     // Opening the search result using its returned spaceId/itemId/revisionId succeeds through catalog.document.
     const catalog = createCatalog(lib, new Map(), new Map(), () => null, deliveries.bytes);
+    // The page of the project lists it too, still as a file of its Space.
+    const [listed] = catalog.library(wiata.id).filter(row => row.projectIds?.includes(wiata.id));
+    assert.equal(listed.title, "kosztorys.pdf");
+    assert.equal(listed.spaceId, "personal");
     const opened = await catalog.document(after.items[0].spaceId, after.items[0].itemId, after.items[0].revisionId);
     assert.equal(Buffer.from(opened.base64, "base64").toString("utf8"), "Kosztorys drewna na wiatę");
 

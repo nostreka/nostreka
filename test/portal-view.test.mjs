@@ -1243,6 +1243,21 @@ test("web channel forwards live-thread previewMove and move to the Tet home", as
   assert.equal(await listed(), work.id);
 });
 
+// The thread can be on a computer without a library, so the page asks the home about its files itself.
+test("web channel asks the Tet home about the files of a thread and passes on only the reviewed ones", async t => {
+  const calls = [];
+  const request = webContact(t, { homeEnvironmentId: "home", async request({ method, params }) {
+    if (method === "changes") return new Promise(() => {});
+    calls.push([method, params]);
+    return method === "threadFiles" ? { status: 200, data: { value: { files: [], pending: [], kept: 1 } } } : { status: 409, data: { error: "Delete the conversation first." } };
+  } });
+  const ref = { environmentId: "work-mac", threadId: "t1" }, live = { source: "seszat", ...ref };
+  assert.equal((await request("threadFiles", { ref })).kept, 1);
+  const files = [{ id: "f", revisionId: "r", spaceId: "personal" }];
+  await assert.rejects(request("deleteThreadFiles", { ref, files, pending: [] }), { status: 409 });
+  assert.deepEqual(wire(calls.filter(([method]) => method !== "catalog")), [["threadFiles", { ref: live }], ["deleteThreadFiles", { ref: live, files, pending: [] }]]);
+});
+
 // Passing an AbortSignal from the standalone HTTP listener must not opt into the remote portal's initial projection wait.
 test("standalone web open returns immediately with an AbortSignal while remote channels still wait", { timeout: 5000 }, async t => {
   const ref = { environmentId: "home", threadId: "conversation" };

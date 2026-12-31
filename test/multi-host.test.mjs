@@ -10,7 +10,7 @@ import { serveWork, workClient } from "../build/seszat/connect/work.mjs";
 import { createContactReader } from "../build/seszat/tet/contact.mjs";
 import { createLibrary } from "../build/seszat/tet/library.mjs";
 import { createMemory } from "../build/seszat/tet/memory.mjs";
-import { normalize, searchResults, searchTerms } from "../build/seszat/web/page/exchange.js";
+import { messageFileResults, normalize, searchResults, searchTerms } from "../build/seszat/web/page/exchange.js";
 
 // A sleeping machine must not hold back a healthy search or let a replaced session contribute hits.
 test("search returns partial results from the current hosts while others wake", async t => {
@@ -440,4 +440,33 @@ test("question-card search opts in only on capable hosts and preserves unrecorde
     { id: "att-1", name: "spec.pdf" },
   ]);
   db.close();
+});
+
+// Catches a file found by a message that a computer reads with its own grant, while another is away or lost its grant meanwhile.
+test("each computer finds delivered files by the words of its own messages", async t => {
+  const fileRef = (revisionId, delivery = "confirmed") => ({ version: 1, spaceId: "personal", itemId: "item", revisionId, currentRevisionId: revisionId, origin: "file", delivery });
+  const computer = (environmentId, change = () => {}) => ({ environmentId, name: environmentId, generation: 1, catalogSynced: Promise.resolve(true), ready: true,
+    threads: new Map([["thread", { id: "thread" }]]), config: { environment: { capabilities: { scopedThreadSearch: true } } },
+    client: { threads: { search: async () => ({ matches: [{ threadId: "thread", messageId: "rain", snippet: "ale ulewa" }] }),
+      async readMessageContext({ threadId, messageId }) {
+        change();
+        return { thread: { id: threadId }, target: { messageId, attachments: [{ id: "a", fileRef: fileRef("photo-" + environmentId) }, { id: "b", fileRef: fileRef("waiting", "pending") }, { id: "c" }] } };
+      } } } });
+  const hosts = new Map([["work", computer("work")], ["revoked", computer("revoked", () => { hosts.get("revoked").generation++; })],
+    ["away", { ...computer("away"), ready: false }]]);
+  const app = workspace({ hosts, emit() {} });
+  t.after(() => app.dispose());
+  const found = await app.findMessageFiles({ query: "ulewa" });
+  assert.deepEqual(found.hits, [{ ref: { source: "seszat", environmentId: "work", threadId: "thread", messageId: "rain" }, text: "ale ulewa", revisionIds: ["photo-work"] }]);
+  assert.equal(found.partial, true);
+  assert.deepEqual(found.missed.sort(), ["away", "revoked"]);
+  assert.deepEqual((await app.findMessageFiles({ query: "ulewa", thread: { environmentId: "work", threadId: "another" } })).hits, []);
+
+  // The portal asks each computer. One that is too old to look for files is named and adds nothing.
+  const host = (environmentId, name) => ({ request: 1, session: 1, nav: { environments: [{ environmentId, name }] } });
+  const answer = (environmentId, name, value) => ({ host: host(environmentId, name), request: 1, session: 1, value });
+  const environments = [{ environmentId: "work", name: "Laptop" }, { environmentId: "old", name: "Old" }, { environmentId: "away", name: "Away" }];
+  const merged = messageFileResults({ values: [answer("work", "x", { hits: found.hits }), answer("old", "y", { hits: [{ ref: { environmentId: "old", threadId: "thread" }, text: "ulewa" }] })] },
+    { environments, threads: [{ environmentId: "work", threadId: "thread" }, { environmentId: "old", threadId: "thread" }] });
+  assert.deepEqual(merged, { hits: found.hits, partial: true, missed: ["Old", "Away"] });
 });

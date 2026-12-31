@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { applyViewDelta, bind, forgetGuidance, publish } from "./bridge.js";
 import { fileDraft, fileDraftKey, forgetSessionDrafts, savedTheme } from "./profile.js";
-import { snoozeChoices, allSpaces, freshNotices, groupOpenThreads, isListedThread, isWorkingMoveError, jobKey, jobRequest, moveByPlan, moveChangesAccess, movedNote, moveReviewLines, noticeDefault, noticeKinds, noticeText, pageNeed, pageRequestOf, saidLine, sees, spaceActivity, spaceFoldSummary, spaceLabel, tetOfflineMoveNote, threadLines, waitingAction, waitingBySpace, waitingCount, workingMoveNote } from "./integration.js";
+import { addChosen, snoozeChoices, allSpaces, freshNotices, groupOpenThreads, isListedThread, isWorkingMoveError, jobKey, jobRequest, moveByPlan, moveChangesAccess, movedNote, moveReviewLines, noticeDefault, noticeKinds, noticeText, pageNeed, pageRequestOf, saidLine, sees, spaceActivity, spaceFoldSummary, spaceLabel, tetOfflineMoveNote, threadLines, waitingAction, waitingBySpace, waitingCount, workingMoveNote } from "./integration.js";
 import { continuationDeleted, jobPages, normalize, remoteAddress, searchTerms, waitingRows, waitingTabs } from "./exchange.js";
 import { button, confirm, dialog, el, field, flash, icon, locale, noBrowserAccess, noConfirmation, notice, notSent, openSpaceButton, passphraseField, report, reset, t, tool } from "./ui.js";
 
@@ -263,7 +263,7 @@ const spaceHash = ({ all, spaceId }) => "#space/" + (all ? allSpaces : spaceId);
 const visited = new Map();
 
 // A Space opened over a thread gets an entry of its own, and whatever opens next takes the entry it finds.
-function recordVisit(route, last) {
+function recordVisit(route, last, from) {
   const url = location.pathname + location.search;
   const space = location.hash.startsWith("#space/");
   const mark = shown => {
@@ -271,7 +271,13 @@ function recordVisit(route, last) {
     visited.set(key, shown);
     history.replaceState({ visit: key }, "", space ? url : "");
   };
-  if (route.mode !== "space") {
+  if (route.mode !== "space" && from && last?.mode === "space") {
+    // What opens from Files keeps the entry of Files, so Back leads to the same place in it.
+    const key = crypto.randomUUID(), next = crypto.randomUUID();
+    visited.set(key, { ...last, show: from }).set(next, route);
+    history.replaceState({ visit: key }, "", url + spaceHash(last));
+    history.pushState({ visit: next }, "", url);
+  } else if (route.mode !== "space") {
     if (space || history.state?.visit) mark(route);
   } else if (last && (last.threadId || last.originRef) && !space) {
     mark(last);
@@ -384,7 +390,8 @@ function edit(next) {
 function storeDraft(next) {
   // Tet has one composer. Keep its original storage key and bind the destination to the unfinished message.
   const tetSpaceId = view.route.mode === "tet" && filled(next) ? view.route.spaceId || "personal" : undefined;
-  drafts.set(view.draft, { tetSpaceId, content: next, choice: view.choice, runtimeMode: view.runtimeMode, grant: view.route.grant,
+  const spaceProjectId = !view.route.threadId && filled(next) ? view.route.spaceProjectId : undefined;
+  drafts.set(view.draft, { tetSpaceId, spaceProjectId, content: next, choice: view.choice, runtimeMode: view.runtimeMode, grant: view.route.grant,
     answers: view.answers, cursor: view.cursor });
   if (portal) {
     sealReply(view);
@@ -392,11 +399,11 @@ function storeDraft(next) {
   }
   if (next.text) sessionStorage.setItem(view.draft, next.text);
   else sessionStorage.removeItem(view.draft);
-  if (tetSpaceId || (next.text && next.spaceId) || next.point || next.reply || next.quote || next.source || next.files?.length || view.choice || view.runtimeMode) {
+  if (tetSpaceId || spaceProjectId !== undefined || (next.text && next.spaceId) || next.point || next.reply || next.quote || next.source || next.files?.length || view.choice || view.runtimeMode) {
     // Keep File objects in this page only. A reload must not silently send without them.
     const files = next.files?.map(({ id, name, mime }) => ({ id, name, mime, missing: true }));
     sessionStorage.setItem(view.draft + ".context", JSON.stringify({
-      tetSpaceId, spaceId: next.spaceId, point: next.point, reply: next.reply, quote: next.quote, source: next.source, files, choice: view.choice, runtimeMode: view.runtimeMode,
+      tetSpaceId, spaceProjectId, spaceId: next.spaceId, point: next.point, reply: next.reply, quote: next.quote, source: next.source, files, choice: view.choice, runtimeMode: view.runtimeMode,
     }));
   } else sessionStorage.removeItem(view.draft + ".context");
 }
@@ -1364,6 +1371,26 @@ function threadActions(ref, conversation) {
     notice(message, button(t("Undo", "Cofnij"), async () => { await send(undo); notice(); }, "accent"));
   };
   const busy = menu && !menu.idle && t("Thread is busy", "Wątek pracuje");
+  const remove = async () => {
+    const { deletedNote, deleteThread } = await loadApp();
+    const shown = () => current.environmentId === environmentId && current.threadId === threadId && view;
+    const ask = (method, params) => {
+      const active = shown();
+      return active ? post("call", { id: active.id, method, params }, active.controller.signal).then(({ value }) => value) :
+        inThread(row, call => call(method, params));
+    };
+    await deleteThread({ title: row.title, read: () => ask("threadFiles", {}), async remove(chosen) {
+      const active = shown();
+      if (active) active.deleting = true;
+      let result;
+      try { result = await ask("deleteThread", chosen); } catch (error) {
+        if (active) active.deleting = false;
+        throw error;
+      }
+      if (active && view === active) await newConversation(row.spaceId);
+      notice(deletedNote(result));
+    } });
+  };
   if (menu && !row.archived) {
     if (row.pinned) add(t("Unpin thread", "Odepnij wątek"), "bookmark", () => send("unpin"));
     else add(t("Pin thread", "Przypnij wątek"), "bookmark", () => send("pin"));
@@ -1406,7 +1433,11 @@ function threadActions(ref, conversation) {
     }
     add(t("Archive thread", "Zarchiwizuj wątek"), "closed", () => undoable("archive",
       t("Thread archived", "Zarchiwizowano wątek"), "unarchive"), busy);
-  } else if (menu?.edit) add(t("Unarchive thread", "Przywróć wątek z archiwum"), "back", () => send("unarchive"));
+    add(t("Delete thread…", "Usuń wątek…"), "close", remove, busy);
+  } else if (menu?.edit) {
+    add(t("Unarchive thread", "Przywróć wątek z archiwum"), "back", () => send("unarchive"));
+    add(t("Delete thread…", "Usuń wątek…"), "close", remove);
+  }
   return items;
 }
 
@@ -2366,21 +2397,24 @@ function threadLookupOff(data, state) {
 
 function threadSpaceMove(data, state) {
   const move = threadPlacement(data, state);
-  if (!move || !state.deliveryHost || data?.fileDeliveryVersion !== 1) return move;
-  return { ...move, canAttachRevision: data.files?.some(f => f.spaceId === move.spaceId && f.fileRef?.delivery === "confirmed") };
+  if (!move) return move;
+  const canChooseFiles = data?.fileSearchVersion === 1 || undefined;
+  if (!state.deliveryHost || data?.fileDeliveryVersion !== 1) return canChooseFiles ? { ...move, canChooseFiles } : move;
+  return { ...move, canChooseFiles, canAttachRevision: data.files?.some(f => f.spaceId === move.spaceId && f.fileRef?.delivery === "confirmed") };
 }
 
 function threadPlacement(data, state) {
   if (!portal || state.libraryAvailable || state.mode !== "thread" || state.recordKind) return undefined;
   if (!state.threadId && (data?.home || view.route.spaceId)) {
-    return { spaceId: view.route.spaceId || "personal", spaces: data?.home ? data.spaces : state.spaces };
+    return { spaceId: view.route.spaceId || "personal", spaces: data?.home ? data.spaces : state.spaces,
+      projectsVersion: data?.home ? data.projectsVersion : undefined, spaceProjectId: view.route.spaceProjectId ?? undefined };
   }
   if (!data?.home || !state.threadId) return undefined;
   const rootId = state.parentThreadId || state.threadId;
-  const assigned = data.assignments?.find(({ ref }) => ref.environmentId === state.environmentId && ref.threadId === rootId)?.spaceId;
-  const rawId = assigned ?? data.threads?.find(row => row.environmentId === state.environmentId && row.threadId === rootId)?.spaceId ?? "personal";
+  const assigned = data.assignments?.find(({ ref }) => ref.environmentId === state.environmentId && ref.threadId === rootId);
+  const rawId = assigned?.spaceId ?? data.threads?.find(row => row.environmentId === state.environmentId && row.threadId === rootId)?.spaceId ?? "personal";
   const space = data.spaces.find(s => s.id === rawId);
-  return { spaceId: space?.parentId ?? rawId, spaces: data.spaces };
+  return { spaceId: space?.parentId ?? rawId, spaces: data.spaces, projectsVersion: data.projectsVersion, spaceProjectId: assigned?.projectId };
 }
 
 // The page of a Space cannot see the list of threads. It gets the ones it shows with every change of the list.
@@ -2580,7 +2614,7 @@ async function switchDraft(route) {
   }
 }
 
-async function open({ follow, show, ...route }, { reconnect = false, background = reconnect, runtimeMode, showTab, invite, changeTetSpace = false } = {}) {
+async function open({ follow, show, ...route }, { reconnect = false, background = reconnect, runtimeMode, showTab, invite, from, changeTetSpace = false } = {}) {
   const choice = ++generation;
   opening.hidden = true;
   if (portal && !route.mode && !route.environmentId && !route.threadId && !route.originRef) {
@@ -2637,6 +2671,8 @@ async function open({ follow, show, ...route }, { reconnect = false, background 
   if (route.mode === "tet" && view?.draft === key) publish({ type: "flushDraft" });
   const saved = portal ? drafts.get(key) ?? {} : JSON.parse(sessionStorage.getItem(key + ".context") || "{}");
   if (route.mode === "tet" && saved.tetSpaceId && !changeTetSpace) route.spaceId = saved.tetSpaceId;
+  // An unsent message keeps the project it was meant for.
+  if ((route.mode ?? "thread") === "thread" && !route.threadId && !route.originRef) route.spaceProjectId ??= saved.spaceProjectId;
   // A draft that moves to another computer or Space brings its own permissions, or none.
   if (runtimeMode === undefined) ({ runtimeMode } = saved);
   const { chatModes, autoTiers } = route.environmentId ? modes(route.environmentId) : {};
@@ -2701,7 +2737,7 @@ async function open({ follow, show, ...route }, { reconnect = false, background 
   if (portal || changeTetSpace) storeDraft(draft());
   if (view.pending && !view.pending.checkpoint) saveSend(view, null);
   sessionStorage.setItem(slot + ".route", JSON.stringify(route));
-  recordVisit(route, last?.route);
+  recordVisit(route, last?.route, from);
   get("gate").hidden = true;
   get("desk").hidden = false;
   browse(false);
@@ -2803,6 +2839,11 @@ async function observe(active) {
       }
     } catch (error) {
       if (active !== view || error.name === "AbortError") return;
+      // The view of a thread that is being deleted ends with it. Whoever deletes it opens the next one.
+      if (active.deleting) {
+        await pause(250);
+        continue;
+      }
       if (error.status === 410 && opening.hidden) {
         try {
           active.reopening = open(active.route, { reconnect: true });
@@ -2909,7 +2950,7 @@ function chooseProject() {
   });
 }
 
-async function openReference({ ref, parentThreadId, spaceId, contact, document }, signal) {
+async function openReference({ ref, parentThreadId, spaceId, contact, document }, signal, options) {
   const focusId = ref.messageId;
   if (document) return open({ mode: "space", spaceId, section: document });
   if (ref.source === "library") {
@@ -2920,10 +2961,10 @@ async function openReference({ ref, parentThreadId, spaceId, contact, document }
     return;
   }
   if (contact || ref.source === "tet") {
-    return open({ mode: "tet", spaceId, focusId, originRef: ref.source === "tet" ? ref : undefined });
+    return open({ mode: "tet", spaceId, focusId, originRef: ref.source === "tet" ? ref : undefined }, options);
   }
-  if (["chatgpt", "backup"].includes(ref.source)) return open({ spaceId, originRef: ref, focusId });
-  return open({ spaceId, environmentId: ref.environmentId, threadId: ref.threadId, parentThreadId, focusId });
+  if (["chatgpt", "backup"].includes(ref.source)) return open({ spaceId, originRef: ref, focusId }, options);
+  return open({ spaceId, environmentId: ref.environmentId, threadId: ref.threadId, parentThreadId, focusId }, options);
 }
 
 bind(async (method, params) => {
@@ -3132,13 +3173,13 @@ bind(async (method, params) => {
       }
       if (selected !== generation || view !== active || !opening.hidden) throw new DOMException("View changed", "AbortError");
       if (method !== "send") return call(method, { ...params, files });
-      const { text, point, reply, quote, source, targetRunId, queue, freshContext } = params;
+      const { text, point, reply, quote, source, selected: chosen, targetRunId, queue, freshContext } = params;
       const archive = continuing(active);
       // Right after a reload the computer may still be connecting. That is not the same as offline.
       if (archive) for (const until = Date.now() + 15_000; portal.connecting() && Date.now() < until;) await pause(200);
       if (view === active && archive && !portal.replyHost(active.route.originRef)) await chooseReplyHost();
       if (view !== active) throw new DOMException("View changed", "AbortError");
-      const sent = await submit(active, method, { text, point, reply, quote, source, files, ...(revisions.length && { revisions }), targetRunId, queue, freshContext }, call);
+      const sent = await submit(active, method, { text, point, reply, quote, source, files, ...(revisions.length && { revisions }), ...(chosen?.length && { selected: chosen }), targetRunId, queue, freshContext }, call);
       joinInvited(active, sent);
       if (view !== active) return;
       if (archive) return openContinuation(active, sent);
@@ -3177,7 +3218,7 @@ bind(async (method, params) => {
       const candidateProject = params.spaceProjectId
         ? nav.spaces.find(s => s.id === params.spaceProjectId)
         : nav.spaces.find(s => s.id === resolvedSpace);
-      const spaceProjectId = candidateProject?.parentId ? candidateProject.id : null;
+      const spaceProjectId = nav.projectsVersion === 1 && candidateProject?.parentId ? candidateProject.id : null;
       if (checkpoint && !edited) return startThread(checkpoint.ref.environmentId, params.text, spaceId ?? active.route.spaceId, spaceProjectId);
       const chosen = holder(resolvedSpace);
       await newConversation(chosen, environmentId => startThread(environmentId, params.text, chosen, spaceProjectId));
@@ -3203,7 +3244,7 @@ bind(async (method, params) => {
       if (!nav.environments.some(h => h.environmentId === environmentId && h.ready))
         throw new Error(t("Computer offline.", "Komputer jest offline."));
       if (current.environmentId === environmentId) return;
-      return switchDraft({ environmentId, spaceId: active.route.spaceId });
+      return switchDraft({ environmentId, spaceId: active.route.spaceId, spaceProjectId: active.route.spaceProjectId });
     }
     case "openTet": return open({ mode: "tet", spaceId: params.spaceId });
     case "openSpaces": return open({ mode: "spaces", spaceId: params.spaceId, section: params.section });
@@ -3220,12 +3261,41 @@ bind(async (method, params) => {
         publish({ type: "flushDraft" });
         return open({ ...active.route, spaceId: params.spaceId }, { changeTetSpace: true });
       }
-      return switchDraft({ ...active.route, spaceId: params.spaceId, focusId: undefined });
+      return switchDraft({ ...active.route, spaceId: params.spaceId, spaceProjectId: undefined, focusId: undefined });
     }
     case "forkThread":
       publish({ type: "flushDraft" });
       return openReference(await call(method, params));
+    case "openFileSource": {
+      const { ref } = params, contact = ref.source === "tet" ||
+        ref.environmentId === nav.contact?.environmentId && ref.threadId === nav.contact?.threadId;
+      const row = nav.threads.find(row => row.environmentId === ref.environmentId && row.threadId === ref.threadId);
+      const { value } = await post("resolve", { id: active.id, ref, spaceId: contact ? "personal" : row?.spaceId || active.route.spaceId, contact }, active.controller.signal);
+      if (active === view) await openReference(value, undefined, { from: { tab: "files" } });
+      return;
+    }
+    case "askFiles": {
+      const spaceId = holder(params.spaceId);
+      await newConversation(spaceId, async environmentId => {
+        if (!await open({ environmentId, spaceId, spaceProjectId: nav.projectsVersion === 1 ? params.spaceProjectId : undefined }, { from: { tab: "files" } })) return;
+        const content = { ...draft(), files: addChosen(draft().files, params.files) };
+        edit(content);
+        publish({ type: "draft", draft: content });
+      });
+      return;
+    }
     case "openRef": return openReference(await call("reference", { ref: params.ref }));
+    case "setThreadProject": {
+      if (current.mode !== "thread" || current.threadId || active.route.originRef) return call(method, params);
+      // A new thread keeps the choice in this tab until its first message reserves it.
+      publish({ type: "flushDraft" });
+      active.route.spaceProjectId = params.projectId ?? null;
+      storeDraft(draft());
+      if (!current.spaceMove) return call(method, params);
+      current = { ...current, spaceMove: threadSpaceMove(nav, current) };
+      publish({ type: "state", state: current });
+      return;
+    }
     case "openSaved": case "openFile": return showFile(await call(method, params));
     case "chooseProject": return chooseProject();
     default: return call(method, params);

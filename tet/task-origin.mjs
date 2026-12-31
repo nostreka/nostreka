@@ -13,10 +13,15 @@ export function taskOrigin(db, { tasks, snapshot, assigned }) {
     } else sql.run`DELETE FROM tet_task_claims WHERE uid=${uid}`;
   }
 
-  async function parentFor(environmentId, threadId, project, signal) {
-    const claims = sql.all`SELECT uid FROM tet_task_claims WHERE environmentId=${environmentId} AND threadId=${threadId} LIMIT 2`;
+  // The tasks a thread was given or has claimed.
+  function tasksOf(environmentId, threadId) {
     const given = assigned(environmentId, threadId);
-    const candidates = new Set([...given, ...claims.map(row => row.uid)]);
+    const claims = sql.all`SELECT uid FROM tet_task_claims WHERE environmentId=${environmentId} AND threadId=${threadId}`;
+    return { given, all: new Set([...given, ...claims.map(row => row.uid)]) };
+  }
+
+  async function parentFor(environmentId, threadId, project, signal) {
+    const { given, all: candidates } = tasksOf(environmentId, threadId);
     if (candidates.size !== 1) return;
     const [source] = candidates;
     // Check the whole path, even beyond a more specific involvement setting.
@@ -63,5 +68,5 @@ export function taskOrigin(db, { tasks, snapshot, assigned }) {
       signal?.throwIfAborted();
     }
   }
-  return { record, apply };
+  return { record, apply, tasksOf };
 }

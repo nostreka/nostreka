@@ -12,6 +12,8 @@ import { archiveAttachment } from "./history-ids.mjs";
 const fold = text => text.normalize("NFC").toLowerCase();
 const address = ({ source, environmentId, threadId, messageId }) => ({ source, environmentId, threadId, messageId });
 const same = (a, b) => a.source === b.source && a.environmentId === b.environmentId && a.threadId === b.threadId;
+// The image label belongs in the search result. Its internal composer address does not.
+const messageText = text => text.replace(/!\[([^\]\n]*)\]\(t3-context:\/\/v1\/image\/[\w-]+\)/g, "$1");
 const excerpt = (text, query) => {
   const start = Math.max(0, fold(text).indexOf(query) - 60);
   return text.slice(start, start + query.length + 140);
@@ -40,7 +42,7 @@ async function messageMatches({ lib, readers, sql, contact }, sources, { reader,
     const message = archivedMessage(lib, reader, ref);
     if (!message?.text || !fold(message.text).includes(query)) continue;
     const current = () => archivedMessage(lib, reader, ref)?.text === message.text;
-    found.set(ref, { ref: address(ref), text: message.text, current });
+    found.set(ref, { ref: address(ref), text: messageText(message.text), current });
   }
   await parallel([...Map.groupBy(live, row => row.environmentId)], 4, async ([environmentId, rows]) => {
     const host = readers.get(environmentId);
@@ -96,7 +98,7 @@ async function messageMatches({ lib, readers, sql, contact }, sources, { reader,
           const at = { ...ref, fileId: source.fileId };
           const current = () => valid(at) && contact(ref) === tet && (!tet ||
             (post && readablePost(sql, reader, threadId)(post)));
-          if (current()) found.set(source, { ref, text: target.text ?? "", current });
+          if (current()) found.set(source, { ref, text: messageText(target.text ?? ""), current });
         }
       });
     } catch {
@@ -173,13 +175,17 @@ export function createFileSearch(db, { lib, readers, storage, contact, deliverie
     }), row => row.item.id);
   }
 
-  return async function search(scope, { query = "", path, thread, offset = 0, limit = 30 }, signal) {
+  return async function search(scope, { query = "", path, thread, revisionIds, offset = 0, limit = 30 }, signal) {
     if (typeof query !== "string" || query.length > 200 || query.includes("\0") ||
         !Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > 100 ||
         (path !== undefined && typeof path !== "string") ||
-        (thread !== undefined && (!thread?.source || !thread.threadId || !thread.environmentId))) fail(400, "Invalid file search.");
+        (thread !== undefined && (!thread?.source || !thread.threadId || !thread.environmentId)) ||
+        (revisionIds !== undefined && (path !== undefined || thread !== undefined || !Array.isArray(revisionIds) ||
+          revisionIds.length > 100 || !revisionIds.every(id => typeof id === "string")))) fail(400, "Invalid file search.");
     const q = fold(query.trim());
     const results = [], gaps = [];
+    // A device finds words in the messages of its computers by itself. Here it only learns which of those versions it may see.
+    const wanted = revisionIds && new Set(revisionIds);
     const initial = scope();
     const { spaces } = initial;
     const collections = [];
@@ -196,7 +202,7 @@ export function createFileSearch(db, { lib, readers, storage, contact, deliverie
         fold(name).includes(q) ? { kind: "name", text: name } :
         path && fold(path).includes(q) ? { kind: "path", text: path } : null;
       let entries = [];
-      if (!thread) {
+      if (!thread && !wanted) {
         // A Space and its projects rarely share a folder, so only a search in one place requires it.
         const found = await searchFolders(lib, storage, space, path ?? "", signal, { optional: spaces.length > 1 });
         if (found.incomplete) gaps.push({ spaceId, source: "folder" });
@@ -265,12 +271,13 @@ export function createFileSearch(db, { lib, readers, storage, contact, deliverie
         const head = versions[0].item;
         let added = false;
         for (const { item, sources, associatedProjectId } of versions) {
+          if (wanted && !wanted.has(item.revisionId)) continue;
           const refs = thread ? sources.filter(inThread) : sources;
           if (thread && !refs.length) continue;
           const { name, id: itemId, revisionId, mime, size, version } = item;
           const itemSpaceId = item.spaceId ?? spaceId;
           const found = inText(itemSpaceId, revisionId, revisionId, item);
-          if (added) continue;
+          if (added && (q || !wanted)) continue;
           let match = reason(name);
           if (match && item !== head && q) match.kind = "previousName";
           if (!match && item.statement?.text && fold(item.statement.text).includes(q)) {

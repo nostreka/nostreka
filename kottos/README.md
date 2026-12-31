@@ -10,7 +10,7 @@ One command chooses the scenarios for your change, runs them on a package that c
 ```sh
 npm --prefix kottos ci                                       # once, with Playwright's Chromium (see below)
 npm ci --prefix client --ignore-scripts --include=optional   # once, for changes to the web UI
-node kottos/check.mjs [--base origin/main] [--artifacts DIR] [--uncovered mobile]
+node kottos/check.mjs [--base origin/main] [--test FILE] [--artifacts DIR] [--uncovered mobile]
 ```
 
 The change is everything that differs from the point where your branch left `--base`, with uncommitted and new files. Fetch the base first. `--source` checks another worktree.
@@ -22,10 +22,91 @@ The change is everything that differs from the point where your branch left `--b
   - `package` runs a finished package as it is, when only files in `kottos/` changed and the package has the same sources.
 - **Coverage**: `covered_partial`, `uncovered` or `not_needed`, with the areas that no scenario reaches. Fixed scenarios only check basic flows and do not verify the change itself, so the report never claims full coverage. The files can't show whether a change of the web UI also belongs on the phone. Add `--uncovered mobile` when it does.
 - **Another machine**: `--host user@host` builds a full package and starts the copy on a machine with Kottos, and leaves only the browser here. The build needs the tools from [BUILDING.md](../BUILDING.md#nostreka-ai-service) and `flock` there. Without them the package is built here and sent. When that machine cannot be reached, has another Kottos version or no free place, the check runs here and the report says so. When the connection is lost in the middle, the check ends as `error` and the unfinished scenarios as `not_run`.
-- **Report**: `report.md`, ready to paste into the pull request, and `report.json`, next to the traces and screenshots of every scenario. One failed scenario doesn't stop the others. After an error or Ctrl+C the report says which ones did not finish, and the copy and its data are gone. When the changed files can't be read, for example without the base commit, `coverage` is `null`.
-- **Exit code**: `0` when every chosen scenario passed or the product did not change, `2` when no scenario covers the change, otherwise `1`.
+- **Report**: `report.md`, ready to paste into the pull request, and `report.json`, next to the traces and screenshots of every scenario. One failed scenario doesn't stop the others. After an error or Ctrl+C the report says which ones did not finish, and whether cleanup succeeded. When the changed files can't be read, for example without the base commit, `coverage` is `null`.
+- **Exit code**: `0` when every chosen scenario and the test of the change, if you gave one, passed or the product did not change, `2` when nothing covers the change, otherwise `1`.
+
+### Checking whether evidence still applies
+
+Run this again just before using a report, from the checkout being reviewed. It reads the inputs without executing the test or rewriting the report.
+
+```sh
+node kottos/check.mjs --freshness /path/to/report.json [--source DIR] [--base REF] [--test FILE]
+```
+
+The command prints JSON with `status` and `reasons`. Only `current` exits with 0. `stale` means inputs changed. `unknown` means the comparison could not be made, for example with an older report. Both require a new check. The original run also compares its inputs at the end and exits with 1 if it cannot confirm freshness. Keep artifacts outside the worktree or in an ignored directory.
+
+- The comparison uses `head_commit`, the merge base `base_commit`, `local_sha256` for local edits, deletions and new non-ignored files, and `change_test.sha256` for the supplied test file. It reuses the saved base ref and test path unless overridden. Fetch the base first. The test digest does not cover external imports.
+- Each copy records the package input manifest digest and any overlay digest. `package.test_revision` can be a synthetic commit, even for a clean checkout. Its `base_commit` is its parent. A reused package may predate the change. Compare the checkout with the top-level SHA values.
+- `session_id` identifies a remote copy. `client_result` records what the runner sent to `close`. `cleanup_result` reports whether closing and removing the copy succeeded. Local standalone copies have no Kottos session or close declaration. For fixes, `change_test.before` has the other copy's details.
+- Read `change_test` for the criterion and case results, `scenarios` for S1–S5, and `uncovered_areas` and `never_checked` for gaps. A current report with `client_result: pass` and no change test proves no assertion about the change. A narrow web viewport still runs Chromium, leaving native clients untested.
+
+### Testing the change itself (`--test`)
+
+The fixed scenarios can all pass while the change does nothing. Write a test for what the change is about and pass it with `--test`. Keep the file outside the worktree or in `test/`, so that it doesn't count as a changed product file.
+
+```js
+import assert from "node:assert/strict";
+export const criterion = "With one task selected, the note says “1 task”.";
+export const browser = { locale: "en-US", viewport: { width: 1280, height: 800 } }; // optional
+export async function test({ page, openSpace, openSpaceArea }) {
+  await openSpace(page, "Projekt Alfa");
+  await openSpaceArea(page, "Tasks");
+  // Act like a person, then assert what the criterion says.
+  assert.equal(await page.getByRole("status").textContent(), "1 task");
+}
+```
+
+- **A fix** exports `test`. It runs on a copy with the change and on a copy of the commit where the branch left `--base`. The fix is `verified` only when the test fails there and passes with the change. A bug that your own branch brought in needs the commit before the fix as `--base`.
+- **A new feature** exports `positive` and `negative` instead: what must happen, and what must not. Write the criterion down, for example in the task, before you implement it. Both run on the copy with the change, one after the other, and share its data.
+- **What a test gets**: a signed-in `page`, `origin`, `signal` and the helpers of `kottos/playwright.mjs`. Both Spaces have the content described [below](#running-a-clean-nostreka-kottosnostrekamjs). It runs before the scenarios on the same copy, so leave their documents and tasks as they are and work on your own.
+- **Failed or broken off**: only an error of `node:assert` counts as `failed`. A missing element, a timeout or a crash is an `error` and proves nothing, also on the copy without the change. When the bug is that something is missing, wait for the page to be ready and then assert.
+- **Result**: `change_test` in `report.json` is `verified`, `failed`, `not_reproduced` (it also passes without the fix), `error`, `interrupted`, `not_run` or `not_provided`. Only `verified` counts. Anything else makes the check end with `1`, also when S1–S5 passed, except `not_provided`, where the report says that the change itself was not verified.
+- **Evidence**: the test file, a trace and a screenshot of every run (`change-before-trace.zip`, `change-after.png` and so on). `change_test.before` describes the copy without the change. It works with every variant above and with `--host`.
 
 It does not replace CI. Without `--host` it starts copies without Kottos. To run chosen scenarios through a local Kottos, use [`conversation.mjs`](#automated-scenarios-kottosconversationmjs).
+
+### What every check leaves behind (`kottos/trials.mjs`)
+
+`check.mjs` records each run in `~/.local/state/nostreka-trials`, or in the directory that `NOSTREKA_TRIALS` names, so the record stays when the worktree and the temporary artifacts are gone. A record is written at the start, so a killed run is there as `unfinished`. Nothing is sent anywhere, and an error of the journal never fails a check.
+
+- **A run** keeps its report, the test of the change, the branch, both times and, with uncommitted files, a local commit that names them. Traces and screenshots stay only in the artifacts directory.
+- **New fields in `report.json`**: `cache.image` is `hit` when the image was on the other machine before the start, and `miss` when it had to be sent. `cache.build` is `reused`, `warm` or `cold`. `queue_sec.build_lock` is the time spent waiting for another build, and `timings_sec.build` includes it. `queue_sec.session_slot` is `0` for a copy on another machine, because Kottos refuses at once when it is full. `stage` says how far the check got: `package`, `build`, `start`, `connection`, `tests` or `finished`. `timings_sec` also has `cleanup`. `null` means that nothing was measured.
+- **Sessions**: after a check with `--host`, the finished sessions of that machine are saved too, also those that somebody opened by hand. Kottos deletes them after its retention time.
+
+## Reporting on a series of changes (`kottos/series.mjs`)
+
+Joins the journal with the pull requests on GitHub and counts what the trials cost. It needs `gh`, signed in, and `ntsk` for `--tasks`.
+
+```sh
+node kottos/series.mjs report --since 2026-12-30T11:58:00Z [--until TIME] [--limit 20] [--repository owner/name] [--tasks PROJECT]... [--out DIR]
+node kottos/series.mjs import [--host user@host | --local] [--reports DIR]...
+node kottos/series.mjs correct corrections.json
+```
+
+- **Which changes**: the first `--limit` pull requests opened since `--since` that change a product file in `client/`, `web/`, `tet/`, `host/` or `shared/`, also rejected and untested ones. The report lists the skipped pull requests and the attempts that belong to none of the changes.
+- **Import**: `import` can run again at any time. A report counts once wherever its copies are, and a check and its sessions are one attempt. An older report without a session ID is matched by package and time. When two sessions fit, the report is listed and not counted. Use `--reports` for reports from another computer.
+- **Final revision**: `exact` when the product files are those of the last commit, `equivalent` when only product files outside the pull request differ, `older` when its own files changed later, and `none` when the revision is unknown. Only a test of the change that is `verified` on an `exact` or `equivalent` revision shows that the change works.
+- **Attempts**: an attempt goes to the pull request of its branch, or of its commit when only one fits. When several fit, it is listed and waits for a correction with `pull`. A change counts as tried only when a copy started, and a client as checked only when a test ran.
+- **Times**: a fix has two copies in one attempt, and each has its own build, wait and start. The build time in the series leaves out the wait for another build. Where that wait was not measured, it is still included and `waiting_sec` shows the gap.
+- **Repeats**: each repeated attempt has one reason, from new product files (`agent`) to the same files after a failure (`flake_candidates`). A candidate becomes a false alarm only when somebody names the cause in a correction. Different kinds are never added up.
+- **People**: with `--tasks` the report finds in the history of the tasks who was asked to accept or to do something, on which client and what came of it. It keeps a link, never the text. Name every Tasks project whose tasks deliver to the repository. Requests made only in a conversation are not seen.
+- **Three different answers**: `no_request` means that no request was found, `unknown` that somebody was asked or the sources are missing, and `confirmed_zero` that the person said they tried nothing. Accepting a task does not prove a trial. Sums name the number of missing values.
+- **Without a manual check**: `confirmed` needs a confirmed zero and `escaped_regression: 0`. `regression_unknown` counts the confirmed zeros where the second is not known. `at_most` adds every change that could still turn out that way.
+- **Late defects**: returns marked as a regression and merged reverts within 72 hours after the release. Until that time is over the number is `null`. `late_defect_signals` also lists earlier and later ones with `late: false`. A regression found between the merge and the release leaves `escaped_regression` unknown until a correction settles it.
+
+People answer once for the whole series instead of after each pull request. Put what they said in one file. `null` takes a value back, and nothing is saved when one entry is wrong.
+
+```json
+{
+  "changes": {
+    "861": { "rounds": 0 },
+    "867": { "rounds": 1, "minutes": 4, "minutes_kind": "measured", "client": "phone", "reason": "The phone was not tested.", "result": "passed", "source": "link to the answer" }
+  },
+  "attempts": { "ses_3990060976be": { "cause": "infra", "note": "The runner was restarted." } }
+}
+```
+
+`reason` says why the person tried it and `result` (`passed`, `failed`) how the last round ended, also when nobody had asked. A change also takes `why_not_needed` (`change_test`, `other_evidence`, `nobody_checked`), `late_defects`, `escaped_regression`, `maintenance_human_min`, `maintenance_agent_min` and `note`. An attempt takes `cause` (`product`, `test`, `flake`, `infra`), `pull` with the number of its pull request, and `note`.
 
 ## Running UI scenarios in GitHub Actions (`kottos/ci-ui.mjs`)
 
@@ -169,7 +250,7 @@ node kottos/conversation.mjs --host user@host --package kottos/.test/nostreka-ai
 
 Every run has its own copy and data, so you can start them at the same time. Only the built web UI travels for `--overlay`, and it must fit the release that is `latest` on the host. `--package` sends the whole package as an image that no channel points to. `kottos image gc --host user@host` removes it when nothing uses it.
 
-To run your own test before and after a fix, open both copies with `openHostSession` from `kottos/conversation.mjs` and pass each result to `approveBrowserSession` from `kottos/playwright.mjs`. `--host user@host --session ID` runs the scenarios on a copy that is already open and leaves it running.
+To run your own test before and after a fix, use [`check.mjs --test`](#testing-the-change-itself---test). To work with both copies by hand, open them with `openHostSession` from `kottos/conversation.mjs` and pass each result to `approveBrowserSession` from `kottos/playwright.mjs`. `--host user@host --session ID` runs the scenarios on a copy that is already open and leaves it running.
 
 Or attach to an already-open local Kottos session:
 
@@ -195,6 +276,7 @@ NOSTREKA_AI_PACKAGE="$PWD/kottos/.release/nostreka-ai" node --test \
   test/kottos-conversation.test.mjs \
   test/kottos-spaces.test.mjs \
   test/kottos-check.test.mjs \
+  test/kottos-series.test.mjs \
   test/kottos-ci-ui.test.mjs
 ```
 

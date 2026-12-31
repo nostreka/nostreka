@@ -17,6 +17,7 @@ import { serveStorage, storageClient } from "../build/seszat/shared/storage-prot
 import { createStorageStore } from "../build/seszat/storage/store.mjs";
 import { createDeliveries } from "../build/seszat/tet/deliveries.mjs";
 import { createLibrary } from "../build/seszat/tet/library.mjs";
+import { retryJobDelivery } from "../build/seszat/tet/retry-delivery.mjs";
 import { createConversations } from "../build/seszat/tet/conversations.mjs";
 import { createHistoryBackfill } from "../build/seszat/tet/history-backfill.mjs";
 import { createHome } from "../build/seszat/tet/service.mjs";
@@ -307,7 +308,55 @@ test("a result over the attachment limit is read from storage on a second device
   const { stream } = await w.link(false).libraryRead(ticket, {});
   const read = createHash("sha256");
   for await (const part of stream) read.update(part);
-  assert.equal(read.digest("hex"), hash.digest("hex"));
+  const expected = hash.digest("hex");
+  assert.equal(read.digest("hex"), expected);
+  w.outbox.close();
+  // Node 24 in CI lacks the browser's base64 decoder.
+  Uint8Array.fromBase64 ??= data => new Uint8Array(Buffer.from(data, "base64"));
+  const { savedDownload } = await import("../client/view/saved-download.js");
+  const download = offset => w.deliveries.savedChunk("personal", { id: itemId, versionId: revisionId, offset });
+  const blob = await savedDownload(download);
+  assert.equal(blob.size, result.size);
+  assert.equal(sha(Buffer.from(await blob.arrayBuffer())), expected);
+  await assert.rejects(savedDownload(async () => ({ ...await download(0), size: 512 * 1024 })), /verification/);
+});
+
+test("Tet can retry a correction again after the worker still lacked its base", async t => {
+  const w = world(t);
+  const home = { environmentId: "home" };
+  const report = createConversations(w.db, { home });
+  const operationId = "correction";
+  const ref = { threadId: "tet", messageId: "report", fileId: "job-edit" };
+  const matter = { spaceId: "personal", thread: conversation, result: ref.messageId };
+  const failure = { operationId, state: "failed", reason: "missing_base" };
+  report.storeFile(ref.threadId, ref.messageId, { id: "edit", name: "Quote.pdf", mime: "application/pdf",
+    base64: "dHdv", delivery: failure }, conversation);
+  const shown = () => w.deliveries.receipt(conversation, matter.spaceId, report.jobFiles(ref.threadId, [ref.messageId])[0]);
+  let base, calls = 0;
+  const work = {
+    canRetryDelivery: () => true,
+    async call(_, action, params) {
+      assert.equal(action, "retryFileDelivery");
+      assert.equal(params.operationId, operationId);
+      calls++;
+      // Until v1 arrives the worker accepts the request, then fails without calling the home.
+      if (base) await w.capture(operationId, Buffer.from("two"), { itemId: base.itemId, baseRevisionId: base.revisionId });
+      return { ok: true };
+    },
+  };
+  const retry = () => retryJobDelivery({ home, work, conversation: report, deliveries: w.deliveries },
+    [matter], { ref, operationId }, t.signal);
+  assert.deepEqual(await retry(), { ok: true });
+  assert.deepEqual(shown().delivery, failure);
+  await w.capture("first-doc", Buffer.from("one"));
+  base = (await w.settled("first-doc")).fileRef;
+  assert.deepEqual(await retry(), { ok: true });
+  assert.equal(calls, 2);
+  const saved = await w.settled(operationId);
+  assert.equal(saved.version, 2);
+  assert.deepEqual(shown().fileRef, saved.fileRef);
+  assert.equal(await retry(), undefined);
+  assert.equal(calls, 2);
 });
 
 test("a cached group learns about a late conflict and keeps the other confirmed result", async t => {
@@ -413,6 +462,35 @@ test("a repeated older request answers with its own version and never undoes a n
   assert.equal((await w.deliveries.call({ op: "commit", ...other })).reason, "deleted");
   await w.capture("operation-5", Buffer.from("four"), { itemId: base.itemId, baseRevisionId: current });
   assert.equal((await w.settled("operation-5")).version, 4);
+});
+
+test("after restart retry only one failed file and read its exact version without the producer", async t => {
+  const w = world(t);
+  const first = Buffer.from("already saved");
+  await w.capture("operation-a", first);
+  const kept = await w.settled("operation-a");
+  w.before = p => { if (p.op === "commit") w.hidden = true; };
+  const content = Buffer.alloc(512 * 1024 + 17, 81);
+  await w.capture("operation-b", content);
+  assert.equal((await w.settled("operation-b", "failed")).reason, "access");
+  w.before = null;
+  await w.capture("operation-c", Buffer.from("leave me"));
+  await w.settled("operation-c", "failed");
+  w.lib.spaceFiles.close();
+  w.startHome();
+  w.startOutbox();
+  await w.outbox.retry("operation-b", me);
+  const { fileRef: { itemId: id, revisionId: versionId } } = await w.settled("operation-b");
+  assert.equal((await w.outbox.status("operation-c", me)).state, "failed");
+  w.outbox.close();
+  assert.equal(w.rows().length, 2);
+  assert.deepEqual(await bytesOf(w, kept), first);
+  const read = offset => w.deliveries.savedChunk("personal", { id, versionId, offset });
+  const a = await read(0), b = await read(512 * 1024);
+  assert.equal(a.sha256, sha(content));
+  assert.deepEqual(Buffer.concat([a, b].map(part => Buffer.from(part.base64, "base64"))), content);
+  await assert.rejects(read(-1), { status: 400 });
+  await assert.rejects(w.deliveries.savedChunk("other", { id, versionId, offset: 0 }), { status: 404 });
 });
 
 test("access lost during the transfer or the last check leaves only the sender's copy", async t => {
@@ -933,7 +1011,7 @@ test("deleting a conversation keeps its files, and takes along only reviewed one
   await until(() => w.kept() === 0);
 });
 
-test("a waiting file of a deleted conversation arrives, unless the person chose to delete it too", async t => {
+test("a waiting file of a deleted conversation arrives in the library or directly in the trash", async t => {
   const w = world(t);
   w.storageAway = true;
   await w.capture("operation-1", "kept", { name: "kept.pdf" });
@@ -953,6 +1031,7 @@ test("a waiting file of a deleted conversation arrives, unless the person chose 
   assert.deepEqual(w.lib.items("*").map(row => row.name).sort(), ["kept.pdf", "raced.pdf"]);
   assert.deepEqual(trash.deleteThreadFiles(conversation, "personal", { pending: chosen("raced.pdf") }, false), { deleted: 1, kept: 0 });
   assert.deepEqual(w.lib.items("*").map(row => row.name), ["kept.pdf"]);
+  assert.deepEqual(trash.list("personal").map(row => row.name).sort(), ["dropped.pdf", "raced.pdf"]);
   // A change that never reached the home before its document went away has nobody left to decide about it.
   const [{ id, revisionId }] = w.lib.items("*");
   w.homeAway = true;
@@ -1045,4 +1124,7 @@ test("an attachment deleted while it waited does not come back under another ope
   await w.outbox.wake();
   await until(() => w.kept() === 0);
   assert.deepEqual(w.lib.items("*"), []);
+  const [photo] = w.deliveries.trash.list("personal").filter(row => row.name === "IMG.jpg");
+  w.deliveries.trash.restore("personal", { id: photo.id });
+  assert.deepEqual(await w.deliveries.bytes(w.lib.item("personal", photo.id)), Buffer.from("photo"));
 });

@@ -228,7 +228,7 @@ function visibleContent({ role, text, context }) {
   if (role !== "user" || !context) return { text };
   const quotes = [];
   const citations = [];
-  let memory, point, reply, quoteSource;
+  let memory, point, reply, quoteSource, selected;
   // Remove only the links appended by contextMessage. Keep any links the person typed.
   for (const { kind, label, contextId, payload, citation: response } of context.records.toReversed()) {
     if (kind === "response") quotes.unshift(response.text);
@@ -240,6 +240,11 @@ function visibleContent({ role, text, context }) {
     if (kind === "selection") {
       if (label === "Reply") {
         reply = replySelection(payload);
+        continue;
+      }
+      if (label === "Selected files" && Array.isArray(payload?.files)) {
+        selected = payload.files.filter(file => [file?.name, file?.space, file?.revisionId].every(value => typeof value === "string"))
+          .map(({ name, space, collection, itemId, revisionId, version, attached }) => ({ name, space, collection, itemId, revisionId, version, attached }));
         continue;
       }
       if (validPoint(payload?.point) && typeof payload.point.label === "string") {
@@ -256,7 +261,7 @@ function visibleContent({ role, text, context }) {
       }
     }
   }
-  return { text, quote: quotes.join("\n") || undefined, quoteSource, reply, point, memory,
+  return { text, quote: quotes.join("\n") || undefined, quoteSource, reply, point, memory, selected,
     citations: citations.length ? citations : undefined };
 }
 

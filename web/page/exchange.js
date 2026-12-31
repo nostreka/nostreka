@@ -358,7 +358,7 @@ export function portalNavigation(executors, homes, names) {
     add({ environmentId: homeId, originRef: row.ref, title: row.title, date: row.createdAt, spaceId: row.spaceId, archived: true },
       !!row.live && lost(moves?.get(key(row.live))));
   }
-  return { environments, threads, home: !!home, homeId, fileDeliveryVersion: home?.nav.fileDeliveryVersion, projectsVersion: home?.nav.projectsVersion, contact, split: home?.route.host, unread, notices,
+  return { environments, threads, home: !!home, homeId, fileDeliveryVersion: home?.nav.fileDeliveryVersion, fileSearchVersion: home?.nav.fileSearchVersion, projectsVersion: home?.nav.projectsVersion, contact, split: home?.route.host, unread, notices,
     spaces, assignments, history, files, feeds, taskLinks, decisions, decisionsPartial, contactWaiting, contactPresence, waitingJobs, integrationActions, integrationSignIns, lookupOff,
     defaultEnvironmentId: executors.length === 1 ? environments[0]?.environmentId ?? null : null };
 }
@@ -493,6 +493,26 @@ export function searchResults(results, current, hasHome) {
     }
   }
   return { hits: threadsFirst(hits), partial, ...(truncated && { truncated: true }), ...(missed.size && { missed: [...missed] }) };
+}
+
+// What each computer found in its own messages. One that is away, or too old to look for files, is named instead.
+export function messageFileResults(results, current) {
+  const missed = new Set(), answered = new Set(), hits = [];
+  const environments = current.environments ?? [];
+  const visible = new Set(current.threads.filter(row => !row.unplaced).map(row => JSON.stringify([row.environmentId, row.threadId])));
+  const nameOf = env => environments.find(e => e.environmentId === env.environmentId)?.name ?? env.name;
+  for (const { host, request, session, value } of results.values) {
+    const own = host.nav?.environments ?? [];
+    const complete = host.request === request && host.session === session && value.hits.every(hit => Array.isArray(hit.revisionIds));
+    for (const env of own) {
+      answered.add(env.environmentId);
+      if (!complete || value.partial) missed.add(nameOf(env));
+    }
+    if (complete) hits.push(...value.hits.filter(({ ref }) => own.some(env => env.environmentId === ref.environmentId) &&
+      visible.has(JSON.stringify([ref.environmentId, ref.threadId]))));
+  }
+  for (const env of environments) if (!answered.has(env.environmentId)) missed.add(env.name);
+  return { hits, partial: missed.size > 0, missed: [...missed] };
 }
 
 // The Tet channel only identifies jobs. Subscribe to page descriptors through

@@ -225,18 +225,28 @@ test("a split portal fetches a selected version from Tet only for the chosen Spa
   work.host.config.environment.capabilities.fileDeliveryVersion = 1;
   const revision = { spaceId: space, itemId: "item", revisionId: "old" };
   const fileRef = { version: 1, ...revision, delivery: "confirmed", origin: "file", currentRevisionId: "new" };
-  const reads = [];
+  const reads = [], searches = [];
   const session = await openPortal(t, { work, tet: { ...tet, async request(call, signal) {
     if (call.method === "openSaved") {
       reads.push([call.spaceId, call.params.versionId]);
       return { status: 200, data: { value: { fileRef, name: "old.pdf", mime: "application/pdf", base64: "YQ==" } } };
     }
+    if (call.method === "fileSearch") {
+      searches.push([call.spaceId, call.params.query]);
+      return { status: 200, data: { value: { items: [], nextOffset: null, incomplete: false, gaps: [] } } };
+    }
     const result = await tet.request(call, signal);
-    if (call.method === "catalog") result.data.value.fileDeliveryVersion = 1;
+    if (call.method === "catalog") Object.assign(result.data.value, { fileDeliveryVersion: 1, fileSearchVersion: 1 });
     return result;
   } } });
   const page = tab(session);
   await page.show({ environmentId: "laptop", spaceId: space });
+  // The work host cannot search the library, so the page asks the home for the Space of the draft.
+  const route = { environmentId: "laptop", spaceId: space };
+  session.portal.target(route);
+  const view = await session.portal.post("open", route, t.signal);
+  await session.portal.post("call", { id: view.value.id, method: "fileSearch", params: { query: "offer" } }, t.signal);
+  assert.deepEqual(searches.map(([, query]) => query), ["offer"]);
   page.type("Review");
   assert.deepEqual(reads, []);
   await page.send([revision]);
@@ -511,10 +521,16 @@ for (const web of [false, true]) test(`a new conversation reuses an older versio
   assert.deepEqual(reads, []);
   const image = { name: "photo.png", mime: "image/png", base64: "YQ==" };
   await app.call("pick", "send", { text: "Compare", ...(web ? { files: [image], revisions: [revision] } :
-    { files: [image, { revision }] }) });
+    { files: [image, { revision }] }), selected: [{ name: "original.pdf", space: "personal", collection: "delivery", itemId: "item", revisionId: "first", version: 1, attached: true },
+    { name: "Umowy/najem.md", space: "personal", collection: "folder", revisionId: "folder-1", attached: false }] });
   assert.deepEqual(reads, [{ id: "item", versionId: "first" }]);
   assert.deepEqual(created[0].initialMessage.attachments.map(({ name, reuse }) => [name, reuse]),
     [["photo.png", undefined], ["original.pdf", { itemId: "item", revisionId: "first" }]]);
+  // The agent learns which versions these are. A file from a folder stays where it is.
+  const { context: { records: [{ kind, label, payload }] } } = created[0].initialMessage;
+  assert.deepEqual([kind, label, payload.text], ["selection", "Selected files", "Umowy/najem.md"]);
+  assert.deepEqual(payload.files.map(file => [file.itemId, file.revisionId, file.attached]), [["item", "first", true], [undefined, "folder-1", false]]);
+  await assert.rejects(app.call("pick", "send", { text: "Again", selected: [{ name: "x", space: "gone", collection: "folder", revisionId: "1" }] }), { status: 409 });
 });
 
 // Catches the desktop app sending only the names of the photos it takes along from an imported chat.
@@ -617,7 +633,7 @@ test("a continued chat can be moved and deleted once its home follows the thread
   const tab = { isConnected: true };
   function labels(originRef, catalog = null) {
     const view = { threadId: "live", environmentId: "laptop", originRef };
-    runInNewContext(source.match(/^function installThreadMenu\([\s\S]*?^}/m)[0] + "\ninstallThreadMenu", { pl: false, Services: { prompt: {} }, Cc: { "@mozilla.org/widget/clipboardhelper;1": { getService() {} } }, Ci: {},
+    runInNewContext(source.match(/^function tiedToChat\([\s\S]*?^function installThreadMenu\([\s\S]*?^}/m)[0] + "\ninstallThreadMenu", { pl: false, Services: { prompt: {} }, Cc: { "@mozilla.org/widget/clipboardhelper;1": { getService() {} } }, Ci: {},
       viewFor: () => view, ownerOf: () => owner, isContactThread: () => false, closing: new Set(), catalog, spaceOf: () => "personal",
       busy: () => false, canStopOnSettle: () => false, locale: "en", snoozeChoices: () => [] })({ document: { getElementById: () => menu, createDocumentFragment: element, createXULElement: element },
       TabContextMenu: { contextTab: tab } });
@@ -626,7 +642,7 @@ test("a continued chat can be moved and deleted once its home follows the thread
   }
   const ordinary = labels();
   assert.ok(ordinary.includes("Rename thread") && ordinary.includes("Settle thread"));
-  assert.deepEqual(ordinary.filter(label => !labels(archive).includes(label)), ["Move to another computer…", "Delete"]);
+  assert.deepEqual(ordinary.filter(label => !labels(archive).includes(label)), ["Move to another computer…", "Delete…"]);
   assert.deepEqual(labels(archive, { continuationsFollow: true }), ordinary);
 });
 

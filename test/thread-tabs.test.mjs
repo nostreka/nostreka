@@ -2017,7 +2017,9 @@ test("a confirmed version opens from the library and stays deleted", { timeout: 
   const file = (id, delivery) => ({ type: "file", id, name: id + ".pdf", mimeType: "application/pdf", sizeBytes: 1, fileRef: { version: 1,
     spaceId: "personal", itemId: "item-" + id, revisionId: "r1", currentRevisionId: "r2", origin: "saved", delivery } });
   const message = { id: "m", threadId, role: "user", createdBy: "user", text: "Files", createdAt: "2026-01-01T00:00:00Z", streaming: false,
-    attachments: [file("kept", "confirmed"), file("waiting", "pending")] };
+    attachments: [file("kept", "confirmed"), file("waiting", "pending"),
+      { ...file("retry", "failed"), delivery: { operationId: "operation-3", state: "failed", reason: "access" } },
+      { ...file("conflict", "failed"), delivery: { operationId: "operation-4", state: "failed", reason: "conflict" } }] };
   const item = { id: "item", type: "user_message", threadId, messageId: "m", status: "completed", updatedAt: message.createdAt };
   const projection = { thread: { id: threadId, modelSelection: { model: "test", instanceId: "codex" } }, messages: [message], runs: [],
     subagents: [], runtimeRequests: [], turnItems: [item],
@@ -2045,7 +2047,18 @@ test("a confirmed version opens from the library and stays deleted", { timeout: 
   // Opening Spaces waits for the catalog.
   await app.open({ id: "spaces", environmentId, mode: "spaces", spaceId: "personal" });
   await app.open({ id: "view", environmentId, threadId, spaceId: "personal" });
-  const { messages: [{ files: [kept, waiting] }] } = await shown.promise;
+  const { messages: [{ files: [kept, waiting, failed, conflict] }] } = await shown.promise;
+  const retry = (file, operationId = "operation-3") => app.call("view", "retryFileDelivery", { ref: file.ref, operationId });
+  assert.equal(failed.canRetryDelivery, false);
+  await assert.rejects(retry(failed), { status: 409 });
+  host.operate = true;
+  host.config.environment.capabilities.fileDeliveryRetryVersion = 1;
+  const retries = [];
+  host.client.rpc = async (method, input) => { retries.push([method, input]); return { ok: true }; };
+  for (const other of [kept, waiting, conflict]) await assert.rejects(retry(other, "operation-4"), { status: 409 });
+  await assert.rejects(retry(failed, "operation-4"), { status: 409 });
+  assert.deepEqual(await retry(failed), { ok: true });
+  assert.deepEqual(retries, [["attachments.retryDelivery", { threadId, operationId: "operation-3" }]]);
   const preview = ({ ref }) => app.call("view", "previewFile", { ref });
   host.ready = false;
   assert.equal((await preview(kept)).base64, "YQ==");

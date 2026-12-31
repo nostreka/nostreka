@@ -884,6 +884,18 @@ test("a tools grant carries the brief, exact requests and finished files back to
   const { ref, messageId } = await call("prepare", { space, commandId });
   const { threadId } = ref;
   const target = { space, threadId, messageId };
+  const retry = { space, threadId, operationId: "operation-1" };
+  assert.equal(hello.fileDeliveryRetryVersion, undefined);
+  await assert.rejects(call("retryFileDelivery", retry));
+  const getConfig = client.getConfig, rpc = client.rpc;
+  client.getConfig = async () => ({ environment: { capabilities: { fileDeliveryRetryVersion: 1 } } });
+  assert.equal((await call("hello")).fileDeliveryRetryVersion, 1);
+  const retried = [];
+  client.rpc = async (method, params) => { retried.push([method, params]); return { ok: true }; };
+  await assert.rejects(call("retryFileDelivery", { ...retry, space: "other" }));
+  assert.deepEqual(await call("retryFileDelivery", retry), { ok: true });
+  assert.deepEqual(retried, [["attachments.retryDelivery", { threadId, operationId: retry.operationId }]]);
+  Object.assign(client, { getConfig, rpc });
   const files = ["image/png", "application/pdf"].map((mime, i) =>
     ({ name: i ? "bill.pdf" : "photo.png", mime, base64: Buffer.from(mime).toString("base64") }));
   const origin = { source: "seszat", environmentId: "home", threadId: "tet", messageId: "request" };

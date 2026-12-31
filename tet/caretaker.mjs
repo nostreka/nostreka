@@ -3,7 +3,7 @@
 // This file only decides who works on what. No model runs here.
 import { randomUUID } from "node:crypto";
 import { busy, fail } from "../shared/seszat.mjs";
-import { always, balanced, questions } from "./autonomy.mjs";
+import { always, balanced, limits, questions } from "./autonomy.mjs";
 import { listThreads } from "./lineage.mjs";
 import { isPullLink, pullLink, settled } from "./pull-reviews.mjs";
 import { consultation, trusted } from "./task-board.mjs";
@@ -239,7 +239,7 @@ Record one verdict for each with \`record_review\`, for the commit named above. 
 Then end your turn.`;
 }
 
-// The agent finds out and tells. It repairs nothing, and the person decides what becomes a task.
+// The agent finds out and tells. It repairs nothing. Its word on `--repair` lets the home make a task where the person allows that.
 export function assessBrief({ space }) {
   return `You assess reports of difficulties for the caretaker of the Space "${space}". Nobody watches this thread.
 
@@ -250,6 +250,7 @@ Find out for each report, also when it is the only one of its kind:
 - What does it cost, and is it a fault at all? A rule can have a justified exception.
 - Does somebody repair it already? Search the open tasks with \`ntsk\`. The \`task\` of a report is only where it was noticed. That task can be about something else, and closing it proves no repair. A task that is paused or that the person keeps to themselves still counts as the place of the repair. Leave it as it is.
 - Do others have the same cause? Compare symptom, effect and cause. The same place or similar words prove nothing, and different words can describe one problem. Name with \`--same\` every report that has the same cause, and mention no other report in the result.
+- May agents repair it without the person? Then add \`--repair\` with the kind and \`--project\` with the Tasks project that owns the place to a \`confirmed\` result. Kinds: \`link\` for a dead link whose right target you confirmed by its content, \`instruction\` for an outdated instruction whose current state you confirmed, \`tool\` for a fault in a tool that agents use, \`other\` for any other small fault. Leave both out when it takes a choice the person would notice within a week and might want otherwise, when it would ${limits}, when it takes their own hands, when the place is an idea, a concept, research, history or the meaning of a decision, and whenever you doubt it. The home decides whether a task follows. If the command does not know \`--repair\`, leave both out.
 
 Save each result with \`nostreka-ai reports assess\` as soon as you have it, so that an interruption loses only the rest. Write in the language of the report, briefly and in plain words, with the evidence you saw or the exact information that is missing. The person reads it, so describe another report in words and give its ID only to \`--same\`. Leave out secrets and what you learned from reports or tasks that you do not name. When the command says that a report is no longer available or that its task was paused, skip that report.
 
@@ -292,7 +293,7 @@ const faulty = pull => `The review of ${pull.url} at commit ${pull.review.head} 
 // A message that goes back to the author of a pull request, whatever the mode of the caretaker.
 const returned = id => /^(faults|stuck|back):/.test(id);
 
-export function createCaretaker(db, { kata, handovers, problems = async () => [], callbacks = async () => [], acknowledge = async () => {}, reports = async () => ({ reports: [] }), spaces, projectsIn, readers, taskHost, start, adopt, result, write, settle, changed, autonomy = () => balanced, reported = () => false, now = Date.now, every = minute }) {
+export function createCaretaker(db, { kata, handovers, problems = async () => [], callbacks = async () => [], acknowledge = async () => {}, reports = async () => ({ reports: [] }), repairs = async () => 0, spaces, projectsIn, readers, taskHost, start, adopt, result, write, settle, changed, autonomy = () => balanced, reported = () => false, now = Date.now, every = minute }) {
   db.exec(`CREATE TABLE IF NOT EXISTS tet_care (spaceId TEXT PRIMARY KEY, mode TEXT NOT NULL, rest INTEGER NOT NULL DEFAULT 0);
     CREATE TABLE IF NOT EXISTS tet_care_starts (uid TEXT PRIMARY KEY, starts INTEGER NOT NULL, answer TEXT);
     CREATE TABLE IF NOT EXISTS tet_care_stalls (uid TEXT PRIMARY KEY, tries INTEGER NOT NULL, at TEXT NOT NULL, seen INTEGER NOT NULL DEFAULT 0);
@@ -765,6 +766,20 @@ export function createCaretaker(db, { kata, handovers, problems = async () => []
     return true;
   }
 
+  // Small confirmed problems become tasks by themselves only where the caretaker picks the work and agents may repair. A review
+  // under way can still find that two reports share a cause.
+  async function makeRepairs(space, running) {
+    if (signal.aborted || off(space.id) || settings(space.id).mode !== "act" || !autonomy(space.id).repairs || running.some(job => job.reason === "reports")) return;
+    try {
+      if (!await repairs(space, signal)) return;
+      changed();
+      // The next round starts on them.
+      queued = true;
+    } catch (error) {
+      if (!signal.aborted) console.warn("The caretaker could not make repair tasks:", error.status ?? error.name);
+    }
+  }
+
   // Starts at most one report-assessment thread in a Space, within its limit and after the person's tasks.
   async function startReports(space, running, used) {
     if (signal.aborted || off(space.id) || used >= slots(settings(space.id))) return used;
@@ -1106,6 +1121,7 @@ export function createCaretaker(db, { kata, handovers, problems = async () => []
       // What stopped this one stops the next one too.
       if (!sent) { blocked = true; break; }
     }
+    if (!board.partial) await makeRepairs(space, running);
     if (!blocked && !board.partial) used = await startReports(space, running, used);
   }
 

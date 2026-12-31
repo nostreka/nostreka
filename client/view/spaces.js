@@ -255,7 +255,7 @@ function edit(state, space, afterCreate) {
 }
 
 export function newProjectDialog(state, spaceId, onCreated) {
-  const space = state.spaces.find(s => s.id === spaceId);
+  const space = (state.spaceMove ?? state).spaces.find(s => s.id === spaceId);
   const name = field(t("Project name", "Nazwa projektu"), false, "");
   const hint = el("small", "muted", t(
     "A project keeps conversations, files and decisions about one subject together. Files here are available to agents who have access to this Space.",
@@ -269,12 +269,18 @@ export function newProjectDialog(state, spaceId, onCreated) {
   });
 }
 
+export function threadProject(state) {
+  const { spaceId, spaces, projectsVersion, spaceProjectId } = state.spaceMove ?? state;
+  return projectsVersion === 1 && spaceProjectId ? spaces.find(s => s.id === spaceProjectId && s.parentId === spaceId) : undefined;
+}
+
 export function chooseThreadProject(state) {
   const space = currentSpace(state);
   if (!space) return;
-  const projects = state.spaces.filter(s => s.parentId === space.id && !s.archived)
+  const { spaces } = state.spaceMove ?? state;
+  const projects = spaces.filter(s => s.parentId === space.id && !s.archived)
     .sort((a, b) => a.name.localeCompare(b.name));
-  const currentId = state.spaceProjectId ?? null;
+  const currentId = threadProject(state)?.id ?? null;
   const choices = el("div", "choices");
   const box = dialog(currentId ? t("Change project", "Zmień projekt") : t("Continue as a project", "Kontynuuj jako projekt"),
     el("p", "muted", t(

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+import { savedDownload } from "./saved-download.js";
 import { unzipSync } from "fflate";
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ArrowUpRight, Bookmark, ChevronDown, ChevronLeft, Crosshair, Download, Eye, FileCode2, FileText, FolderSearch, Image, Laptop, MapPin, MessageSquare, Maximize2, Pin, RefreshCw, X } from "lucide-react";
@@ -21,7 +22,7 @@ const visual = file => imageType(file.mime) || htmlType(file.mime);
 const pdf = file => /^application\/pdf(?:;|$)/i.test(file.mime) || /\.pdf$/i.test(file.name);
 const zip = file => /^application\/(?:x-)?zip(?:-compressed)?(?:;|$)/i.test(file.mime) || /\.zip$/i.test(file.name);
 const fileIcon = file => imageType(file.mime) ? Image : htmlType(file.mime) ? FileCode2 : FileText;
-export const canPreview = file => !file.missing && (visual(file) || vector(file.mime) || readable(file) || word(file) || pdf(file) || zip(file));
+export const canPreview = file => !file.missing && !file.fullSizeBytes && (visual(file) || vector(file.mime) || readable(file) || word(file) || pdf(file) || zip(file));
 export const fileKey = ({ source, environmentId, threadId, messageId, fileId }) =>
   JSON.stringify([source, environmentId, threadId, messageId, fileId]);
 
@@ -103,6 +104,10 @@ function useFile(file, { inline, draft, load = previewFile, skip } = {}) {
         if (disposed && url) URL.revokeObjectURL(url);
         if (!disposed) setResult(data);
       } catch (error) {
+        if (error.status === 413 && inLibrary(file)) {
+          if (!disposed) setResult({ separate: true });
+          return;
+        }
         const gone = [403, 404, 410].includes(error.status);
         if (!disposed) setResult({ gone, error: gone ? t("This file is no longer available.", "Ten plik nie jest już dostępny.") :
           t("Couldn’t open this file. Its computer may be offline or the file may be gone.",
@@ -120,7 +125,7 @@ function useFile(file, { inline, draft, load = previewFile, skip } = {}) {
       observer?.disconnect();
       if (url) URL.revokeObjectURL(url);
     };
-  }, [attempt]);
+  }, [attempt, file.fileRef?.delivery]);
   return { ...result, node, retry() { setResult({}); retry(attempt + 1); } };
 }
 
@@ -131,6 +136,27 @@ export function Thumbnail({ file, draft = false }) {
     {url && !broken ? <img src={url} alt={file.name} draggable={false} onError={() => setBroken(true)} /> :
       <><Image />{!draft && <span className="truncate">{error || file.name}</span>}</>}
   </span>;
+}
+
+// This button goes away once the retry is accepted. The reader or the card it stood in keeps the focus, and with it Escape.
+const handOverFocus = node => () => {
+  if (document.activeElement !== node) return;
+  (node.closest(".result-file")?.querySelector(".open-result") ?? node.closest(".artifact")?.querySelector(".artifact-bar :is(button, select)"))
+    ?.focus({ preventScroll: true });
+};
+
+function RetrySave({ file }) {
+  if (!file.canRetryDelivery || file.delivery?.state !== "failed" || file.missing) return null;
+  const label = t("Retry saving", "Ponów zapis");
+  return <button type="button" ref={handOverFocus} className="accent retry-save" aria-label={label + " · " + fileLabel(file)}
+    onClick={event => run(event.currentTarget, async () => {
+      try {
+        await request("retryFileDelivery", { ref: file.ref, operationId: file.delivery.operationId });
+      } catch {
+        throw new Error(t("Couldn’t retry saving. Check the connection to the source computer.",
+          "Nie udało się ponowić zapisu. Sprawdź połączenie z komputerem źródłowym."));
+      }
+    })}>{label}</button>;
 }
 
 export function Attachment({ file, links, save, reply }) {
@@ -154,6 +180,7 @@ export function Attachment({ file, links, save, reply }) {
             {note && <>{(facts || reply) && " · "}<strong className="file-note">{note}</strong></>}</small></span>
       </>}
     </button>
+    {!lost && <RetrySave file={file} />}
     {reply && file.missing && links.askFile && <button className="accent" onClick={() => links.askFile(file.name)}>
       {t("Ask for file", "Poproś o plik")}</button>}
     {save && !lost && canSave(file) && <Tool icon={Bookmark} label={t("Save this version to Files", "Zapisz tę wersję w plikach")}
@@ -210,6 +237,7 @@ export function InlinePage({ file, links, save, writable }) {
     </div>
     <div className="result-actions row">
       <small className="file-name">{fileLabel(file)}{note && <> · <strong className="file-note">{note}</strong></>}</small>
+      {!lost && <RetrySave file={file} />}
       <button onClick={() => links.openFile(file)}><Eye />{t("Preview", "Podgląd")}</button>
       {writable && !lost && <button onClick={() => links.openFile(file, true)}><Crosshair />{t("Point out a change", "Wskaż zmianę")}</button>}
       {!lost && <Tool icon={Maximize2} label={t("Open file separately", "Otwórz plik osobno")} action={() => openSeparately(file)} />}
@@ -255,9 +283,19 @@ export function Pdf({ src, name }) {
 function saveCopy(name, data) {
   const link = el("a");
   link.download = name;
-  link.href = URL.createObjectURL(new Blob([fileBytes(data)], { type: "application/octet-stream" }));
+  link.href = URL.createObjectURL(data instanceof Blob ? data : new Blob([fileBytes(data)], { type: "application/octet-stream" }));
   link.click();
   setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+}
+
+async function downloadVersion(file, load) {
+  if (!file.fullSizeBytes || !inLibrary(file)) {
+    try { return saveCopy(file.name, await readFile(file, load)); }
+    catch (error) { if (error.status !== 413 || !inLibrary(file)) throw error; }
+  }
+  const version = savedVersion(file.fileRef);
+  const blob = await readFile(file, () => savedDownload(offset => request("savedChunk", { ...version, offset })));
+  saveCopy(file.name, blob);
 }
 
 const maxEntry = 16 * 1024 * 1024;
@@ -362,7 +400,11 @@ export function HostPreview({ position, revision, threadId, links, original, clo
     </div>
     {original && <Versions host={links.host} path={path} original={original} />}
     <bdi className="file-path truncate" title={path}>{result?.path || path}</bdi>
-    {!original && <p className="file-facts row"><Laptop aria-hidden />{hostFile(links.host)}</p>}
+    {!original && <div className="file-facts row wrap"><Laptop aria-hidden />{hostFile(links.host)}
+      {shown && !position.fromDisk && links.askFile && <button className="accent" onClick={() => {
+        if (links.askFile(path)) close();
+      }}>{t("Ask for attachment", "Poproś o załącznik")}</button>}
+    </div>}
     <div className="stage">
       {!result ? <div className="preview-message" role="status">{t("Opening file…", "Otwieranie pliku…")}</div> :
         result.kind === "download" ? <Opened data={result} file={file} position={position} links={links}
@@ -407,8 +449,11 @@ function Canvas({ file, marking, point, mark, cancel, close, links, position, lo
       if (links.askFile(position?.path || file.name)) close();
     }}>{t("Ask for file", "Poproś o plik")}</button>}
   </div>;
+  if (file.fullSizeBytes && !inLibrary(file)) return <div className="preview-message" role="status">
+    {t("This large file will be available to download after saving.", "Ten duży plik będzie można pobrać po zapisaniu w Plikach.")}
+  </div>;
   if (separate || !canPreview(file)) return <div className="preview-message">
-    <p>{separate ? t("This file is too large or can’t be shown here.", "Ten plik jest za duży albo nie da się go tu pokazać.") :
+    <p>{separate || file.fullSizeBytes ? t("This file is too large or can’t be shown here.", "Ten plik jest za duży albo nie da się go tu pokazać.") :
       t("This file format has no preview.", "Brak podglądu tego formatu.")}</p>
     <button className="secondary" onClick={e => run(e.currentTarget, save)}><Download />{t("Save a copy", "Zapisz kopię")}</button>
   </div>;
@@ -451,8 +496,8 @@ function Canvas({ file, marking, point, mark, cancel, close, links, position, lo
 function Facts({ file, files, change, source, lost }) {
   const older = olderVersion(file);
   const current = currentVersion(file, files);
-  const delivery = lost ? t("This version is no longer available.", "Ta wersja nie jest już dostępna.") : { pending: t("Saving to Files. Not confirmed yet.", "Zapisywanie w Plikach. Jeszcze bez potwierdzenia."),
-    failed: t("Not saved in Files.", "Nie zapisano w Plikach."),
+  const delivery = lost ? t("This version is no longer available.", "Ta wersja nie jest już dostępna.") : { pending: file.delivery?.reason ? fileNote(file) : t("Saving to Files. Not confirmed yet.", "Zapisywanie w Plikach. Jeszcze bez potwierdzenia."),
+    failed: fileNote(file),
     confirmed: t("Saved in Files.", "Zapisano w Plikach.") }[file.fileRef?.delivery];
   const version = older ? t("Older version. There is a newer one.", "Starsza wersja. Jest nowsza.") :
     !lost && versionsOf(file, files).length > 1 && t("Current version.", "Aktualna wersja.");
@@ -461,6 +506,7 @@ function Facts({ file, files, change, source, lost }) {
     {(version || delivery) && <span role="status">
       {version && <span className={older ? "warning" : ""}>{version}</span>}{version && delivery && " "}
       {delivery && <span className={lost || file.fileRef.delivery === "failed" ? "warning" : ""}>{delivery}</span>}</span>}
+    {!lost && <RetrySave file={file} />}
     {current && <button className="accent" onClick={event => {
       // This button goes away with the older version. The name of the file keeps the focus in the reader.
       event.currentTarget.closest(".artifact").querySelector(".file-switch select").focus();
@@ -474,8 +520,9 @@ function Facts({ file, files, change, source, lost }) {
 // The reader of one exact version. A list of files can use it too, with its own `load` and without the marking props.
 export function Preview({ file, files = [file], change, point, mark, marking = false, setMarking, close, readOnly, links = {}, position,
   source, load = previewFile, separate = () => openSeparately(file), before, after, inFiles = false,
-  save = async () => saveCopy(file.name, await readFile(file, load)) }) {
+  save = () => downloadVersion(file, load) }) {
   const key = fileKey(file.ref);
+  const download = !file.fullSizeBytes || inLibrary(file);
   const Icon = fileIcon(file);
   const lost = useLost(file);
   return <section className="artifact" aria-label={t("File preview", "Podgląd pliku")}>
@@ -495,7 +542,7 @@ export function Preview({ file, files = [file], change, point, mark, marking = f
         onClick={() => setMarking(!marking)}>
         {marking ? <X /> : <Crosshair />}<span>{marking ? t("Cancel", "Anuluj") : t("Point out a change", "Wskaż zmianę")}</span>
       </button>}
-      {!lost && <Tool icon={Download} label={t("Save a copy", "Zapisz kopię")} action={save} />}
+      {!lost && download && <Tool icon={Download} label={t("Save a copy", "Zapisz kopię")} action={save} />}
       {!lost && separate && canPreview(file) && <Tool icon={ArrowUpRight} label={t("Open file separately", "Otwórz plik osobno")} action={separate} />}
       {!lost && !inFiles && inLibrary(file) && <Tool icon={FolderSearch} label={t("Show in Files", "Pokaż w Plikach")} action={() =>
         request("openSpace", { spaceId: file.fileRef.spaceId, show: { tab: "files", file: { id: file.fileRef.itemId, versionId: file.fileRef.revisionId } } })} />}

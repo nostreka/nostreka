@@ -4,7 +4,7 @@ import { browserName, device, leaveDevice } from "./device.js";
 import { browserSlot, choices, claimTemporaryTab, defaultHost, forgetDevice, loadDevice, markTemporaryTabHidden, replaceDevice, saveChoice, saveDefaultHost, saveDevice, saveThreadView, signInSlot, threadViews } from "./profile.js";
 import { connectRoute, joinParts, readHosts, reconcileHandoffs, refusals, storageRoute } from "./transport.mjs";
 import { attachControl } from "./control.mjs";
-import { binaryExchange, continuationDeleted, excludesPersonalGuidance, guidanceSpace, dictationHosts, portalNavigation, remoteTabPlace, searchResults, storageExchange } from "./exchange.js";
+import { binaryExchange, continuationDeleted, excludesPersonalGuidance, guidanceSpace, dictationHosts, messageFileResults, portalNavigation, remoteTabPlace, searchResults, storageExchange } from "./exchange.js";
 import { guidanceSession } from "./channel.mjs";
 import { button, date, notice, t, withdraw } from "./ui.js";
 import { phraseReason } from "./integration.js";
@@ -292,6 +292,23 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     return searchResults(results, current, !!grants("tet").length);
   }
 
+  // The home never searches the threads of other computers, so each one looks through its own messages.
+  async function messageFiles({ query, thread }, signal) {
+    const results = await readHosts(grants("host"), async (host, deadline) => {
+      const request = host.request;
+      if (!request || !host.nav) throw offline();
+      try {
+        const { session, value } = await limited(() => request("search", { query, thread, files: true }, deadline));
+        return { host, request, session, value };
+      } catch (error) {
+        if (error.status === 401 && host.request === request) revoke(host);
+        throw error;
+      }
+    }, signal, 12000, 2500);
+    signal?.throwIfAborted();
+    return messageFileResults(results, navigation());
+  }
+
   const keepSpace = () => failure(503, t("Tet must be online to keep this thread in its Space.",
     "Tet musi być online, żeby wątek pozostał w swoim Space."));
 
@@ -314,8 +331,10 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     const { environmentId } = route;
     const spaceId = fork ? lastSpace(route)?.id : route.spaceId || "personal";
     const nav = navigation();
-    const rawProjectId = fork ? lastProject(route) : route.spaceProjectId ?? null;
-    const project = rawProjectId && nav.spaces.find(s => s.id === rawProjectId && s.parentId === spaceId);
+    const wanted = fork ? lastProject(route) : route.spaceProjectId;
+    // Without the home nobody could keep the project the person chose.
+    if (!fork && wanted && !nav.home) throw keepSpace();
+    const project = wanted && nav.spaces.find(s => s.id === wanted && s.parentId === spaceId);
     const projectId = project?.id ?? null;
     if (!home && (fork || (spaceId === "personal" && !projectId))) return;
     const request = !other && home?.request;
@@ -422,7 +441,9 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     const row = nav.threads.find(from);
     if (other || !request || !nav.home || !row?.spaceId || row.unplaced) throw keepSpace();
     if (nav.assignments.some(a => a.helper && from(a.ref))) throw ended();
-    if (row.spaceId === "personal" && !row.originRef) return;
+    // The home also carries the project over. A computer that cannot reserve still moves a thread of Personal.
+    const carries = lastProject(view) && view.moveAction?.reservation && home.nav.handoffs;
+    if (row.spaceId === "personal" && !row.originRef && !carries) return;
     if (!view.moveAction?.reservation || !home.nav.handoffs || (row.originRef && !home.nav.continuationsFollow)) throw failure(409, t("Update Nostreka AI on this computer and Tet’s computer.",
       "Zaktualizuj Nostreka AI na tym komputerze i komputerze Teta."));
     const handoffFrom = { environmentId: view.environmentId, threadId: view.threadId };
@@ -890,10 +911,8 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       if (!view.threadId || view.parentThreadId || view.readOnly) throw ended();
       const { environmentId, threadId } = view;
       const spaceId = lastSpace(view)?.id ?? "personal";
-      const value = await callHome(home, view, spaceId, "setThreadProject", {
-        ref: { source: "seszat", environmentId, threadId },
-        projectId: body.params?.projectId ?? null,
-      }, signal);
+      const value = await home.request("setThreadProject", { spaceId, ref: { environmentId, threadId },
+        projectId: body.params?.projectId ?? null }, signal);
       readNavigation(home);
       if (views.get(data.id) !== view) throw ended();
       return { value };
@@ -928,9 +947,26 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       if (views.get(data.id) !== view) throw ended();
       return { value };
     }
+    // The computer deletes the thread, the home knows and deletes its files.
+    if (action === "call" && ["threadFiles", "deleteThread"].includes(body.method) && view?.host.route.service === "host") {
+      const [home, other] = grants("tet");
+      const { environmentId, threadId } = view, ref = { environmentId, threadId };
+      if (!threadId || view.parentThreadId || view.readOnly) throw ended();
+      if (body.method === "threadFiles") {
+        if (other || home?.nav?.fileDeliveryVersion !== 1) return { value: { files: [], pending: [], kept: 0 } };
+        if (!home.request) throw offline();
+        return { value: await home.request("threadFiles", { ref }, signal) };
+      }
+      const { files = [], pending = [] } = body.params;
+      if (!view.host.request) throw offline();
+      const value = await view.host.request(action, { ...body, id: view.id }, signal);
+      if (!files.length && !pending.length) return { value };
+      try { return { value: await home.request("deleteThreadFiles", { ref, files, pending }, AbortSignal.timeout(60_000)) }; }
+      catch { return { value: { failed: true } }; }
+    }
     // A work host has no library. The home opens a confirmed version, also while that computer is off.
     const wanted = action === "call" &&
-      (body.method === "openSaved" ? body.params : body.method === "previewFile" && body.params.saved);
+      (["openSaved", "savedChunk"].includes(body.method) ? body.params : body.method === "previewFile" && body.params.saved);
     // Losing that computer ends its view, but the conversation stays on screen.
     const kept = wanted && !view && active();
     const thread = view ? view.host.route.service === "host" && view :
@@ -941,14 +977,16 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       const shown = () => active()?.id === data.id || (view && views.get(data.id) === view);
       try {
         if (!libraryOnline() || lastSpace(thread)?.id !== saved.spaceId) throw offline();
-        const value = await callHome(home, {}, saved.spaceId, "openSaved", { id: saved.id, versionId: saved.versionId }, signal);
+        const chunk = body.method === "savedChunk";
+        const value = await callHome(home, {}, saved.spaceId, chunk ? "savedChunk" : "openSaved",
+          { id: saved.id, versionId: saved.versionId, ...(chunk && { offset: saved.offset }) }, signal);
         withheld.forget(saved);
         if (!shown()) throw ended();
         return { value };
       } catch (error) {
         // Only a library out of reach leads back to the message's copy. A deleted version stays deleted.
         withheld.note(saved, error);
-        if (!preview || signal?.aborted || !shown()) throw error;
+        if (!preview || error.status === 413 || signal?.aborted || !shown()) throw error;
         const status = withheld.status(saved);
         if (status) throw failure(status, "This file is no longer available.");
       }
@@ -992,6 +1030,12 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       if (!view || !threadIds.every(id => threads.some(t => t.environmentId === environmentId && t.threadId === id && !t.unplaced && (!home || shown.has(t.spaceId))))) throw ended();
       return { value: await executor(environmentId).request("peekThreads", { threadIds }, signal) };
     }
+    if (action === "call" && body.method === "messageFiles") {
+      if (!view) throw ended();
+      const value = await messageFiles(body.params, signal);
+      if (views.get(data.id) !== view) throw ended();
+      return { value };
+    }
     if (action === "search" || action === "resolve") {
       if (!view) throw ended();
       let value;
@@ -1012,7 +1056,10 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     if (action === "open") {
       body.seen = host.nav?.revision;
       // A host channel has no home. Sending the placement would make its view wait for Tet.
-      if (host.route.service === "host") delete body.spaceId;
+      if (host.route.service === "host") {
+        delete body.spaceId;
+        delete body.spaceProjectId;
+      }
     }
     // The host leaves out the lists that this tab has. An answer completes the ones named here.
     const listed = host.nav;
@@ -1080,9 +1127,10 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     // A work host has no library grant. Only the page can read the selected bytes
     // from the home and hand them to the host alongside the person's other uploads.
     if (action === "call" && host.route.service === "host" &&
-        (body.method === "library" || (body.method === "send" && body.params.revisions?.length))) {
+        (["library", "fileSearch"].includes(body.method) || (body.method === "send" && body.params.revisions?.length))) {
       const [home, other] = grants("tet");
-      if (other || !home?.request || home.nav?.fileDeliveryVersion !== 1 || view.readOnly) throw ended();
+      if (other || !home?.request || view.readOnly ||
+          home.nav?.[body.method === "fileSearch" ? "fileSearchVersion" : "fileDeliveryVersion"] !== 1) throw ended();
       const placement = () => {
         const placed = view.threadId ? lastSpace(view) : undefined;
         return placed === null ? null : placed?.parentId ?? placed?.id ?? spaceId;
@@ -1094,7 +1142,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
         if (views.get(data.id) !== view || host.request !== request || placement() !== target) throw ended();
         return file;
       };
-      if (body.method === "library") return { value: await read("library", {}) };
+      if (body.method !== "send") return { value: await read(body.method, body.params ?? {}) };
       const { revisions, ...params } = body.params;
       const files = [...params.files];
       for (const { itemId, revisionId, spaceId } of revisions) {
@@ -1142,7 +1190,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
     if (action === "open") {
       const id = crypto.randomUUID();
       views.set(id, { host, id: value.id, spaceId: data.spaceId || "personal", parentThreadId: data.parentThreadId,
-        starts: starts ? { environmentId: data.environmentId, spaceId: data.spaceId } : undefined,
+        starts: starts ? { environmentId: data.environmentId, spaceId: data.spaceId, spaceProjectId: data.spaceProjectId } : undefined,
         archive: archive ?? (["chatgpt", "backup"].includes(data.originRef?.source) ? data.originRef : undefined) });
       value.id = id;
       // Later sends keep these rules even if the home goes away first.

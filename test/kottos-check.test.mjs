@@ -1,16 +1,20 @@
 // SPDX-License-Identifier: MPL-2.0
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
-import { assertMatchingPackage, checkChange, formatReport, planCheck, readChange } from "../kottos/check.mjs";
+import { assertMatchingPackage, checkChange, formatReport, freshness, planCheck, readChange } from "../kottos/check.mjs";
+import { judgeChange } from "../kottos/change-test.mjs";
 import { inspectWorktreeChanges } from "../kottos/overlay.mjs";
 import { loadPlaywright, resolveChromiumExecutable } from "../kottos/playwright.mjs";
 import { makeOverlayWorktree } from "./fixtures/kottos-worktree.mjs";
 
 const packageDir = process.env.NOSTREKA_AI_PACKAGE;
+// The command records its runs, but not those of a test.
+process.env.NOSTREKA_TRIALS = mkdtempSync(join(tmpdir(), "kottos-n12-trials-"));
+test.after(() => rmSync(process.env.NOSTREKA_TRIALS, { recursive: true, force: true }));
 const skip = !packageDir ? "Set NOSTREKA_AI_PACKAGE to an unpacked package."
   : await loadPlaywright().then(({ chromium }) => !resolveChromiumExecutable(chromium) && "No Chromium browser found.", error => error.message);
 
@@ -82,6 +86,33 @@ test("passed scenarios never claim the change itself was verified", () => {
   assert.match(text, /- Only a part: Spaces \(`client\/view\/space-page\.js`\)/);
 });
 
+test("only a test that failed without a fix and passes with it verifies the fix", () => {
+  const fix = (before, after) => judgeChange({ kind: "fix", before: { result: before }, after: { result: after } });
+  assert.equal(fix("failed", "passed"), "verified");
+  assert.equal(fix("passed", "passed"), "not_reproduced");
+  assert.equal(fix("error", "passed"), "error");
+  assert.equal(fix("not_run", "failed"), "failed");
+  assert.equal(fix("not_run", "passed"), "not_run");
+  const feature = (positive, negative) => judgeChange({ kind: "feature", positive: { result: positive }, negative: { result: negative } });
+  assert.equal(feature("passed", "passed"), "verified");
+  assert.equal(feature("passed", "failed"), "failed");
+  assert.equal(feature("passed", "not_run"), "not_run");
+});
+
+test("a test that cannot run is reported before anything is built", async t => {
+  const dir = repository(tempDir(t, "own"), { "connect/pair.mjs": "1" });
+  write(dir, "connect/pair.mjs", "2");
+  const artifactsDir = tempDir(t, "art");
+  const run = test => checkChange({ source: dir, base: "main", artifactsDir, test, verifyBrowser: () => assert.fail("went on") });
+  write(artifactsDir, "half.mjs", "export const criterion = 'x'; export function positive() {}");
+  for (const [file, message] of [["missing.mjs", /Cannot load the test/], ["half.mjs", /must export a criterion and either test\(\)/]]) {
+    const report = await run(join(artifactsDir, file));
+    assert.deepEqual([report.result, report.change_test.result], ["error", "not_run"]);
+    assert.match(report.error, message);
+    assert.match(formatReport(report), /### The change itself: not_run/);
+  }
+});
+
 test("a mismatch between the built package and the running copy fails with an error", async t => {
   assertMatchingPackage(
     { revision: "aaaa1111", inputs_sha256: "1111" },
@@ -119,6 +150,33 @@ test("a mismatch between the built package and the running copy fails with an er
   assert.match(report.error, /Built test package aaaa11111111.*running copy used bbbb22222222/);
   assert.equal(stopped, true);
   assert.ok(report.scenarios.every(s => s.result === "not_run"));
+});
+
+test("a release replaced during startup cannot claim the selected inputs", async t => {
+  const source = repository(tempDir(t, "source"), { "tet/main.mjs": "" });
+  write(source, "kottos/check.mjs", "changed");
+  const releaseDir = tempDir(t, "release");
+  const pkg = join(releaseDir, "nostreka-ai");
+  const inputs = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  tet/main.mjs\n";
+  const selected = { build: 1, commit: "a" };
+  for (const swap of ["release", "inputs"]) {
+    write(pkg, "release.json", JSON.stringify(selected));
+    write(pkg, "inputs.sha256", inputs);
+    let stopped = false;
+    const report = await checkChange({ source, base: "main", releaseDir, artifactsDir: tempDir(t, "art"),
+      verifyBrowser() {},
+      async startInstance() {
+        const release = swap === "release" ? { build: 2, commit: "b" } : selected;
+        write(pkg, "release.json", JSON.stringify(release));
+        if (swap === "inputs") write(pkg, "inputs.sha256", inputs + "# replaced\n");
+        return { release, origin: "http://127.0.0.1:1", stop: async () => { stopped = true; } };
+      },
+    });
+    assert.equal(stopped, true);
+    assert.equal(report.result, "error", swap);
+    assert.match(report.error, /running release differs/);
+    assert.ok(report.scenarios.every(s => s.result === "not_run"));
+  }
 });
 
 test("replacing the shared test package after manifest read does not affect or pass the running check", async t => {
@@ -195,7 +253,7 @@ test("a check on another machine falls back here, and a lost connection is no re
   const dir = repository(tempDir(t, "host"), { "tet/space-files.mjs": "export const x = 1;\n" });
   write(dir, "tet/space-files.mjs", "export const x = 2;\n");
   const test_package = { revision: "aaaa11111111", inputs_sha256: "1111" };
-  const run = (openOnHost, startInstance) => checkChange({
+  const run = (openOnHost, startInstance, signal) => checkChange({ signal,
     source: dir, base: "main", artifactsDir: tempDir(t, "art"), testPackage: join(tempDir(t, "pkg"), "nostreka-ai"),
     verifyBrowser: async () => {}, buildPackage: async () => test_package, host: "user@host", openOnHost, startInstance,
     buildThere: async () => { throw Object.assign(new Error("pnpm is missing"), { code: "build_unavailable" }); },
@@ -220,7 +278,22 @@ test("a check on another machine falls back here, and a lost connection is no re
   assert.match(lost.error, /stopped answering during S3, so the check is unfinished/);
   assert.ok(lost.scenarios.every(s => s.result === "not_run"));
   assert.deepEqual(closed, { result: "fail" });
+  assert.equal(lost.session_id, "ses_1");
+  assert.equal(lost.client_result, "fail");
+  assert.equal(lost.cleanup_result, "failed");
+  assert.equal(lost.package.inputs_sha256, test_package.inputs_sha256);
   assert.match(formatReport(lost), /Ran on: `user@host`[^]*Left behind: The copy on user@host was not closed/);
+
+  // An interruption is no failure of the change, also in the evidence of the session.
+  const stopping = new AbortController();
+  const stopped = await run(async () => ({
+    origin: "http://127.0.0.1:1", sessionId: "ses_1",
+    readInstance: async () => { stopping.abort(new Error("Interrupted by SIGTERM.")); return { release: {}, test_package }; },
+    close: async options => { closed = options; },
+  }), () => assert.fail("started here"), stopping.signal);
+  assert.equal(stopped.result, "interrupted");
+  assert.deepEqual(closed, { result: "canceled" });
+  assert.equal(stopped.cleanup_result, "completed");
 });
 
 test("a full package is built on the other machine, and here only when that one is unavailable", async t => {
@@ -288,6 +361,68 @@ test("the change has committed, uncommitted, new and deleted files, but no newer
   await assert.rejects(readChange(dir, "missing"), /Cannot compare with missing\..*--base/s);
 });
 
+test("a directory replaced by a symlink does not bring its target into the local digest", async t => {
+  const source = repository(tempDir(t, "source"), { "dir/file": "tracked" });
+  const outside = tempDir(t, "outside");
+  write(outside, "file", "one");
+  rmSync(join(source, "dir"), { recursive: true });
+  symlinkSync(outside, join(source, "dir"));
+  const first = await readChange(source, "main");
+  write(outside, "file", "two");
+  assert.equal((await readChange(source, "main")).local_sha256, first.local_sha256);
+});
+
+test("freshness checks the checkout and test independently of the synthetic package commit", async t => {
+  const source = repository(tempDir(t, "source"), { "README.md": "base" });
+  const artifactsDir = tempDir(t, "art");
+  const run = () => checkChange({ source, artifactsDir, base: "main" });
+  const clean = await run();
+  assert.equal(clean.freshness.status, "current");
+  assert.equal(clean.uncommitted, false);
+  clean.package = { test_revision: "synthetic", base_commit: clean.head_commit };
+  assert.equal((await freshness(clean)).status, "current");
+  assert.equal((await freshness({ version: 1 })).status, "unknown");
+  git(source, "checkout", "-qb", "work");
+  git(source, "commit", "--allow-empty", "-qm", "same files");
+  assert.deepEqual(await freshness(clean), { status: "stale", reasons: ["head_commit"] });
+  write(source, "README.md", "first");
+  write(source, "new.md", "one");
+  const dirty = await run();
+  write(source, "new.md", "two");
+  assert.deepEqual(await freshness(dirty), { status: "stale", reasons: ["local_sha256"] });
+  write(source, "new.md", "one");
+  write(source, "README.md", "second");
+  const report = join(artifactsDir, "report.json");
+  writeFileSync(report, JSON.stringify(dirty));
+  const cli = spawnSync(process.execPath, [new URL("../kottos/check.mjs", import.meta.url).pathname,
+    "--source", source, "--freshness", report], { encoding: "utf8" });
+  assert.equal(cli.status, 1);
+  assert.deepEqual(JSON.parse(cli.stdout), { status: "stale", reasons: ["local_sha256"] });
+
+  const file = join(artifactsDir, "own.mjs");
+  writeFileSync(file, `export const criterion = "x"; export function test() {}`);
+  const changed = await checkChange({ source, artifactsDir, base: "main", test: file, verifyBrowser() {
+    writeFileSync(file, "// edited during the check");
+    throw new Error("stop before build");
+  } });
+  assert.match(changed.change_test.sha256, /^[a-f0-9]{64}$/);
+  assert.deepEqual(changed.freshness, { status: "stale", reasons: ["test_sha256"] });
+  assert.match(formatReport(changed), /Evidence: [*][*]stale/);
+});
+
+test("a close declaration cannot verify a change, even after passing scenarios", async t => {
+  const source = repository(tempDir(t, "source"), { "README.md": "base" });
+  const report = await checkChange({ source, base: "main", artifactsDir: tempDir(t, "art") });
+  Object.assign(report, { result: "passed", coverage: "covered_partial", session_id: "ses_1",
+    client_result: "pass", cleanup_result: "failed", scenarios: [{ id: "S5", checks: "web", result: "passed" }] });
+  const text = formatReport(report);
+  assert.match(text, /Client declaration .*pass/);
+  assert.match(text, /Cleanup: failed/);
+  assert.match(text, /Change assertions: not_provided/);
+  assert.match(text, /the change itself was not verified/);
+  assert.ok(report.never_checked.includes("native mobile app"));
+});
+
 test("a change without a scenario runs nothing and says so", async t => {
   const dir = repository(tempDir(t, "git"), { "connect/pair.mjs": "1" });
   write(dir, "connect/pair.mjs", "2");
@@ -315,7 +450,7 @@ test("an unreadable change still leaves both reports and claims no coverage", as
 });
 
 // Checks a change of one file on the package under test, which takes the place of the earlier test package.
-async function checkWebChange(t, file, css) {
+async function checkWebChange(t, file, css, changeTest) {
   const dir = makeOverlayWorktree(tempDir(t, "wt"), packageDir);
   try { inspectWorktreeChanges(dir, packageDir); } catch (error) {
     if (error.code !== "full_build_required") throw error;
@@ -330,18 +465,49 @@ async function checkWebChange(t, file, css) {
   // A release from other sources, so the check has to go on to the test package.
   const releaseDir = tempDir(t, "release");
   write(releaseDir, "nostreka-ai/inputs.sha256", `${"0".repeat(64)}  tet/main.mjs\n`);
-  return checkChange({ source: dir, base: "main", artifactsDir, releaseDir, testPackage: packageDir });
+  let test;
+  if (changeTest) write(artifactsDir, "own.mjs", changeTest), test = join(artifactsDir, "own.mjs");
+  const report = await checkChange({ source: dir, base: "main", artifactsDir, releaseDir, testPackage: packageDir, test });
+  assert.equal(git(dir, "worktree", "list").trim().split("\n").length, 1, "the checkout of the base is gone");
+  return report;
 }
+
+// Reads a style that the change sets, so it fails on the base with an assertion.
+const readsStyle = `import assert from "node:assert/strict";
+export const criterion = "The web app has the new rule.";
+export async function test({ page }) {
+  await page.evaluate(() => { const node = document.createElement("i"); node.className = "kottos-own-test"; document.body.append(node); });
+  assert.equal(await page.locator(".kottos-own-test").evaluate(node => getComputedStyle(node).zIndex), "7");
+}`;
 
 test("web changes run on an overlay", { skip, timeout: 240_000, concurrency: true }, t => Promise.all([
   t.test("a failed scenario doesn't hide the others", async t => {
-    const report = await checkWebChange(t, "client/view/space-home.css", "\n.new-space-task { min-width: 520px; }\n");
+    const report = await checkWebChange(t, "client/view/space-home.css", "\n.new-space-task { min-width: 520px; }\n.kottos-own-test { z-index: 7; }\n", readsStyle);
     if (!report) return;
     assert.deepEqual([report.result, report.build_mode], ["failed", "overlay"], report.error);
+    const { result, before, after } = report.change_test;
+    assert.deepEqual([result, before.result, after.result], ["verified", "failed", "passed"], before.error);
+    assert.equal(before.build_mode, "overlay");
+    assert.equal(report.freshness.status, "current");
+    for (const copy of [before, report]) {
+      assert.match(copy.package.inputs_sha256, /^[0-9a-f]{64}$/);
+      assert.match(copy.package.overlay_sha256, /^[0-9a-f]{64}$/);
+      assert.equal(copy.cleanup_result, "completed");
+    }
+    for (const name of ["before", "after"]) assert.ok(existsSync(join(report.artifacts, `change-${name}-trace.zip`)));
     assert.deepEqual(report.package.overlay_files, ["client/view/space-home.css"]);
     assert.deepEqual(report.scenarios.map(({ id, result }) => [id, result]), [["S3", "passed"], ["S4", "passed"], ["S5", "failed"]]);
     assert.match(report.scenarios[2].error, /outside the 390×844 screen/);
     assert.ok(existsSync(join(report.artifacts, "s5-trace.zip")));
+  }),
+  t.test("green scenarios don't make up for a test that broke off", async t => {
+    const report = await checkWebChange(t, "client/view/space-page.js", "\n", `export const criterion = "x";
+export async function positive({ page }) { await page.locator("#missing").click({ timeout: 100 }); }
+export async function negative() {}`);
+    if (!report) return;
+    assert.deepEqual(report.scenarios.map(({ id, result }) => [id, result]), [["S3", "passed"]], report.error);
+    assert.deepEqual([report.result, report.change_test.result, report.change_test.positive.result, report.change_test.negative.result],
+      ["error", "error", "error", "passed"]);
   }),
   t.test("also when inputs.sha256 lacks the only changed file", async t => {
     const file = "overlay/src/zen/tabs/nostreka-tet.css";

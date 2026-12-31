@@ -376,7 +376,7 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
           if (hasProjectColumn) {
             sql.run`UPDATE lib_threads SET spaceId=${parentId}
               WHERE spaceId=${id}
-                OR (placedBy=${id} AND spaceId=${fromSpace})
+                OR (placedBy=${id} AND (projectId IS NULL OR projectId=${id}) AND spaceId=${fromSpace})
                 OR (projectId=${id} AND placedBy IS NULL AND spaceId=${fromSpace})`;
           } else {
             sql.run`UPDATE lib_threads SET spaceId=${parentId}
@@ -409,7 +409,7 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
       if (follow) {
         movingThreads = Number((hasProjectColumn
           ? sql.get`SELECT count(*) AS n FROM lib_threads WHERE key->>'source'='seszat' AND NOT EXISTS (SELECT 1 FROM lib_removed r WHERE r.key=lib_threads.key)
-              AND (spaceId=${id} OR (placedBy=${id} AND spaceId=${from}) OR (projectId=${id} AND placedBy IS NULL AND spaceId=${from}))`
+              AND (spaceId=${id} OR (placedBy=${id} AND (projectId IS NULL OR projectId=${id}) AND spaceId=${from}) OR (projectId=${id} AND placedBy IS NULL AND spaceId=${from}))`
           : sql.get`SELECT count(*) AS n FROM lib_threads WHERE key->>'source'='seszat' AND NOT EXISTS (SELECT 1 FROM lib_removed r WHERE r.key=lib_threads.key)
               AND (spaceId=${id} OR (placedBy=${id} AND spaceId=${from}))`
         )?.n ?? 0);
@@ -692,10 +692,20 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
         conflict(proj.parentId === currentSpace, 'Project does not belong to this Space.');
       }
       sql.run`INSERT OR IGNORE INTO lib_threads(key,spaceId) VALUES (${key},${currentSpace})`;
-      sql.run`UPDATE lib_threads SET projectId=${projectId}
+      // A thread taken out of the project that placed it no longer follows that project to another Space.
+      sql.run`UPDATE lib_threads SET projectId=${projectId}, placedBy=CASE WHEN placedBy=projectId AND projectId IS NOT ${projectId} THEN 'person' ELSE placedBy END
         WHERE key=${key} OR continuation=${key} OR key IN (SELECT target FROM lib_handoffs WHERE source=${key})`;
       return { spaceId: currentSpace, projectId };
     });
+  }
+
+  // The projects of the conversations that delivered each file. The file itself stays in its Space.
+  function deliveredProjects() {
+    if (!hasProjectColumn) return new Map();
+    const rows = sql.all`SELECT DISTINCT d.itemId, t.projectId FROM lib_deliveries d
+      JOIN lib_threads t ON t.key=d.root JOIN lib_spaces p ON p.id=t.projectId AND p.parentId=t.spaceId
+      JOIN lib_revisions r ON r.id=d.itemId AND r.spaceId=t.spaceId WHERE d.state='confirmed'`;
+    return new Map([...Map.groupBy(rows, row => row.itemId)].map(([id, group]) => [id, group.map(row => row.projectId)]));
   }
 
   function projectThreadKeys(projectId) {
@@ -744,7 +754,7 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
     found(!removed(thread));
     if (hasProjectColumn) {
       sql.run`INSERT OR IGNORE INTO lib_threads(key,spaceId,placedBy,projectId)
-        VALUES (${json(thread)},${s},${s === 'personal' ? null : 'person'},${resolvedProject})`;
+        VALUES (${json(thread)},${s},${s === 'personal' ? null : resolvedProject ?? 'person'},${resolvedProject})`;
     } else {
       sql.run`INSERT OR IGNORE INTO lib_threads(key,spaceId,placedBy)
         VALUES (${json(thread)},${s},${s === 'personal' ? null : 'person'})`;
@@ -1752,7 +1762,7 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
     return { space: space(id), status: storageStatus(id, { all: true }) };
   }
 
-  return { spaces, space, allSpaces, assignments, lookupOff, setLookupOff, lookupsOff, reserveHandoff, finishHandoff, moveContinuation, handoffs, linkProjects, renameProject, createProject, createSpace, updateSpace, previewProjectMove, spaceDeletePreview, deleteSpace, move, assign, keep, unplaced, place, projectOf, setThreadProject, projectThreadKeys, spaceOf, savedSpaceOf, hideFile, showFile, fileHidden, hiddenFiles, environmentOf, canRead, canReadRestored, page,
+  return { spaces, space, allSpaces, assignments, lookupOff, setLookupOff, lookupsOff, reserveHandoff, finishHandoff, moveContinuation, handoffs, linkProjects, renameProject, createProject, createSpace, updateSpace, previewProjectMove, spaceDeletePreview, deleteSpace, move, assign, keep, unplaced, place, projectOf, setThreadProject, deliveredProjects, projectThreadKeys, spaceOf, savedSpaceOf, hideFile, showFile, fileHidden, hiddenFiles, environmentOf, canRead, canReadRestored, page,
     continuation, linkContinuation, importConversation, inventory, remove, threads, open, file, fileSize,
     search, readHit, items, item, itemOf, reference, documents, version, versions, versionHistory, note, save, deliver, undo, atomic,
     spaceFiles, reconcileSpaceFiles, storageBindings, storageStatus, setDefaultStorage, setSpaceStorage, recreateSpaceFolder, uncreatedSpaces, markSpaceFolderCreated };

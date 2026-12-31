@@ -945,7 +945,7 @@ Nostreka merges on GitHub by itself. For another forge, or releases that only yo
 |---|---|
 | `target` | `account`, `accountId`, `base` and `branches` |
 | `state` | `state` (`open`, `merged`, `closed`), `draft`, `head`, `branch`, `mergeability`, `mergedAt`, `fork`, `approvals`, `checks`, and `hold` while a release needs the branch to stay as it is. With `base`: also `base` with `state`, `headSha`, `headParents`, `baseBranch`, `baseSha`, `mergeCommitSha`, `mergeState`, `mergeQueue`, `baseChecks`, `mergeChecks`, and in `overlap` the files that both sides changed (`since` a commit, when given), with `overlapComplete` |
-| `merge`, `update`, `retry` | Any object. Merge only this `head`, bring `base` into the branch, or run the check `checkUrl` again. The home reads the state afterwards and never repeats an action whose answer got lost |
+| `merge`, `update`, `retry` | Any object. Merge only this `head`, bring `base` into the branch, or run the check `checkUrl` again, and fail when the signed-in account is not `accountId`. The home reads the state afterwards and never repeats an action whose answer got lost |
 | `release` | For the merged commit `merge`: `state` is `none`, `superseded` or `tracked` with `destinations` (`place`, `kind`, `confirmed`, `sha`, `version`). `job` names the timetable job that carries it, `promote` lists inputs for the job `promote`, and `stuck` says in words for the author why it does not get there. `agent` says that an agent releases this repository |
 
 A check has `name`, `url` and `status` (`pending`, `success`, `failure`, `cancelled`, `skipped`). Report a check that has to come but has not started as `pending`, or the change is merged without it.

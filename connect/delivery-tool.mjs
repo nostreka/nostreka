@@ -49,8 +49,9 @@ export function createDeliveryTool(settings) {
         fail(502, "This computer’s delivery tool gave no answer.");
       return row;
     },
-    act: ({ action, repository, number, head, base, checkUrl }, signal) =>
-      ask({ ask: action, repository, number, head, base, ...(checkUrl && { checkUrl }) }, signal),
+    // The tool compares the account once more when it writes.
+    act: ({ action, repository, number, accountId, head, base, checkUrl }, signal) =>
+      ask({ ask: action, repository, number, accountId, head, base, ...(checkUrl && { checkUrl }) }, signal),
     async release({ repository, number, head, mergeSha, computer }, signal) {
       const row = await ask({ ask: "release", repository, number, head, merge: mergeSha, ...(computer && { computer }) }, signal);
       if (!["tracked", "none", "superseded"].includes(row.state) || (row.state === "tracked" && !(Array.isArray(row.destinations) && row.destinations.length)))

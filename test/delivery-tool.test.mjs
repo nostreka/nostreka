@@ -27,13 +27,14 @@ const ok = [{ name: "CI", status: "success", url: "run-1" }], red = [{ name: "CI
 const script = `import fs from "node:fs";
 const [file, action] = process.argv.slice(2), ask = JSON.parse(fs.readFileSync(0, "utf8")), world = JSON.parse(fs.readFileSync(file));
 const pull = world.pulls[ask.number], save = () => fs.writeFileSync(file, JSON.stringify(world));
-if (action !== "pull" || world.away) process.exit(1);
+if (action !== "pull" || world.away || (world.silent && ask.ask === "state" && pull.state === "merged")) process.exit(1);
 let answer = {};
-if (ask.ask === "target") answer = { account: "ada", accountId: "ada@forge", base: "main", branches: ["main"] };
+if (ask.ask === "target") answer = { account: "ada", accountId: world.account ?? "ada@forge", base: "main", branches: ["main"] };
 else if (ask.ask === "state") answer = { ...pull, base: ask.base ? { state: pull.state, headSha: pull.head, baseBranch: "main", headParents: [], baseSha: "c".repeat(40), mergeState: "clean",
   overlap: [], overlapComplete: true, baseChecks: pull.before ?? [{ name: "CI", status: "success", url: "x" }], mergeCommitSha: pull.merge, mergeChecks: pull.mergeChecks } : undefined };
 else if (ask.ask === "release") answer = world.release[ask.number];
 else {
+  if (ask.accountId !== (world.account ?? "ada@forge")) process.exit(1);
   world.log.push([ask.ask, ask.number, ask.head]);
   if (ask.ask === "merge") Object.assign(pull, { state: "merged", merge: String(ask.number).repeat(40), mergedAt: new Date().toISOString(), mergeChecks: pull.mergeChecks ?? [{ name: "CI", status: "success", url: "m" }] });
   if (ask.ask === "retry" && !world.slow) for (const key of ["checks", "mergeChecks"]) if (pull[key]) pull[key] = [{ name: "CI", status: "success", url: "run-2" }];
@@ -252,7 +253,7 @@ test("the timetable starts each hour once, catches up, and repeats an ID and not
   t.after(() => { table.close(); db.close(); });
   const clock = { now: Date.parse("2026-03-01T01:00:00Z") }, sent = [], told = [], world = { allowed: true, answers: [] };
   const zone = "UTC", timetable = [{ job: "train", zone, hours: [0, 3, 6] }, { job: "phone", zone, hours: [1, 2, 3, 4, 5, 6, 7], daily: true }];
-  const start = () => { table = createReleaseTimetable(db, { computers: () => world.allowed ? [{ environmentId: "host", spaceId: "work", timetable }] : [], now: () => clock.now, every: 1e9,
+  const start = () => { table = createReleaseTimetable(db, { computers: () => world.allowed ? [{ environmentId: "host", spaceId: world.space ?? "work", timetable }] : [], now: () => clock.now, every: 1e9,
     trouble: async (_, held) => { if (world.away) throw new Error("away"); told.push(held); },
     async run(space, order) { sent.push([order.job, order.commandId, order.inputs.reason]); const next = world.answers.shift() ?? { state: "done" }; if (next instanceof Error) throw next; return { allowed: true, ...next }; } }); };
   start();
@@ -283,6 +284,12 @@ test("the timetable starts each hour once, catches up, and repeats an ID and not
   await round();
   assert.equal(sent.at(-1)[2], "broken");
   assert.deepEqual(told, [{ job: "train", reason: "CI\nred" }]);
+  // Another Space allows it from now on. Neither sees what belongs to the other.
+  world.space = "home";
+  const only = id => space => space === id;
+  assert.throws(() => table.release("train", "why", only("work")), error => error.status === 404);
+  assert.deepEqual([table.read(only("work")).next, table.read(only("home")).releases], [[], []]);
+  assert.ok(table.read(only("work")).releases.some(row => row.reason === "CI\nred"));
   world.allowed = false;
   const count = sent.length;
   await round("2026-03-01T06:30:00Z");
@@ -310,6 +317,7 @@ test("a red target branch never loses a merged change", wait, async t => {
       home.world(now => { now.pulls[1].mergeChecks = ok; });
       await home.round();
     } else assert.match((await home.delivery().problems())[0].text, /failed on the target branch/);
+    assert.equal(home.delivery().repairs("CI on main in team/app\nred"), !slow);
     assert.equal(home.delivery().list(() => true).length, 1);
     home.world(confirm("web", "desk"));
     await home.round(20 * minute);
@@ -350,4 +358,53 @@ test("a merged change is not taken back, also when the merge was on its way", wa
   assert.equal((await home.meta(ref))["nostreka.delivery"].pulls.find(row => row.url === link(2)).state, "done");
   assert.equal((await home.delivery().callbacks()).length, 2);
   assert.equal(home.world().log.filter(row => row[1] === 2).length, 1);
+});
+
+test("a merge that nobody can read for a while is neither taken back nor lost", wait, async t => {
+  const home = await open(t), ref = await home.task("Change"), refused = error => error.status === 409;
+  home.make(1);
+  await home.hand(1, { task: "app#" + ref, back: { when: "live", why: "test it" } });
+  await home.review(1);
+  // The merge goes through, and then the computer answers nothing.
+  home.world(now => { now.lose = now.silent = true; });
+  await home.round();
+  for (let i = 0; i < 4; i++) await home.round();
+  await assert.rejects(home.delivery().cancel(home.app, { pull: link(1) }), refused);
+  await home.handovers().cancel(home.app, { pull: link(1) });
+  await home.round();
+  home.world(now => { now.lose = now.silent = false; });
+  home.world(confirm("web", "desk"));
+  for (let i = 0; i < 3; i++) await home.round();
+  assert.deepEqual(home.world().log, [["merge", 1, sha("a")]]);
+  assert.equal((await home.meta(ref))["nostreka.delivery"].pulls[0].state, "done");
+  assert.equal((await home.delivery().callbacks()).length, 1);
+});
+
+test("whoever asked to come back after the merge hears once, whatever its checks and release do", wait, async t => {
+  for (const mergeChecks of [[{ name: "CI", status: "pending", url: "run-1" }], red]) {
+    const home = await open(t, { actions: ["merge"] }), ref = await home.task("Change");
+    home.make(1, { mergeChecks });
+    await home.hand(1, { task: "app#" + ref, back: { when: "merged", why: "go on" } });
+    await home.review(1);
+    await home.round();
+    const [back] = await home.delivery().callbacks();
+    assert.equal(back.outcome, "merged");
+    await home.delivery().acknowledge(back.id);
+    home.world(now => { now.pulls[1].mergeChecks = ok; now.release[1] = { state: "superseded" }; });
+    for (let i = 0; i < 3; i++) await home.round(20 * minute);
+    assert.equal((await home.delivery().callbacks()).length, 0);
+  }
+});
+
+test("a consent for one account does not merge under another", wait, async t => {
+  const home = await open(t), ref = await home.task("Change");
+  home.make(1);
+  await home.hand(1, { task: "app#" + ref });
+  await home.review(1);
+  home.world(now => { now.account = "eve@forge"; });
+  for (let i = 0; i < 3; i++) await home.round();
+  assert.equal(home.world().log.length, 0);
+  home.world(now => { now.account = "ada@forge"; });
+  for (let i = 0; i < 2; i++) await home.round();
+  assert.equal(home.world().log.length, 1);
 });

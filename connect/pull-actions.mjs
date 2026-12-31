@@ -57,10 +57,12 @@ export function createPullActions(db, writer, tool) {
       const before = await tool.state({ repository, number }, signal);
       // Checks of the target branch can be tried again after the merge.
       if (!(before.state === "open" || (action === "retry" && before.state === "merged")) || before.draft || (action === "merge" && before.hold) || before.head !== head || before.branch !== base) fail(409, "The pull request changed.");
+      // The person allowed one account. Whoever is signed in by now may be another.
+      if ((await tool.targets(repository, signal)).accountId !== accountId) fail(409, "Another account is signed in on this computer now.");
       if (await confirm?.() !== true) fail(403, "The person's consent could not be confirmed.");
       signal?.throwIfAborted();
       if (!sql.run`INSERT INTO pull_actions VALUES (${id},${request},'sent') ON CONFLICT DO NOTHING`.changes) return outcome();
-      try { await tool.act({ action, repository, number, head, base, checkUrl }, AbortSignal.timeout(110_000)); } catch { return outcome(); }
+      try { await tool.act({ action, repository, number, accountId, head, base, checkUrl }, AbortSignal.timeout(110_000)); } catch { return outcome(); }
       return action === "merge" ? outcome() : finish(id);
     }
     return writer(async client => {

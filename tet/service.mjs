@@ -739,6 +739,7 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
     async trouble({ spaceId, project }, { job, reason }, signal) {
       const owner = lib.spaces().find(row => row.kataProject && row.kataProject === project) ?? lib.spaces().find(row => row.kataProject && row.parentId === spaceId);
       if (!owner) fail(404, "This Space has no project.");
+      if (delivery.repairs(reason.split("\n")[0])) return;
       const { tasks } = await assistant.kata.board([owner], signal), pl = polish(...tasks.slice(0, 50).map(task => task.title));
       const first = reason.split("\n")[0] || (pl ? "bez podanej przyczyny" : "no reason given");
       const title = `${pl ? "Wydanie stanęło" : "A release stopped"} (${job}): ${first}`.slice(0, 200);
@@ -758,10 +759,11 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
     task: (link, signal) => assistant.kata.pullTask(lib.space(link.project), link.ref, signal),
   });
   // What agents see on the command line, with the tasks they may read.
+  const seenBy = caller => id => lib.spaces().some(row => row.id === id && sees(caller, row));
   const listPulls = caller => ({
-    pulls: (delivery?.list(op => lib.spaces().some(row => row.id === op.tasks[0]?.project && sees(caller, row))) ?? [])
+    pulls: (delivery?.list(op => seenBy(caller)(op.tasks[0]?.project)) ?? [])
       .map(({ tasks, ...row }) => ({ ...row, tasks: tasks.map(link => `${lib.space(link.project).kataProject}#${link.ref}`) })),
-    ...timetable?.read(),
+    ...timetable?.read(seenBy(caller)),
   });
   // Whether the person hears of a project in the daily report, so that work which keeps stopping is no question.
   const reported = project => assistant.backgroundWork.enabled && !!dailyReport?.covers(project);
@@ -1536,7 +1538,7 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
         if (method === "agentListPull") return listPulls(caller);
         if (method === "agentReleasePull") {
           if (!timetable) fail(404, "This home has no tasks.");
-          timetable.release(p.job, p.reason);
+          timetable.release(p.job, p.reason, seenBy(caller));
           return { asked: true };
         }
         if (method === "agentCancelPull") {

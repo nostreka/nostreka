@@ -29,7 +29,7 @@ export function nextStart(row, at, doneDay) {
 // a release needs a repair.
 export function createReleaseTimetable(db, { computers, run, trouble, now = Date.now, every = minute }) {
   db.exec(`CREATE TABLE IF NOT EXISTS tet_timetable (environmentId TEXT NOT NULL, job TEXT NOT NULL, slot TEXT, doneDay TEXT, asked TEXT, PRIMARY KEY (environmentId,job));
-    CREATE TABLE IF NOT EXISTS tet_releases (id TEXT PRIMARY KEY, environmentId TEXT NOT NULL, job TEXT NOT NULL, state TEXT NOT NULL, inputs TEXT NOT NULL,
+    CREATE TABLE IF NOT EXISTS tet_releases (id TEXT PRIMARY KEY, spaceId TEXT NOT NULL, environmentId TEXT NOT NULL, job TEXT NOT NULL, state TEXT NOT NULL, inputs TEXT NOT NULL,
       reason TEXT, day TEXT, started INTEGER NOT NULL, ended INTEGER, told INTEGER NOT NULL DEFAULT 0)`);
   const sql = db.createTagStore(), controller = new AbortController(), { signal } = controller;
   const known = (id, job) => sql.get`SELECT * FROM tet_timetable WHERE environmentId=${id} AND job=${job}`;
@@ -59,7 +59,7 @@ export function createReleaseTimetable(db, { computers, run, trouble, now = Date
       const id = randomUUID(), inputs = JSON.stringify(reason ? { reason } : {});
       db.exec("BEGIN IMMEDIATE");
       try {
-        sql.run`INSERT INTO tet_releases (id,environmentId,job,state,inputs,day,started) VALUES (${id},${environmentId},${job},'asked',${inputs},${day},${now()})`;
+        sql.run`INSERT INTO tet_releases (id,spaceId,environmentId,job,state,inputs,day,started) VALUES (${id},${spaceId},${environmentId},${job},'asked',${inputs},${day},${now()})`;
         // One release takes everything that is merged, so it also answers the clock.
         sql.run`UPDATE tet_timetable SET asked=NULL,slot=COALESCE(${slot ?? null},slot) WHERE environmentId=${environmentId} AND job=${job}`;
         db.exec("COMMIT");
@@ -110,16 +110,18 @@ export function createReleaseTimetable(db, { computers, run, trouble, now = Date
 
   return {
     check, ask,
-    release(job, why) {
+    // `sees` says which Spaces the caller may know about.
+    release(job, why, sees) {
       if (typeof why !== "string" || !why.trim()) fail(400, "Say why it is released now.");
-      const found = computers().filter(row => row.timetable.some(item => item.job === job));
+      const found = computers().filter(row => sees(row.spaceId) && row.timetable.some(item => item.job === job));
       if (found.length !== 1) fail(404, "No computer releases this by the clock.");
       ask(found[0].environmentId, job, why.trim().slice(0, 500));
     },
-    read: () => ({
-      releases: sql.all`SELECT job,state,reason,started,ended FROM tet_releases ORDER BY started DESC LIMIT 10`
-        .map(row => ({ ...row, started: new Date(row.started).toISOString(), ended: row.ended && new Date(row.ended).toISOString() })),
-      next: computers().flatMap(({ environmentId, timetable }) => timetable.map(row => ({ job: row.job, at: nextStart(row, now(), known(environmentId, row.job)?.doneDay) })))
+    read: sees => ({
+      // A release belongs to the Space that allowed it then, also when another one allows it by now.
+      releases: sql.all`SELECT spaceId,job,state,reason,started,ended FROM tet_releases ORDER BY started DESC`.filter(row => sees(row.spaceId)).slice(0, 10)
+        .map(({ spaceId, ...row }) => row).map(row => ({ ...row, started: new Date(row.started).toISOString(), ended: row.ended && new Date(row.ended).toISOString() })),
+      next: computers().filter(row => sees(row.spaceId)).flatMap(({ environmentId, timetable }) => timetable.map(row => ({ job: row.job, at: nextStart(row, now(), known(environmentId, row.job)?.doneDay) })))
         .filter(row => row.at).map(row => ({ ...row, at: new Date(row.at).toISOString() })),
     }),
     close() {

@@ -323,6 +323,16 @@ export function createPullDelivery(db, { handovers, grants, look, task, woke = (
       ready: current => action !== "merge" || approved(current) }, signal);
     return settle(op, row, result);
   }
+  // What became of a merge whose answer is in doubt. Only the pull request itself can tell, so without a reading it stays
+  // unknown for as long as that takes: "merged", "open" or undefined.
+  async function mergeOf(op, row, result) {
+    if (!result) return "open";
+    if (result.state === "done") return "merged";
+    const seen = await look(op, grants.reader(op) ?? row.reader, {}, signal).catch(error => { if (signal.aborted) throw error; });
+    if (seen?.state === "merged") return "merged";
+    // The forge may still be at it for a moment.
+    return seen && now() - row.pending.at > 5 * minute ? "open" : undefined;
+  }
   async function settle(op, row, result) {
     const { action, at, check } = row.pending;
     if (!result || result.allowed === false) {
@@ -331,12 +341,13 @@ export function createPullDelivery(db, { handovers, grants, look, task, woke = (
       return false;
     }
     if (action === "merge") {
-      if (result.state === "done") {
+      const became = await mergeOf(op, row, result);
+      if (became === "merged") {
         row.merged = { at: iso(now()), ours: true };
         delete row.pending;
         save(row);
         await follow(op, row);
-      } else if (now() - at > 5 * minute) {
+      } else if (became === "open") {
         delete row.pending;
         await leave(op, row, "forge_error");
       } else later(row, minute);
@@ -581,6 +592,8 @@ export function createPullDelivery(db, { handovers, grants, look, task, woke = (
       if (merged.ours && (base.overlap.length || !base.overlapComplete)) merged.hold = base.overlap;
       save(row);
     }
+    // The author asked about the merge, not about what comes after it.
+    if (op.back?.when === "merged" && merged.sha) maybeCallback(op, row, { kind: "merged" });
     const tool = byTool(op);
     // Such a change goes out with everything else on the branch, also while its author looks into something.
     const track = () => {
@@ -615,7 +628,6 @@ export function createPullDelivery(db, { handovers, grants, look, task, woke = (
     }
     if (tool && track()) {
       row.ci = ci;
-      if (op.back?.when === "merged") maybeCallback(op, row, { kind: "merged" });
       return publish(op, row);
     }
     if (row.problem) return save(row);
@@ -638,9 +650,9 @@ export function createPullDelivery(db, { handovers, grants, look, task, woke = (
       if (!row || row.cancelled) return;
       // A merge that had left before the change was taken back can still go through. Then it is followed like any other.
       if (!row.merged && row.pending?.action === "merge") {
-        const outcome = await grants.outcome(row.pending.commandId, signal);
-        if (outcome?.state === "done") Object.assign(row, { merged: { at: iso(now()), ours: true }, pending: undefined });
-        else if (outcome && now() - row.pending.at < 5 * minute) return;
+        const became = await mergeOf(op, row, await grants.outcome(row.pending.commandId, signal));
+        if (!became) return;
+        if (became === "merged") Object.assign(row, { merged: { at: iso(now()), ours: true }, pending: undefined });
       }
       if (!row.merged) return void sql.run`DELETE FROM tet_pull_delivery WHERE id=${op.id}`;
       op = await handovers.restore(op.id, row.handedAt);
@@ -846,6 +858,8 @@ export function createPullDelivery(db, { handovers, grants, look, task, woke = (
       }
       return found;
     },
+    // Whether an author repairs the red branch of a repository that this text names, so nobody else has to.
+    repairs: text => rows().some(row => row.problem?.kind === "main_ci_failed" && text.includes(row.id.slice(row.id.indexOf("/") + 1, row.id.lastIndexOf("#")))),
     // The author has it, or a task has it in their place.
     heard(id) {
       for (const row of rows()) if (row.unheard && !row.problem && stuckId(row) === id) save({ ...row, unheard: undefined });
@@ -854,7 +868,10 @@ export function createPullDelivery(db, { handovers, grants, look, task, woke = (
     async cancel(caller, p, signal) {
       const { repository, number } = pullLink(p.pull), row = read(`${repository}#${number}`);
       if (row?.merged && !row.cancelled) fail(409, "It is already merged and goes out with the next release.");
-      if (row?.pending?.action === "merge" && await grants.outcome(row.pending.commandId, signal)) fail(409, "It is being merged right now. Look at its status in a minute.");
+      if (row?.pending?.action === "merge") {
+        const became = await mergeOf(handovers.byId(row.id), row, await grants.outcome(row.pending.commandId, signal));
+        if (became !== "open") fail(409, became ? "It is already merged and goes out with the next release." : "It may be merged already, and nobody can tell right now. Look at its status in a few minutes.");
+      }
       return handovers.cancel(caller, p, signal);
     },
     // Pending --back callbacks waiting to wake their author thread (or fall back to a task).

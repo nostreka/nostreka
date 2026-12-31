@@ -9,9 +9,9 @@ export function dragFiles(area, { take, begin = () => {} }) {
   const scroller = () => area.closest(".scroll");
   function mark(node) {
     if (node === target) return;
-    target?.classList.remove("drop-target");
+    target?.classList.remove("folder-target");
     target = node;
-    target?.classList.add("drop-target");
+    target?.classList.add("folder-target");
   }
   function end() {
     clearInterval(scrolling);

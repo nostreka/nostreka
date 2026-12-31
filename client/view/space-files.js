@@ -28,7 +28,7 @@ export async function download(entry, text, ask) {
     await saveDownload(entry, text, ask);
   } catch (error) {
     if (error.status === 409 || error.status === 416)
-      throw new Error(t("File changed. Refresh the view and try again.", "Plik się zmienił. Odśwież widok i spróbuj ponownie."));
+      throw Object.assign(new Error(t("File changed. Refresh the view and try again.", "Plik się zmienił. Odśwież widok i spróbuj ponownie.")), { status: 409 });
     throw error;
   }
 }
@@ -45,15 +45,21 @@ async function saveDownload(entry, text, ask = true) {
   const save = ask && window.showSaveFilePicker && await window.showSaveFilePicker({ suggestedName: entry.name });
   if (!view.isConnected) return;
   document.querySelector("dialog[open]")?.close();
-  const sink = await save?.createWritable();
+  const sink = save ? await save.createWritable() : undefined;
   const stream = text !== undefined ? new Blob([text]).stream() : downloadStream((method, params) => {
     if (!view.isConnected) throw new DOMException("View changed", "AbortError");
     return request(method, params);
   }, entry, offset => notice(entry.name + " · " + sizeLabel(offset) + " / " + sizeLabel(entry.size)));
   if (sink) await stream.pipeTo(sink);
   else {
-    // Firefox and Safari consume the binary stream as a browser-managed Blob.
-    const blob = await new Response(stream).blob();
+    // A Response would hide why its stream ended, such as a file that changed. Each part goes to a Blob, which can leave memory.
+    const parts = [];
+    for (const reader = stream.getReader(); ;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      parts.push(new Blob([value]));
+    }
+    const blob = new Blob(parts);
     const link = el("a");
     link.download = entry.name;
     link.href = URL.createObjectURL(blob);
@@ -877,20 +883,21 @@ export function spaceFiles(container, space, { folder: initial, fileList, pane, 
     if (opened && now.some(({ from }) => from === opened.path)) close();
     await load();
     if (!area.isConnected) return;
-    // Trying again takes the version that is there now.
-    const fresh = new Map(files().map(file => [file.key, file]));
-    for (const row of left) {
-      const file = row.state === "changed" && fresh.get(row.key);
-      if (!file) continue;
-      row.revisionId = file.revisionId;
-      chosen.change(exact(file));
-    }
+    for (const [row, file] of renewed(left)) row.revisionId = file.revisionId;
     const undo = !undoing && moved.length && (() => move(moved.map(({ from, to, name }) => ({ key: folderKey(to), name, from: to, to: from })), { undoing: true }));
     const done = (undoing ? t("Moved back: ", "Przywrócono na miejsce: ") : t("Moved: ", "Przeniesiono: ")) + filesCount(moved.length);
     if (!left.length) return notice(done, ...(undo ? [button(t("Undo", "Cofnij"), undo, "accent")] : []));
     notice();
     const go = (rows, options) => move(rows, { undoing, ...options, before: { moved, left: left.filter(row => !rows.includes(row)) } });
     showOutcome(done + t(" of ", " z ") + (moved.length + left.length), left, { undo, again: rows => go(rows), both: rows => go(rows, { rename: true }) });
+  }
+
+  // Trying again takes the version that is there now, also for what stays chosen.
+  function renewed(left) {
+    const now = new Map(files().map(file => [file.key, file]));
+    const pairs = left.filter(({ state }) => state === "changed").map(row => [row, now.get(row.key)]).filter(([, file]) => file);
+    for (const [, file] of pairs) chosen.change(exact(file));
+    return pairs;
   }
 
   async function saveAll(rows, { again = false, before = 0 } = {}) {
@@ -900,6 +907,9 @@ export function spaceFiles(container, space, { folder: initial, fileList, pane, 
     const results = await inBatch(t("Downloading", "Pobieram"), rows, options => eachFile(rows, async file => { await save(file, false); }, options));
     if (!results) return;
     const left = results.filter(({ state }) => state !== "done"), saved = before + results.length - left.length;
+    if (left.some(({ state }) => state === "changed")) await load();
+    if (!area.isConnected) return;
+    for (const [row, file] of renewed(left)) Object.assign(row, exact(file));
     const done = t("Downloaded: ", "Pobrano: ") + filesCount(saved);
     if (!left.length) return notice(done);
     showOutcome(done + t(" of ", " z ") + (saved + left.length), left, { again: rows => saveAll(rows, { again: true, before: saved }) });
@@ -1033,7 +1043,7 @@ export function spaceFiles(container, space, { folder: initial, fileList, pane, 
 
   // Shift reaches from the file chosen before to this one, over what is listed between them.
   const visible = () => shownRows.filter(row => !row.series);
-  function choose(key, on = !chosen.has(key), reach = false) {
+  function chooseRow(key, on = !chosen.has(key), reach = false) {
     const rows = visible(), to = rows.findIndex(row => row.key === key), from = rows.findIndex(row => row.key === anchor);
     if (to < 0) return;
     chosen.set((reach && from >= 0 ? rows.slice(Math.min(from, to), Math.max(from, to) + 1) : [rows[to]]).map(exact), on);
@@ -1071,7 +1081,7 @@ export function spaceFiles(container, space, { folder: initial, fileList, pane, 
     openRow.title = file.path ?? name;
     if (opened?.key === key) openRow.ariaCurrent = "true";
     if (layoutNow() === "grid") pictures.add(openRow.firstChild, file);
-    const line = el("div", "file-row", pickable && checkbox(t("Select ", "Wybierz ") + name, (on, reach) => choose(key, on, reach)), openRow,
+    const line = el("div", "file-row", pickable && checkbox(t("Select ", "Wybierz ") + name, (on, reach) => chooseRow(key, on, reach)), openRow,
       hit?.match?.ref && filter.value.trim() && tool(t("Go to the message", "Przejdź do wiadomości") + " · " + name, "threads", () => openSource(hit.match.ref)),
       pickable && tool(t("Actions", "Opcje") + " · " + name, "more", () => menu(file)));
     line.dataset.file = key;
@@ -1244,8 +1254,8 @@ export function spaceFiles(container, space, { folder: initial, fileList, pane, 
     target.focus();
     const fileOf = row => row.closest("[data-file]").dataset.file;
     if (event.shiftKey && pickable && at >= 0) {
-      if (!chosen.has(fileOf(rows[at]))) choose(fileOf(rows[at]), true);
-      choose(fileOf(target), true, true);
+      if (!chosen.has(fileOf(rows[at]))) chooseRow(fileOf(rows[at]), true);
+      chooseRow(fileOf(target), true, true);
     }
   };
   // Held keys choose files instead of opening them, as in any list of files.
@@ -1254,7 +1264,7 @@ export function spaceFiles(container, space, { folder: initial, fileList, pane, 
     if (!row || !pickable || !(event.shiftKey || event.ctrlKey || event.metaKey) || !visible().some(file => file.key === row.dataset.file)) return;
     event.preventDefault();
     event.stopPropagation();
-    choose(row.dataset.file, event.shiftKey ? true : undefined, event.shiftKey);
+    chooseRow(row.dataset.file, event.shiftKey ? true : undefined, event.shiftKey);
   }, true);
   const endDrag = area.addEventListener && dragFiles(area, {
     take(row) {

@@ -173,7 +173,7 @@ dialog.task-details { width: min(680px, 100% - 24px); padding: clamp(18px, 4vw, 
 .space-page .file-heading h2 { flex: 1 0 auto; max-width: 100%; margin: 0; overflow-wrap: anywhere; }
 .file-sort { padding: 4px 8px; font-size: 13px; color: var(--muted); font-weight: 450; }
 .file-sort[aria-pressed=true] { background: none; }
-.file-picked { position: sticky; top: 0; z-index: 1; gap: 6px; padding: 8px 12px; border-radius: 11px; background: var(--tint); font-size: 14px; }
+.file-picked { position: sticky; top: 0; z-index: 2; gap: 6px; padding: 8px 12px; border-radius: 11px; background: var(--tint); font-size: 14px; }
 .file-picked .file-picked-names { flex: 1 1 200px; min-width: 0; & small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; } }
 .file-scope { max-width: 190px; padding: 8px 10px; font-size: 13.5px; }
 .file-scope-box:empty { display: none; }
@@ -238,12 +238,14 @@ dialog.task-details { width: min(680px, 100% - 24px); padding: clamp(18px, 4vw, 
   .file-area:not(.choosing) .file-list.grid .file-row:not(:hover, :focus-within) .file-pick { opacity: 0; }
 }
 @media (pointer: coarse) {
-  .file-list.grid .file-row :is(.file-pick, .tool) { width: 44px; height: 44px; top: 5px; }
+  .file-list.grid .file-row > :is(.file-pick, .tool) { width: 44px; height: 44px; top: 5px; background: none; }
+  .file-list.grid .file-pick input { width: 22px; height: 22px; }
+  .file-list.grid .file-row > .tool svg { box-sizing: content-box; padding: 3px; border-radius: 8px; background: color-mix(in srgb, var(--paper) 82%, transparent); }
   .file-list.grid .file-row .file-pick { inset-inline-start: 5px; }
   .file-list.grid .file-row > .tool { inset-inline-end: 5px; }
   .file-layouts .tool { width: 44px; height: 44px; }
 }
-.drop-target, .file-area .drop-target { outline: 2px solid var(--blue); outline-offset: -1px; border-radius: 9px; background: var(--tint); }
+.folder-target, .file-area .folder-target { outline: 2px solid var(--blue); outline-offset: -1px; border-radius: 9px; background: var(--tint); }
 .file-area.dragging { cursor: grabbing; & .file-row { cursor: inherit; } }
 .drag-ghost { position: fixed; z-index: 10; top: 0; left: 0; max-width: 260px; padding: 7px 12px; border-radius: 9px; background: var(--blue); color: #fff; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; pointer-events: none; }
 .folder-chooser { width: min(460px, calc(100vw - 32px)); & .file-path button { padding: 4px; font-size: 14px; } }

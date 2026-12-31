@@ -25,8 +25,8 @@ export function showOutcome(title, left, { again, both, undo } = {}) {
   const retry = left.filter(({ state }) => againHelps(state)), taken = both ? left.filter(({ state }) => state === "taken") : [];
   const box = dialog(title, el("div", "stack upload-paths file-outcome", ...[...groups].map(([why, rows]) => el("section", "",
       el("strong", "", why + " (" + rows.length + ")"), el("ul", "", ...rows.map(({ name }) => el("li", "", name)))))),
-    el("div", "row wrap end", undo && act(t("Undo the rest", "Cofnij pozostałe"), undo, "accent"),
-      taken.length && act(t("Keep both", "Zachowaj oba") + " (" + taken.length + ")", () => both(taken), "secondary"),
-      retry.length && act(t("Try again", "Spróbuj ponownie") + " (" + retry.length + ")", () => again(retry), "primary")));
+    el("div", "row wrap end", undo && act(t("Undo the moved ones", "Cofnij przeniesione"), undo, "accent"),
+      !!taken.length && act(t("Keep both", "Zachowaj oba") + " (" + taken.length + ")", () => both(taken), "secondary"),
+      !!retry.length && act(t("Try again", "Spróbuj ponownie") + " (" + retry.length + ")", () => again(retry), "primary")));
   return box;
 }

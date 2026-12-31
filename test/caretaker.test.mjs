@@ -5,7 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { createAutonomy, limits, offers, questions, standards, why } from "../build/seszat/tet/autonomy.mjs";
+import { balanced, createAutonomy, limits, offers, questions, standards, why } from "../build/seszat/tet/autonomy.mjs";
 import { brief, createCaretaker, planWork, threadActivity } from "../build/seszat/tet/caretaker.mjs";
 import { createFrictionReports } from "../build/seszat/tet/friction-reports.mjs";
 import { caseWrite } from "../build/seszat/tet/task-board.mjs";
@@ -44,6 +44,8 @@ async function openSpace(t, titles) {
     handovers, reported: id => !!world.reported && id === studio.id, problems: async () => world.problems?.() ?? [],
     callbacks: async () => world.callbacks?.() ?? [], acknowledge: async id => world.acknowledged(id),
     reports: async (s, signal) => world.reports ? world.reports(s, signal) : { reports: [] },
+    repairs: async (s, signal) => world.repairs ? world.repairs(s, signal) : 0,
+    autonomy: () => world.autonomy ?? balanced,
     kata: { ...kata, async board(...args) {
       const board = await kata.board(...args);
       return { ...board, tasks: board.tasks.filter(task => !world.elsewhere?.includes(task.ref)) };
@@ -2358,4 +2360,143 @@ test("an open part does not strand a worker on the parent or start a new one on 
     assert.deepEqual(plan({ ...recent, priority: 0 }), ["resume"]);
   }
   assert.deepEqual(plan({ stage: "ready", threadIds: ["worker"], go: true }), []);
+});
+
+test("small confirmed problems become agents' tasks by themselves, once for a cause, and can be undone", { timeout: 60000 }, async t => {
+  const { sent, world, clock, set, stop, mode, pass, db, end, space, studio, kata, tasks } = await openSpace(t, ["Noticed here"]);
+  const allSpaces = [space, studio];
+  const reports = createFrictionReports(db, { lib: { spaces: () => allSpaces, spaceOf: () => space.id }, kata,
+    findSpace: (caller, query) => allSpaces.find(row => row.id === query || row.kataProject === query), sourceThread: ref => ref, now: () => clock.now });
+  world.reports = (s, signal) => reports.nextBatch(s, signal);
+  world.repairs = (s, signal) => reports.repairAlone(s, signal);
+  const board = async () => (await kata.board([studio], t.signal)).tasks;
+  const made = async () => (await board()).filter(task => task.title !== "Noticed here");
+  let count = 0;
+  const report = async (symptom, extra) => {
+    clock.now += 1000;
+    return (await reports.record(space, { symptom, impact: "Dłuższa praca", ...extra }, { kind: "thread", environmentId: "host", threadId: "noticed-" + ++count }, t.signal)).id;
+  };
+  const assess = (id, more) => {
+    clock.now += 1000;
+    return reports.assess(space, { report: id, verdict: "confirmed", conclusion: "Odsyłacz nie działa", evidence: "404", proposal: "Popraw odsyłacz", repair: "link", project: "studio", ...more }, t.signal);
+  };
+  const entry = async id => (await reports.list(space, t.signal)).groups.flatMap(group => group.entries).find(row => row.id === id).assessment;
+  const undo = async id => { clock.now += 1000; return reports.undo(space, id, t.signal); };
+
+  // The kind says that nothing needs the person, so it stands only with a confirmed problem and a project.
+  const link = await report("Stary odsyłacz do kopii");
+  await assert.rejects(assess(link, { repair: "everything" }), { status: 400 });
+  await assert.rejects(assess(link, { project: undefined }), { status: 400 });
+  await assert.rejects(assess(link, { verdict: "gone", proposal: undefined }), { status: 400 });
+  await assess(link);
+  const plain = await report("Mylący opis");
+  await assess(plain, { repair: undefined, project: undefined });
+
+  // Only where the caretaker picks the work and agents may repair.
+  await mode("care");
+  assert.equal((await made()).length, 0);
+  assert.equal(createAutonomy(db, () => allSpaces).inSpace(space.id).repairs, true);
+  world.autonomy = { ...balanced, repairs: false };
+  await mode("act");
+  assert.equal((await made()).length, 0);
+  delete world.autonomy;
+  await pass(minute);
+  const [task] = await made();
+  assert.equal((await made()).length, 1);
+  assert.deepEqual([task.title, task.trust, task.go], ["Stary odsyłacz do kopii", true, undefined]);
+  const { issue } = (await tasks.request("GET", "/api/v1/issues/" + task.uid)).data;
+  assert.equal(issue.author, "agent");
+  assert.match(issue.body, /Zadanie założył Opiekun ze zgłoszenia/);
+  assert.ok(sent.some(({ text }) => text.includes("#" + task.ref)));
+  assert.equal(reports.endsHere([task.uid]), true);
+  assert.equal((await entry(plain)).task, undefined);
+  assert.equal((await entry(link)).undo, undefined);
+
+  // Another report of the same cause joins the repair that is under way.
+  const twin = await report("Odsyłacz do kopii prowadzi donikąd");
+  await assess(twin, { same: [link] });
+  await pass(minute);
+  assert.equal((await made()).length, 1);
+
+  // It comes back after the repair, so the next task knows the first try.
+  await end(task.ref);
+  assert.equal((await entry(link)).undo, true);
+  await pass(minute);
+  assert.equal((await made()).filter(row => row.stage !== "done").length, 0);
+  const again = await report("Odsyłacz do kopii znowu nie działa");
+  await assess(again, { same: [link] });
+  await pass(minute);
+  const second = (await made()).find(row => row.stage !== "done");
+  assert.match((await tasks.request("GET", "/api/v1/issues/" + second.uid)).data.issue.body, new RegExp(`Wcześniejsze próby[^]*studio#${task.ref}`));
+  await assert.rejects(undo(again), { status: 409 });
+
+  // The person has it undone. Two clicks make one task, and only a report from later can start another repair.
+  await end(second.ref);
+  const undone = await undo(link);
+  assert.deepEqual(await undo(again), undone);
+  const shown = await entry(again);
+  assert.deepEqual([shown.undone.ref, shown.task, shown.undo], [undone.ref, undefined, undefined]);
+  assert.equal(reports.endsHere([shown.undone.uid]), true);
+  const total = (await made()).length;
+  await pass(minute);
+  assert.equal((await made()).length, total);
+  const later = await report("Odsyłacz do kopii dalej nie działa");
+  await assess(later, { same: [again] });
+  await pass(minute);
+  assert.equal((await made()).length, total + 1);
+  const third = (await made()).find(row => row.stage !== "done" && row.uid !== shown.undone.uid);
+  assert.match((await tasks.request("GET", "/api/v1/issues/" + third.uid)).data.issue.body, /cofnięta przez człowieka/);
+
+  // Work the person paused is left alone, also when they pause it after the assessment.
+  const [source] = (await board()).filter(row => row.title === "Noticed here");
+  const paused = await report("Zła ścieżka w instrukcji", { task: "studio#" + source.ref });
+  await assess(paused, { repair: "instruction" });
+  await set(source.ref, { paused: true });
+  await pass(minute);
+  assert.equal((await entry(paused)).task, undefined);
+  await set(source.ref, { paused: false });
+  await pass(minute);
+  assert.ok((await entry(paused)).task);
+});
+
+// Catches other kinds of repairs that start before the first ones have proved themselves, or go on after one was undone.
+test("other small repairs wait for ten finished ones since the last that was undone", { timeout: 60000 }, async t => {
+  const { clock, db, end, space, studio, kata } = await openSpace(t, []);
+  const allSpaces = [space, studio];
+  const reports = createFrictionReports(db, { lib: { spaces: () => allSpaces, spaceOf: () => space.id }, kata,
+    findSpace: (caller, query) => allSpaces.find(row => row.id === query || row.kataProject === query), sourceThread: ref => ref, now: () => clock.now });
+  let count = 0;
+  const confirm = async repair => {
+    clock.now += 1000;
+    const { id } = await reports.record(space, { symptom: "Problem " + ++count, impact: "Effect" }, { kind: "thread", environmentId: "host", threadId: "t" + count }, t.signal);
+    clock.now += 1000;
+    await reports.assess(space, { report: id, verdict: "confirmed", conclusion: "Broken", evidence: "Seen", proposal: "Fix", repair, project: "studio" }, t.signal);
+    clock.now += 1000;
+    return id;
+  };
+  const taskOf = async id => (await reports.list(space, t.signal)).groups.flatMap(group => group.entries).find(row => row.id === id).assessment.task;
+  const alone = () => reports.repairAlone(space, t.signal);
+  const repaired = async times => {
+    let id;
+    for (let i = 0; i < times; i++) {
+      id = await confirm(["link", "instruction", "tool"][i % 3]);
+      assert.equal(await alone(), 1);
+      await end((await taskOf(id)).ref);
+    }
+    return id;
+  };
+  const other = await confirm("other");
+  const last = await repaired(9);
+  assert.equal(await alone(), 0);
+  await reports.undo(space, last, t.signal);
+  clock.now += 1000;
+  await repaired(9);
+  assert.equal(await taskOf(other), undefined);
+  // The tenth is made, but only a finished one counts.
+  const tenth = await confirm("link");
+  assert.equal(await alone(), 1);
+  assert.equal(await alone(), 0);
+  await end((await taskOf(tenth)).ref);
+  assert.equal(await alone(), 1);
+  assert.ok(await taskOf(other));
 });

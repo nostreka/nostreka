@@ -739,6 +739,7 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
     handovers, problems: signal => delivery.problems(signal),
     callbacks: signal => delivery.callbacks(signal), acknowledge: id => delivery.acknowledge(id),
     reports: (space, signal) => frictionReports.nextBatch(space, signal),
+    repairs: (space, signal) => frictionReports.repairAlone(space, signal),
     kata: assistant.kata, readers, projectsIn, changed, result: (s, job, signal) => assistant.jobResult(s, job, signal, { inputsOnly: true }), taskHost: () => work.taskHost(), now: config.now,
     spaces: () => granted(home) ? lib.spaces().filter(row => !row.archived && !row.kataProject) : [],
     autonomy: assistant.autonomy.inSpace, reported,
@@ -795,6 +796,11 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
     const threadId = write.headers["x-seszat-thread-id"];
     const { environmentId } = write;
     await meetThread({ environmentId, threadId });
+    // A subagent works on the task of its main thread. Once the person writes in that thread, they lead what comes of it.
+    const main = threadId && write.method === "POST" && /^\/api\/v1\/projects\/\d+\/issues$/.test(write.pathname) &&
+      (sourceThread(readers, liveRef(environmentId, threadId)) ?? { environmentId, threadId });
+    if (main && caretaker?.owns(main.threadId) && frictionReports.endsHere([...origin.tasksOf(main.environmentId, main.threadId).all]))
+      fail(409, "Nothing was saved. This repair comes from a report and leads to no further tasks. Note what you found with `report_friction` and finish the task you have.");
     const body = await documentLinks.taskWrite(write, signal);
     // Resolve the parent first so a new part inherits the conversation of its case.
     const grouped = await origin.apply({ ...write, body: body ?? write.body }, signal);
@@ -1874,6 +1880,14 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
           const removed = frictionReports.remove(reader, p.remove);
           onChanged();
           return { ...removed, ...await frictionReports.list(reader, signal) };
+        }
+        if (p.undo !== undefined) {
+          const undone = await frictionReports.undo(reader, p.undo, signal);
+          projectEdits++;
+          changed();
+          void discoverProjects();
+          void caretaker?.check();
+          return { undone, ...await frictionReports.list(reader, signal) };
         }
         return frictionReports.list(reader, signal);
       }

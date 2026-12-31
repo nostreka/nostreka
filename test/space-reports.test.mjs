@@ -346,6 +346,28 @@ test("shows two distinct problems in one file, independent occurrences (not seen
   page.close();
 });
 
+test("a repair that agents made by themselves can be undone from its report", async () => {
+  const task = (ref, stage) => ({ uid: ref, project: "plan", projectId: "plan", ref, title: "Task " + ref, stage, link: "nostreka://task/" + ref });
+  let assessment = { id: "r1", verdict: "confirmed", conclusion: "Dead link", at: "2026-12-30T10:00:00Z", task: task("a1", "done"), undo: true };
+  const list = () => ({ spaceId: "home", totalReports: 1, groups: [{ id: "g", spaceId: "home", symptom: "Dead link", impact: "Lost time", location: null, count: 1, totalSeen: 1,
+    firstSeenAt: "2026-12-30T10:00:00Z", lastSeenAt: "2026-12-30T10:00:00Z", tasks: [], entries: [{ id: "fr-1", symptom: "Dead link", impact: "Lost time", location: null,
+      source: { kind: "thread", environmentId: "pc", threadId: "t", link: "" }, task: null, assessment, seenCount: 1, createdAt: "2026-12-30T10:00:00Z", updatedAt: "2026-12-30T10:00:00Z" }] }] });
+  const h = openHarness({ frictionReports: ({ undo } = {}) => {
+    if (undo) assessment = { ...assessment, task: undefined, undo: undefined, undone: task("b2", "ready") };
+    return list();
+  } });
+  const page = h.open();
+  await tick();
+  page.reportsSection().querySelector(".report-fold").click();
+  await tick();
+  page.reportsSection().querySelector(".report-hand-over").click();
+  await tick();
+  assert.deepEqual({ ...h.asked.filter(([method]) => method === "frictionReports").at(-1)[1] }, { undo: "fr-1" });
+  assert.match(page.reportsSection().textContent, /Still happens[^]*Undone.*plan#b2/);
+  assert.equal(page.reportsSection().querySelector(".report-hand-over"), null);
+  page.close();
+});
+
 test("delete error keeps entry visible with retry; 404 re-reads; older Tet 403 hides section; access/Space change clears all data immediately", async () => {
   let failDelete = true;
   let pendingRead;

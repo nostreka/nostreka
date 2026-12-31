@@ -470,6 +470,7 @@ export function createKata(tasks, questionReasons = () => undefined) {
         ref,
         title: issue.title,
         status: issue.status,
+        closedAs: issue.status === "closed" ? issue.closed_reason : undefined,
         stage: row.stage,
         paused: row.paused === true,
         together: row.together !== undefined,

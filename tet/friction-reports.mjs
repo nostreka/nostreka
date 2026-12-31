@@ -4,6 +4,7 @@
 // linking to existing tasks, and live visibility checks on every operation.
 // An agent takes the oldest unassessed reports in one batch and saves one result for each. No model runs here.
 // The person can hand a confirmed problem to a project as one task, which then answers every report of that problem.
+// Where the caretaker may, small ones become such a task by themselves, and the person can have that repair undone.
 import { createHash, randomUUID } from "node:crypto";
 import { fail, liveRef } from "../shared/seszat.mjs";
 import { heldProjects, sees } from "../shared/spaces.mjs";
@@ -16,6 +17,11 @@ const MAX_CONCLUSION = 600;
 const MAX_PROPOSAL = 1000;
 const BATCH = 5;
 const EARLIER = 8;
+// What agents may repair without being told to. The first kinds are open from the start. `other` joins them after PROVEN
+// repairs since the last one that the person undid.
+const FIRST_KINDS = ["link", "instruction", "tool"];
+const KINDS = [...FIRST_KINDS, "other"];
+const PROVEN = 10;
 // Longer than making a task can take.
 const UNSETTLED = 120_000;
 const REQUEST_ID_RE = /^[A-Za-z0-9_.:-]{8,128}$/;
@@ -36,7 +42,7 @@ const VERDICTS = {
   expected: { needs: ["evidence"] },
 };
 const ASSESSMENT_KEYS = new Set([
-  "report", "verdict", "conclusion", "evidence", "missing", "proposal", "task", "same", "serious",
+  "report", "verdict", "conclusion", "evidence", "missing", "proposal", "task", "same", "serious", "repair", "project",
   "environmentId", "threadId", "parentThreadId", "hostName",
 ]);
 
@@ -78,6 +84,42 @@ function likeness(a, b) {
   const left = stems(a), right = stems(b);
   const shared = left.intersection(right).size / Math.max(1, Math.min(left.size, right.size));
   return shared + (a.location && normalizeLocation(a.location) === normalizeLocation(b.location) ? 1 : 0);
+}
+
+const polish = texts => texts.some(text => /[ąćęłńśźż]/i.test(text ?? ""));
+
+// What the task of a repair says when no person writes it. `tries` are the tasks that did not settle the same problem.
+function repairDraft(row, { conclusion, evidence, proposal, serious }, tries) {
+  const t = polish([row.symptom, row.impact, conclusion, proposal]) ? (en, pl) => pl : en => en;
+  return { title: row.symptom.slice(0, 240), ...(serious && { priority: 1 }), body: [
+    row.symptom,
+    t("Effect: ", "Skutek: ") + row.impact,
+    row.location && t("Location: ", "Gdzie: ") + row.location,
+    serious && t("Marked as a serious risk.", "Oznaczone jako poważne ryzyko."),
+    t("What was found out:", "Co ustalono:") + "\n" + [conclusion, evidence].filter(Boolean).join("\n"),
+    t("What to repair and how to check it:", "Co naprawić i jak to sprawdzić:") + "\n" + proposal,
+    tries.length && t("Earlier tries that did not settle it:", "Wcześniejsze próby, które tego nie załatwiły:") + "\n" +
+      tries.map(({ task, undone }) => `- [${task.project}#${task.ref}: ${task.title}](${task.link})` + (undone ? t(" (the person undid it)", " (cofnięta przez człowieka)") : "")).join("\n") + "\n" +
+      t("Read what they did and why it was not enough. Go about it in another way.", "Przeczytaj, co w nich zrobiono i dlaczego to nie wystarczyło. Podejdź do tego inaczej."),
+    t("The caretaker made this task from a report that an agent checked. The rules of such a repair:", "Zadanie założył Opiekun ze zgłoszenia, które sprawdził agent. Zasady takiej naprawy:") + "\n" + [
+      t("Repair only this. Note other difficulties with `report_friction` and create no tasks.", "Napraw tylko to. Inne trudności zapisz przez `report_friction` i nie twórz zadań."),
+      t("Read the current version right before you change it, and confirm the target by what it says. A matching file name is not enough.", "Tuż przed zmianą przeczytaj aktualną wersję i potwierdź cel po jego treści. Zgodna nazwa pliku nie wystarcza."),
+      t("Leave ideas, concepts, research, history and the meaning of decisions untouched.", "Pomysły, koncepcje, badania, historię i sens decyzji zostaw nietknięte."),
+      t("If it turns out to need a choice of the person, change nothing and close the task as `wontfix` with the reason. The report stays.", "Gdy okaże się, że potrzebny jest wybór człowieka, nic nie zmieniaj i zamknij zadanie jako `wontfix` z powodem. Zgłoszenie zostaje."),
+      t("Name in the closing message exactly what changed, so that it can be undone: the pull request, or the document with its revision before and after.", "W wiadomości zamykającej podaj dokładnie, co się zmieniło, żeby dało się to cofnąć: PR albo dokument z wersją przed zmianą i po niej."),
+    ].map(line => "- " + line).join("\n"),
+    row.sourceKind === "thread" && `[${t("The conversation where it was noticed", "Rozmowa, w której to zauważono")}](t3-thread://v1/${row.sourceThreadId})`,
+  ].filter(Boolean).join("\n\n") };
+}
+
+function undoDraft(row, task) {
+  const t = polish([row.symptom, row.impact, task.title]) ? (en, pl) => pl : en => en;
+  return { title: (t("Undo a repair: ", "Cofnięcie naprawy: ") + task.title).slice(0, 240), body: [
+    t("The person chose “Undo the repair” in Nostreka: ", "Człowiek wybrał w Nostrece „Cofnij naprawę”: ") + `[${task.project}#${task.ref}: ${task.title}](${task.link})`,
+    t("Remove only what that repair changed. Its closing message names the pull request or the revisions of the document.", "Usuń tylko to, co zmieniła ta naprawa. Jej wiadomość zamykająca podaje PR albo wersje dokumentu."),
+    t("Keep every later edit. Where one touches the same passage, leave the current text and show the difference in the closing message.", "Zachowaj wszystkie późniejsze edycje. Gdy któraś dotyka tego samego fragmentu, zostaw obecny tekst i pokaż różnicę w wiadomości zamykającej."),
+    t("The reported problem may come back. That is intended, so do not repair it again and create no tasks.", "Zgłoszony problem może wrócić. Tak ma być, więc nie naprawiaj go ponownie i nie twórz zadań."),
+  ].join("\n\n") };
 }
 
 const hash = value => createHash("sha256").update(JSON.stringify(value)).digest("base64url");
@@ -173,6 +215,15 @@ export function createFrictionReports(db, { lib, sourceThread, kata = null, find
       taskUid TEXT,
       at TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS tet_friction_tries (
+      attempt TEXT PRIMARY KEY,
+      reports TEXT NOT NULL,
+      kind TEXT,
+      taskUid TEXT,
+      at TEXT NOT NULL,
+      undone TEXT,
+      undoUid TEXT
+    );
     CREATE INDEX IF NOT EXISTS tet_friction_reports_space ON tet_friction_reports (spaceId);
     CREATE INDEX IF NOT EXISTS tet_friction_reports_project ON tet_friction_reports (projectId);
     CREATE INDEX IF NOT EXISTS tet_friction_reports_fp ON tet_friction_reports (spaceId, fingerprint);
@@ -182,6 +233,10 @@ export function createFrictionReports(db, { lib, sourceThread, kata = null, find
   const sql = db.createTagStore();
   if (!sql.get`SELECT 1 FROM pragma_table_info('tet_friction_requests') WHERE name='deleted'`) {
     db.exec("ALTER TABLE tet_friction_requests ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0");
+  }
+
+  if (!sql.get`SELECT 1 FROM pragma_table_info('tet_friction_assessments') WHERE name='kind'`) {
+    db.exec("ALTER TABLE tet_friction_assessments ADD COLUMN kind TEXT; ALTER TABLE tet_friction_assessments ADD COLUMN repairIn TEXT");
   }
 
   function atomic(fn) {
@@ -620,7 +675,8 @@ export function createFrictionReports(db, { lib, sourceThread, kata = null, find
     if (kata) await projectsReady();
     const before = visibleNow(readerSpace).rows;
     const known = new Set(before.map(({ row }) => row.id));
-    const uids = new Set(before.flatMap(({ row }) => [row.taskUid, savedAssessment(row.id)?.taskUid, savedRepair(row.id)?.taskUid]).filter(Boolean));
+    const uids = new Set(before.flatMap(({ row }) => [row.taskUid, savedAssessment(row.id)?.taskUid, savedRepair(row.id)?.taskUid,
+      ...triesOf([row.id]).flatMap(made => [made.taskUid, made.undoUid])]).filter(Boolean));
     const tasks = new Map();
     await Promise.all([...uids].map(async uid => {
       try {
@@ -643,6 +699,15 @@ export function createFrictionReports(db, { lib, sourceThread, kata = null, find
   const savedAssessment = id => sql.get`SELECT * FROM tet_friction_assessments WHERE reportId=${id}`;
   // The task the person made from a report. It has a `draft` and no `taskUid` until Tasks confirms it.
   const savedRepair = id => sql.get`SELECT * FROM tet_friction_repairs WHERE reportId=${id}`;
+
+  // Every task made for these reports, the newest first. It outlives the repair, so that a problem that comes back shows what was tried.
+  // `kind` is set when no person asked for it, and `undone` once the person had it undone, by the task `undoUid`.
+  const triesOf = ids => sql.all`SELECT * FROM tet_friction_tries WHERE taskUid IS NOT NULL AND EXISTS
+    (SELECT 1 FROM json_each(reports) WHERE value IN (SELECT value FROM json_each(${JSON.stringify(ids)}))) ORDER BY at DESC`;
+  function settle(attempt, uid) {
+    sql.run`UPDATE tet_friction_repairs SET taskUid=${uid}, draft=NULL WHERE attempt=${attempt}`;
+    sql.run`UPDATE tet_friction_tries SET taskUid=${uid} WHERE attempt=${attempt}`;
+  }
 
   // The assessments that still hold for this reader, by report. One that rests on a report or task that is gone or hidden
   // could repeat what it said, so it counts as never made. While Tasks is away it is kept back as `unknown`.
@@ -688,6 +753,12 @@ export function createFrictionReports(db, { lib, sourceThread, kata = null, find
     return made && { task: visibleTask(made.taskUid, state), unread: !state.tasks.has(made.taskUid) };
   }
 
+  // The repair without the person's word that they can have undone, once it is finished.
+  function undoable(matter, state) {
+    const task = matter.saved.verdict === "confirmed" && repairOf(matter, state)?.task;
+    return task && state.tasks.get(task.uid).closedAs === "done" ? triesOf(matter.ids).find(made => made.kind && made.taskUid === task.uid && !made.undone) : undefined;
+  }
+
   // Names the result a person reads. It changes with the report that gave it and with what it says.
   const resultId = ({ latest, saved }) => hash([latest, saved.payloadHash, saved.at]).slice(0, 22);
 
@@ -696,6 +767,7 @@ export function createFrictionReports(db, { lib, sourceThread, kata = null, find
     if (!matter) return null;
     const { latest, saved, same } = matter;
     const task = matter.task ?? (saved.verdict === "confirmed" ? repairOf(matter, state)?.task : null);
+    const undone = saved.verdict === "confirmed" && !task && visibleTask(triesOf(matter.ids)[0]?.undoUid, state);
     return {
       id: resultId(matter),
       verdict: saved.verdict,
@@ -705,6 +777,8 @@ export function createFrictionReports(db, { lib, sourceThread, kata = null, find
       ...(saved.proposal && { proposal: saved.proposal }),
       ...(saved.serious && { serious: true }),
       ...(task && { task }),
+      ...(undone && { undone }),
+      ...(!state.reader.archived && undoable(matter, state) && { undo: true }),
       ...(same.length && { same }),
       ...(latest !== id && { from: latest }),
       at: saved.at,
@@ -772,7 +846,7 @@ export function createFrictionReports(db, { lib, sourceThread, kata = null, find
   // Saves what an agent found out about one report. Changes neither the report nor any task.
   async function assess(readerSpace, params, signal) {
     for (const key of Object.keys(params)) if (!ASSESSMENT_KEYS.has(key)) fail(400, `Unsupported assessment field: ${key}.`);
-    const { report: id, verdict, serious = false, same: named = [] } = params;
+    const { report: id, verdict, serious = false, same: named = [], repair: kind } = params;
     if (typeof id !== "string" || !id) fail(400, "Name the report.");
     const rule = Object.hasOwn(VERDICTS, verdict ?? "") ? VERDICTS[verdict] : fail(400, `Choose a verdict: ${Object.keys(VERDICTS).join(", ")}.`);
     const text = {
@@ -787,12 +861,16 @@ export function createFrictionReports(db, { lib, sourceThread, kata = null, find
     const same = [...new Set(named)].sort();
     const parsed = parseTaskInput(params.task);
     if (!!parsed !== rule.needs.includes("task")) fail(400, "Name the task that repairs the problem with the verdict handled, and only there.");
+    if (kind !== undefined && (verdict !== "confirmed" || !KINDS.includes(kind))) fail(400, `Only a confirmed problem takes a kind of repair: ${KINDS.join(", ")}.`);
+    if ((kind === undefined) !== (params.project === undefined)) fail(400, "Name the kind of repair together with the project that gets it.");
+    if (kind && (typeof params.project !== "string" || !params.project.trim())) fail(400, "Invalid project.");
+    const target = kind ? findSpace(readerSpace, params.project, row => Boolean(row.kataProject)).id : null;
     const repair = parsed && await inspectNamed(readerSpace, parsed, signal);
 
     const state = await load(readerSpace, signal);
     const item = state.rows.find(({ row }) => row.id === id);
     if (!item) fail(404, "Report not found.");
-    const payloadHash = hash([verdict, text, serious, repair?.uid ?? "", same]);
+    const payloadHash = hash([verdict, text, serious, repair?.uid ?? "", same, ...(kind ? [kind, target] : [])]);
     const saved = assessed(state).get(id)?.saved;
     if (saved?.payloadHash === payloadHash) return { saved: true, report: id };
     if (saved) fail(409, "This report already has an assessment. New evidence comes with a new report that names this one as the same problem.");
@@ -808,9 +886,9 @@ export function createFrictionReports(db, { lib, sourceThread, kata = null, find
       if (repair.stage === "done") fail(409, "That task is closed. Check whether the problem is gone or still there.");
     }
     sql.run`INSERT OR REPLACE INTO tet_friction_assessments
-      (reportId, verdict, conclusion, evidence, missing, proposal, serious, taskUid, sourceTaskUid, same, payloadHash, at)
+      (reportId, verdict, conclusion, evidence, missing, proposal, serious, taskUid, sourceTaskUid, same, payloadHash, at, kind, repairIn)
       VALUES (${id}, ${verdict}, ${text.conclusion}, ${text.evidence}, ${text.missing}, ${text.proposal}, ${Number(serious)},
-        ${repair?.uid ?? null}, ${visibleTask(item.row.taskUid, state)?.uid ?? null}, ${JSON.stringify(same)}, ${payloadHash}, ${new Date(now()).toISOString()})`;
+        ${repair?.uid ?? null}, ${visibleTask(item.row.taskUid, state)?.uid ?? null}, ${JSON.stringify(same)}, ${payloadHash}, ${new Date(now()).toISOString()}, ${kind ?? null}, ${target})`;
     // Confirmed again after its repair was closed, the problem needs another one.
     if (verdict === "confirmed") for (const other of matterOf(id, assessed(state))?.ids ?? []) {
       const uid = savedRepair(other)?.taskUid;
@@ -819,11 +897,12 @@ export function createFrictionReports(db, { lib, sourceThread, kata = null, find
     return { saved: true, report: id };
   }
 
-  // Makes one task from a confirmed problem, in the person's name and with their words. A second try, on any client, from
+  // Makes one task from a confirmed problem, in the person's name and with their words, or in an agent's name for a `kind` of
+  // repair that needs no word of theirs. A second try, on any client, from
   // any view and from any report of the same problem, gets the task that is there. `assessment` is the result the person
   // read, because their words repeat it: once another result holds, they must not reach a task.
   async function repair(readerSpace, params, signal, looked = new Set()) {
-    const { report: id, assessment, project: projectId, ...draft } = params;
+    const { report: id, assessment, project: projectId, kind = null, ...draft } = params;
     const state = await load(readerSpace, signal);
     const item = state.rows.find(({ row }) => row.id === id);
     if (!item) fail(404, "Report not found.");
@@ -838,7 +917,7 @@ export function createFrictionReports(db, { lib, sourceThread, kata = null, find
     const lost = open().find(row => !looked.has(row.attempt))?.attempt;
     if (lost) {
       const uid = await kata.findMade(lost, signal);
-      if (uid) sql.run`UPDATE tet_friction_repairs SET taskUid=${uid}, draft=NULL WHERE attempt=${lost}`;
+      if (uid) settle(lost, uid);
       // Access can have changed during the wait, so everything is read again.
       return repair(readerSpace, params, signal, looked.add(lost));
     }
@@ -856,16 +935,84 @@ export function createFrictionReports(db, { lib, sourceThread, kata = null, find
       const next = same ?? { attempt: randomUUID(), projectId, draft: JSON.stringify(draft) };
       for (const reportId of ids) sql.run`INSERT OR REPLACE INTO tet_friction_repairs (reportId, attempt, assessment, projectId, draft, taskUid, at)
         VALUES (${reportId}, ${next.attempt}, ${assessment}, ${next.projectId}, ${next.draft}, NULL, ${new Date(now()).toISOString()})`;
+      sql.run`INSERT OR IGNORE INTO tet_friction_tries (attempt, reports, kind, at) VALUES (${next.attempt}, ${JSON.stringify(ids)}, ${kind}, ${new Date(now()).toISOString()})`;
       return next;
     });
     if (!attempt) return repair(readerSpace, params, signal, looked);
     const project = state.spaces.get(attempt.projectId);
-    const ref = await kata.create(project, { ...JSON.parse(attempt.draft), actor: "owner", metadata: { [MADE_FROM]: attempt.attempt, "nostreka.involve": "trust" }, once: "report:" + attempt.attempt }, signal);
+    const ref = await kata.create(project, { actor: "owner", ...JSON.parse(attempt.draft), metadata: { [MADE_FROM]: attempt.attempt, "nostreka.involve": "trust" }, once: "report:" + attempt.attempt }, signal);
     const issue = await kata.inspectIssue({ space: project, ref }, signal);
     if (!issue) fail(502, "Could not confirm the task. Try again.");
-    sql.run`UPDATE tet_friction_repairs SET taskUid=${issue.uid}, draft=NULL WHERE attempt=${attempt.attempt}`;
+    settle(attempt.attempt, issue.uid);
     return { project: project.id, ref };
   }
+
+  // Whether enough repairs of the first kinds were finished since the person last had one undone.
+  async function proven(signal) {
+    const { undone } = sql.get`SELECT max(undone) AS undone FROM tet_friction_tries`;
+    let done = 0;
+    for (const { taskUid, kind } of sql.all`SELECT taskUid, kind FROM tet_friction_tries WHERE taskUid IS NOT NULL AND at>${undone ?? ""} ORDER BY at DESC`) {
+      if (FIRST_KINDS.includes(kind) && (await kata.inspectIssue(taskUid, signal))?.closedAs === "done" && ++done === PROVEN) return true;
+    }
+    return false;
+  }
+
+  // Makes the tasks for confirmed problems that agents may repair by themselves, and tells how many. The caretaker calls it where
+  // the person lets it. What was tried before needs a newer result, and what the person undid a newer report.
+  async function repairAlone(readerSpace, signal) {
+    if (!kata || !sql.get`SELECT 1 FROM tet_friction_assessments a WHERE kind IS NOT NULL AND NOT EXISTS
+      (SELECT 1 FROM tet_friction_repairs r WHERE r.reportId=a.reportId AND r.taskUid IS NOT NULL)`) return 0;
+    const state = await load(readerSpace, signal);
+    if (state.tasksUnavailable) return 0;
+    const found = assessed(state), rows = new Map(state.rows.map(({ row }) => [row.id, row]));
+    let made = 0, open;
+    for (const item of state.rows) {
+      const { row } = item, matter = matterOf(row.id, found), saved = matter?.saved;
+      if (matter?.latest !== row.id || !saved.kind || !repairProjects(item, found, state).includes(saved.repairIn)) continue;
+      if (matter.ids.some(id => held(rows.get(id), state.tasks))) continue;
+      const tries = triesOf(matter.ids);
+      if (tries.some(({ at, undone }) => saved.at <= at || row.createdAt <= (undone ?? ""))) continue;
+      if (!FIRST_KINDS.includes(saved.kind) && !(open ??= await proven(signal))) continue;
+      const project = state.spaces.get(saved.repairIn);
+      const shown = tries.map(({ taskUid, undone }) => ({ task: visibleTask(taskUid, state), undone })).filter(({ task }) => task && sees(project, state.spaces.get(task.projectId)));
+      try {
+        await repair(readerSpace, { report: row.id, assessment: resultId(matter), project: project.id, kind: saved.kind, actor: "agent", ...repairDraft(row, saved, shown) }, signal);
+        made++;
+      } catch (error) {
+        signal?.throwIfAborted();
+        // The result or the access has changed meanwhile, or an earlier try is not settled. The next round looks again.
+        if (![404, 409, 503].includes(error.status)) throw error;
+      }
+    }
+    return made;
+  }
+
+  // The person has a repair undone that they never asked for. An agent does it, because only what the repair changed may go.
+  // The problem counts as unrepaired again. A second click, on any client, gets the same task.
+  async function undo(readerSpace, id, signal) {
+    const state = await load(readerSpace, signal);
+    const item = state.rows.find(({ row }) => row.id === id);
+    if (!item || state.reader.archived) fail(404, "Report not found.");
+    const matter = matterOf(id, assessed(state)), made = matter && undoable(matter, state);
+    if (!made) {
+      const undone = matter && visibleTask(triesOf(matter.ids)[0]?.undoUid, state);
+      if (undone) return { project: undone.projectId, ref: undone.ref };
+      if (state.tasksUnavailable) fail(503, "Tasks are unavailable.");
+      fail(409, "This repair can no longer be undone here. Refresh the reports.");
+    }
+    const task = visibleTask(made.taskUid, state), project = state.spaces.get(task.projectId);
+    const ref = await kata.create(project, { ...undoDraft(item.row, task), actor: "owner", metadata: { "nostreka.involve": "trust", "nostreka.go": true }, once: "undo:" + made.attempt }, signal);
+    const issue = await kata.inspectIssue({ space: project, ref }, signal);
+    if (!issue) fail(502, "Could not confirm the task. Try again.");
+    atomic(() => {
+      sql.run`UPDATE tet_friction_tries SET undone=${new Date(now()).toISOString()}, undoUid=${issue.uid} WHERE attempt=${made.attempt} AND undone IS NULL`;
+      sql.run`DELETE FROM tet_friction_repairs WHERE attempt=${made.attempt}`;
+    });
+    return { project: project.id, ref };
+  }
+
+  // Whether one of these tasks repairs a report without the person's word, or undoes such a repair. It leads to no further tasks.
+  const endsHere = uids => uids.some(uid => sql.get`SELECT 1 FROM tet_friction_tries WHERE (taskUid=${uid} AND kind IS NOT NULL) OR undoUid=${uid}`);
 
   // List visible grouped friction reports for `readerSpace`, checking source and task visibility live.
   async function list(readerSpace, signal) {
@@ -1050,5 +1197,5 @@ export function createFrictionReports(db, { lib, sourceThread, kata = null, find
     return { reports, partial: state.tasksUnavailable };
   }
 
-  return { record, list, nextBatch, assess, repair, remove, purgeSpace, serious };
+  return { record, list, nextBatch, assess, repair, repairAlone, undo, endsHere, remove, purgeSpace, serious };
 }

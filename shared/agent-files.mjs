@@ -165,7 +165,7 @@ const HOME_ROUTES = new Map([
   ["/spaces/friction", ["recordFrictionReport", ["symptom", "impact", "location", "requestId"],
     report => ({ saved: !report.deleted && !report.unavailable })]],
   ["/spaces/reports/next", ["agentNextReports", []]],
-  ["/spaces/reports/assess", ["agentAssessReport", ["report", "verdict", "conclusion", "evidence", "missing", "proposal", "task", "same", "serious"]]],
+  ["/spaces/reports/assess", ["agentAssessReport", ["report", "verdict", "conclusion", "evidence", "missing", "proposal", "task", "same", "serious", "repair", "project"]]],
   ["/pulls/hand-over", ["agentHandOverPull", ["pull", "head", "base", "task", "title", "after", "back"]]],
   // Its own method, so that an older home refuses it instead of taking it for a handover to be reviewed there.
   ["/pulls/claim", ["agentClaimPull", ["pull", "head", "base", "task", "merges"]]],

@@ -88,8 +88,8 @@ async function until(what, signal, check, timeout = 60_000) {
 }
 
 // Starts a long-running command and resolves once it prints its ready line.
-async function start(app, args, env, ready, signal, started) {
-  const child = spawn(app, args, { env, cwd: env.HOME, detached: true, stdio: ["ignore", "pipe", "inherit"] });
+async function start(app, args, env, ready, signal, started, quiet) {
+  const child = spawn(app, args, { env, cwd: env.HOME, detached: true, stdio: ["ignore", "pipe", quiet ? "ignore" : "inherit"] });
   child.ended = new Promise(done => {
     child.once("error", done);
     child.once("exit", (code, sig) => done(new Error(`nostreka-ai ${args[0]} stopped (${sig ?? code}).`)));
@@ -98,7 +98,7 @@ async function start(app, args, env, ready, signal, started) {
   let output = "", failure;
   child.ended.then(error => { failure = error; });
   child.stdout.on("data", chunk => {
-    process.stderr.write(chunk);
+    if (!quiet) process.stderr.write(chunk);
     output = (output + chunk).slice(-4096);
   });
   await until(`nostreka-ai ${args[0]}`, signal, () => {
@@ -169,7 +169,7 @@ async function seed(root, data, origin, signal, env, { waitForProvider = false }
 }
 
 /** Runs until the signal aborts. Calls ready() once a browser can ask for access. */
-export async function serve({ root, data, port, overlay, artifacts, provider = "controlled", providerConfig, setup, signal, ready }) {
+export async function serve({ root, data, port, overlay, artifacts, provider = "controlled", providerConfig, setup, signal, ready, quiet = false }) {
   data = resolve(data);
   if (!["controlled", "none"].includes(provider) && !(provider === "real" && setup))
     throw new Error(`Unsupported provider mode: ${provider}. Use controlled or none.`);
@@ -221,10 +221,10 @@ export async function serve({ root, data, port, overlay, artifacts, provider = "
   if (provider === "real") installRealProviders(data, env.NOSTREKA_HOME, setup);
   const started = [];
   const web = async port => overlayResult
-    ? start(node, [overlayResult.runtime.webMain, "--port", String(port)], env, "web ready", signal, started)
-    : start(app, ["web", "--port", String(port)], env, "web ready", signal, started);
+    ? start(node, [overlayResult.runtime.webMain, "--port", String(port)], env, "web ready", signal, started, quiet)
+    : start(app, ["web", "--port", String(port)], env, "web ready", signal, started, quiet);
   try {
-    const host = await start(app, ["serve", work], env, "host ready", signal, started);
+    const host = await start(app, ["serve", work], env, "host ready", signal, started, quiet);
     // The real port opens only after the data is there, so /healthz means ready to test.
     const setup = await freePort();
     const preparing = await web(setup);

@@ -371,6 +371,33 @@ On success, `prepare` atomically commits `nostreka-ai.json`, `nostreka-ai-linux-
 
 On any verification failure or signal (`SIGINT`, `SIGTERM`, `SIGHUP`), staging files under `.kottos-staging-*` are removed and `--out` is left unchanged. Re-running `prepare` against an `--out` directory that already contains the matching verified OCI archive skips re-downloading it while still running full verification.
 
+## Real agent smoke test
+
+Run this separately from CI and the controlled provider suite. Use a clean Linux test
+environment with only loopback access and a relay to a metered test gateway. The gateway
+must enforce a single test, an allowed model, the daily call limit including retries,
+and no paid fallback. Supply only the Claude executable and the SDK directory containing
+`node_modules/@anthropic-ai/claude-agent-sdk` separately from the release. Never copy a
+signed-in profile. Inject `ANTHROPIC_BASE_URL` (HTTP on 127.0.0.1) and
+`ANTHROPIC_API_KEY` at launch. A relay that adds the credential outside the sandbox
+can use a dummy key inside.
+
+```sh
+node kottos/real-agents.mjs /path/to/nostreka-ai /path/to/claude /path/to/sdk "$TEST_MODEL"
+```
+
+Seszat must write a fresh random value to a file. Tet must return a different random
+value in a completed reply in the first fictional Space. The command prints only the
+build, stage and check results. It exits nonzero on failure, interruption or timeout
+(three minutes) and removes the temporary profile. Keep only the summary and gateway
+counters. Close the relay and release the gateway session even on failure.
+
+With the relay stopped, run the ordinary suite and check that the call count stays flat:
+
+```sh
+NOSTREKA_AI_PACKAGE=/path/to/nostreka-ai node --test test/kottos-provider.test.mjs
+```
+
 ## Replaying file deliveries (`kottos/deliveries.mjs`)
 
 Replays synthetic conversations about files with real models and counts what the person really received. Run it before and after a change to agent instructions or file tools and compare the two reports.

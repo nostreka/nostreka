@@ -462,6 +462,8 @@ export async function send(host, ref, message, {
   applicationAgentId, freshContext = false, runtimeMode: shownMode,
   // A person sends it from an app, so Seszat also starts the messages it held before.
   fromApp = false,
+  // The model the person chose for this message. A steer has no model of its own to carry it.
+  picked = modelSelection,
   // What the caller knows about the thread right now. Without it the whole thread is read again first.
   projection,
   // Called right before the message itself leaves. An earlier error means that nothing was sent.
@@ -513,6 +515,13 @@ export async function send(host, ref, message, {
   check();
   if (runtimeMode && runtimeMode !== thread.runtimeMode) {
     await threads.setRuntimeMode(threadId, runtimeMode);
+    check();
+  }
+  // The message alone cannot show that somebody picked the model Auto already uses, and Auto would
+  // replace it at a usage limit.
+  if (fromApp && thread.autoModelTier && picked?.model === thread.modelSelection.model &&
+      picked.instanceId === thread.modelSelection.instanceId) {
+    await threads.setModelSelection(threadId, thread.modelSelection);
     check();
   }
   posting?.();

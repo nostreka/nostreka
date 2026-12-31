@@ -142,7 +142,7 @@ test("files of a conversation deleted before they arrived stay in its Space and 
   assert.deepEqual(await w.names(), []);
 });
 
-test("a deletion handover resumes pending history in its Space after restart unless explicitly deleted", async t => {
+test("a deletion handover resumes after restart and puts selected files in the original Space’s trash", async t => {
   const w = await world(t), space = await secret(w), caller = { threadId: "talk" };
   const ref = w.ref("talk"), files = ["stay", "gone"].map(id => ({ name: id + ".pdf", mime: "application/pdf", attachmentId: id }));
   w.link.storageAway = true;
@@ -167,7 +167,11 @@ test("a deletion handover resumes pending history in its Space after restart unl
   await until(async () => !(await resumed.list(caller)).length);
   assert.equal(destinations.get("stay"), space);
   assert.deepEqual([await w.names(space), await w.names()], [["stay.pdf"], []]);
-  assert.equal((await resumed.status("history-gone", caller)).reason, "cancelled");
+  assert.equal((await resumed.status("history-gone", caller)).reason, "deleted");
+  const [trashed] = await w.call("deletedFiles", {}, space);
+  assert.equal(trashed.name, "gone.pdf");
+  await w.call("restoreFile", { id: trashed.id }, space);
+  assert.deepEqual(await w.names(space), ["gone.pdf", "stay.pdf"]);
 });
 
 test("a keep retries a failed history scan and ignores a late refusal from a running scan", async t => {

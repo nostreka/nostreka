@@ -1011,7 +1011,7 @@ test("deleting a conversation keeps its files, and takes along only reviewed one
   await until(() => w.kept() === 0);
 });
 
-test("a waiting file of a deleted conversation arrives, unless the person chose to delete it too", async t => {
+test("a waiting file of a deleted conversation arrives in the library or directly in the trash", async t => {
   const w = world(t);
   w.storageAway = true;
   await w.capture("operation-1", "kept", { name: "kept.pdf" });
@@ -1031,6 +1031,7 @@ test("a waiting file of a deleted conversation arrives, unless the person chose 
   assert.deepEqual(w.lib.items("*").map(row => row.name).sort(), ["kept.pdf", "raced.pdf"]);
   assert.deepEqual(trash.deleteThreadFiles(conversation, "personal", { pending: chosen("raced.pdf") }, false), { deleted: 1, kept: 0 });
   assert.deepEqual(w.lib.items("*").map(row => row.name), ["kept.pdf"]);
+  assert.deepEqual(trash.list("personal").map(row => row.name).sort(), ["dropped.pdf", "raced.pdf"]);
   // A change that never reached the home before its document went away has nobody left to decide about it.
   const [{ id, revisionId }] = w.lib.items("*");
   w.homeAway = true;
@@ -1123,4 +1124,7 @@ test("an attachment deleted while it waited does not come back under another ope
   await w.outbox.wake();
   await until(() => w.kept() === 0);
   assert.deepEqual(w.lib.items("*"), []);
+  const [photo] = w.deliveries.trash.list("personal").filter(row => row.name === "IMG.jpg");
+  w.deliveries.trash.restore("personal", { id: photo.id });
+  assert.deepEqual(await w.deliveries.bytes(w.lib.item("personal", photo.id)), Buffer.from("photo"));
 });

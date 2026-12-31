@@ -384,3 +384,26 @@ test("a new thread in the desktop browser keeps the chosen project until the per
   await handle(entry, "switchSpace", { spaceId: "work" });
   assert.deepEqual([view.spaceId, view.spaceProjectId, saved], ["work", undefined, undefined]);
 });
+
+// Catches "It failed. Try again." after a project was created, because its page opened before the browser knew the project.
+test("the desktop browser waits until it knows a new project before its page opens", async () => {
+  const source = fs.readFileSync(new URL("../overlay/src/zen/urlbar/Nostreka.sys.mjs", import.meta.url), "utf8");
+  const view = { id: "page", mode: "space", spaceId: "garden" }, observers = new Set(), catalog = { spaces: [{ id: "garden" }] };
+  const handle = runInNewContext(`${source.match(/^const listedSpace = .*$/m)[0]}
+    ${source.match(/^function spaceListed\([\s\S]*?^}/m)[0]}
+    (${source.match(/^async function handle\([\s\S]*?^}/m)[0]})`, {
+    panels: new Map(), catalog, catalogTopic: "catalog", setTimeout, clearTimeout, ownerOf: () => ({ environmentId: "home" }), valid: () => true,
+    broker: async () => ({ id: "shed" }), Services: { obs: { addObserver: f => observers.add(f), removeObserver: f => observers.delete(f) } },
+  });
+  let created;
+  const creating = handle({ win: {}, view, tab: {} }, "createProject", { name: "Shed" }).then(value => { created = value; });
+  await new Promise(setImmediate);
+  assert.equal(observers.size, 1);
+  for (const check of observers) check();
+  await new Promise(setImmediate);
+  assert.equal(created, undefined);
+  catalog.spaces.push({ id: "shed", parentId: "garden" });
+  for (const check of observers) check();
+  await creating;
+  assert.deepEqual([created.id, observers.size], ["shed", 0]);
+});

@@ -36,14 +36,14 @@ else if (ask.ask === "release") answer = world.release[ask.number];
 else {
   world.log.push([ask.ask, ask.number, ask.head]);
   if (ask.ask === "merge") Object.assign(pull, { state: "merged", merge: String(ask.number).repeat(40), mergedAt: new Date().toISOString(), mergeChecks: pull.mergeChecks ?? [{ name: "CI", status: "success", url: "m" }] });
-  if (ask.ask === "retry") for (const key of ["checks", "mergeChecks"]) if (pull[key]) pull[key] = [{ name: "CI", status: "success", url: "run-2" }];
+  if (ask.ask === "retry" && !world.slow) for (const key of ["checks", "mergeChecks"]) if (pull[key]) pull[key] = [{ name: "CI", status: "success", url: "run-2" }];
   save();
   if (world.lose) process.exit(1);
   answer = { merged: true };
 }
 process.stdout.write(JSON.stringify(answer));`;
 
-async function open(t, { reviews = true } = {}) {
+async function open(t, { reviews = true, actions = ["merge", "update", "retry", "timetable"] } = {}) {
   const dir = fs.mkdtempSync(join(tmpdir(), "nostreka-tool-")), secrets = join(dir, "userdata/secrets");
   fs.mkdirSync(secrets, { recursive: true });
   fs.writeFileSync(join(dir, "tool.mjs"), script);
@@ -74,7 +74,7 @@ async function open(t, { reviews = true } = {}) {
       look: (op, { accountId }, more, signal) => stateOf(tool, null, { repository: op.id.split("#")[0], number: Number(op.id.split("#")[1]), accountId, ...more }, signal) });
   }
   start();
-  await grants.add(space, { repository: "git.example/*", base: "main", environmentId: "host", accountId: "ada@forge", actions: ["merge", "update", "retry", "timetable"] });
+  await grants.add(space, { repository: "git.example/*", base: "main", environmentId: "host", accountId: "ada@forge", actions });
   const make = (n, more) => world(now => {
     now.pulls[n] = { state: "open", draft: false, head: sha("a"), branch: "main", mergeability: "mergeable", fork: false, approvals: 0, hold: false, checks: ok, ...more };
     now.release[n] = { state: "tracked", job: "train", destinations: [{ place: "web", kind: "deployed", confirmed: false }, { place: "desk", kind: "installed", confirmed: false }] };
@@ -193,8 +193,10 @@ test("a commit that slipped into the merge calls the author, and the change is s
   assert.match((await home.delivery().problems())[0].text, /newer commit b{40}/);
   home.world(confirm("web", "desk"));
   await home.round(20 * minute);
-  assert.equal((await home.delivery().problems()).length, 0);
   assert.equal((await home.meta(ref))["nostreka.delivery"].pulls[0].state, "done");
+  const [left] = await home.delivery().problems();
+  home.delivery().heard(left.id);
+  assert.equal((await home.delivery().problems()).length, 0);
 });
 
 test("a dependent change waits for its place, and never for one that a change does not reach", wait, async t => {
@@ -222,7 +224,7 @@ test("a change is taken back, and only its own agents or the task's next one can
   await home.hand(1, { task: "app#" + ref });
   assert.equal((await home.hand(1, { task: "app#" + other, threadId: "stranger" })).status, "already-handed-over");
   assert.equal((await home.hand(1, { task: "app#" + ref, threadId: "successor", environmentId: "other" })).delivery, true);
-  await home.handovers().cancel(home.app, { pull: link(1) });
+  await home.delivery().cancel(home.app, { pull: link(1) });
   await home.round();
   await home.round();
   assert.equal(home.world().log.length, 0);
@@ -291,4 +293,61 @@ test("the timetable starts each hour once, catches up, and repeats an ID and not
 test("the next start follows the clock of its zone", () => {
   const at = Date.parse("2026-12-31T20:30:00Z"), row = { zone: "Europe/Warsaw", hours: [0, 12] };
   assert.equal(new Date(nextStart(row, at)).toISOString(), "2026-12-31T23:00:00.000Z");
+});
+
+// Catches a merged change that nobody follows any more, because the forge still named the old run or a retry was not allowed.
+test("a red target branch never loses a merged change", wait, async t => {
+  for (const [actions, slow] of [[undefined, true], [["merge"], false]]) {
+    const home = await open(t, { actions }), ref = await home.task("Change");
+    home.make(1, { mergeChecks: red });
+    home.world(now => { now.slow = slow; });
+    await home.hand(1, { task: "app#" + ref, back: { when: "live", why: "test it" } });
+    await home.review(1);
+    await home.round();
+    await home.round();
+    if (slow) {
+      assert.equal((await home.delivery().problems()).length, 0);
+      home.world(now => { now.pulls[1].mergeChecks = ok; });
+      await home.round();
+    } else assert.match((await home.delivery().problems())[0].text, /failed on the target branch/);
+    assert.equal(home.delivery().list(() => true).length, 1);
+    home.world(confirm("web", "desk"));
+    await home.round(20 * minute);
+    assert.equal((await home.meta(ref))["nostreka.delivery"].pulls[0].state, "done");
+    assert.equal((await home.delivery().callbacks()).length, 1);
+    // The release does not take back what the author has not heard yet.
+    const left = await home.delivery().problems();
+    assert.equal(left.length, slow ? 0 : 1);
+    for (const { id } of left) home.delivery().heard(id);
+    assert.equal((await home.delivery().problems()).length, 0);
+  }
+});
+
+test("a merged change is not taken back, also when the merge was on its way", wait, async t => {
+  const home = await open(t), ref = await home.task("Change"), refused = error => error.status === 409;
+  home.make(1);
+  await home.hand(1, { task: "app#" + ref, back: { when: "live", why: "test it" } });
+  await home.review(1);
+  await home.round();
+  await assert.rejects(home.delivery().cancel(home.app, { pull: link(1) }), refused);
+  home.world(confirm("web", "desk"));
+  await home.round();
+  assert.equal((await home.delivery().callbacks()).length, 1);
+  // The merge leaves, its answer is lost, and the change is taken back before the next round.
+  home.make(2);
+  await home.hand(2, { task: "app#" + ref, back: { when: "live", why: "test it" } });
+  await home.review(2);
+  home.world(now => { now.lose = true; });
+  const act = home.grants().run;
+  home.grants().run = async (...args) => { await act(...args); throw new Error("lost"); };
+  await home.round();
+  home.grants().run = act;
+  home.world(now => { now.lose = false; });
+  await assert.rejects(home.delivery().cancel(home.app, { pull: link(2) }), refused);
+  await home.handovers().cancel(home.app, { pull: link(2) });
+  home.world(confirm("web", "desk"));
+  for (let i = 0; i < 3; i++) await home.round();
+  assert.equal((await home.meta(ref))["nostreka.delivery"].pulls.find(row => row.url === link(2)).state, "done");
+  assert.equal((await home.delivery().callbacks()).length, 2);
+  assert.equal(home.world().log.filter(row => row[1] === 2).length, 1);
 });

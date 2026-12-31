@@ -766,7 +766,7 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
   // Whether the person hears of a project in the daily report, so that work which keeps stopping is no question.
   const reported = project => assistant.backgroundWork.enabled && !!dailyReport?.covers(project);
   caretaker = assistant.kata && createCaretaker(db, {
-    handovers, problems: signal => delivery.problems(signal),
+    handovers, problems: signal => delivery.problems(signal), heard: id => delivery.heard(id),
     callbacks: signal => delivery.callbacks(signal), acknowledge: id => delivery.acknowledge(id),
     reports: (space, signal) => frictionReports.nextBatch(space, signal),
     repairs: (space, signal) => frictionReports.repairAlone(space, signal),
@@ -1540,7 +1540,7 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
           return { asked: true };
         }
         if (method === "agentCancelPull") {
-          const cancelled = await handovers.cancel(caller, p, signal);
+          const cancelled = await delivery.cancel(caller, p, signal);
           void delivery.check();
           return modified(cancelled);
         }

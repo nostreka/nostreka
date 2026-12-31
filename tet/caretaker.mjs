@@ -294,7 +294,7 @@ const faulty = pull => `The review of ${pull.url} at commit ${pull.review.head} 
 // A message that goes back to the author of a pull request, whatever the mode of the caretaker.
 const returned = id => /^(faults|stuck|back):/.test(id);
 
-export function createCaretaker(db, { kata, handovers, problems = async () => [], callbacks = async () => [], acknowledge = async () => {}, reports = async () => ({ reports: [] }), repairs = async () => 0, spaces, projectsIn, readers, taskHost, start, adopt, result, write, settle, changed, autonomy = () => balanced, reported = () => false, now = Date.now, every = minute }) {
+export function createCaretaker(db, { kata, handovers, problems = async () => [], heard = () => {}, callbacks = async () => [], acknowledge = async () => {}, reports = async () => ({ reports: [] }), repairs = async () => 0, spaces, projectsIn, readers, taskHost, start, adopt, result, write, settle, changed, autonomy = () => balanced, reported = () => false, now = Date.now, every = minute }) {
   db.exec(`CREATE TABLE IF NOT EXISTS tet_care (spaceId TEXT PRIMARY KEY, mode TEXT NOT NULL, rest INTEGER NOT NULL DEFAULT 0);
     CREATE TABLE IF NOT EXISTS tet_care_starts (uid TEXT PRIMARY KEY, starts INTEGER NOT NULL, answer TEXT);
     CREATE TABLE IF NOT EXISTS tet_care_stalls (uid TEXT PRIMARY KEY, tries INTEGER NOT NULL, at TEXT NOT NULL, seen INTEGER NOT NULL DEFAULT 0);
@@ -869,7 +869,11 @@ export function createCaretaker(db, { kata, handovers, problems = async () => []
     for (const { id, pull, task, text: message } of back) {
       const row = sql.get`SELECT data,ended FROM tet_care_work WHERE id=${id}`;
       // Under way, or the message has arrived.
-      if (row && (row.ended === null || !JSON.parse(row.data).message)) continue;
+      if (row?.ended === null) continue;
+      if (row && !JSON.parse(row.data).message) {
+        heard(id);
+        continue;
+      }
       const owner = projects.find(row => row.id === task.project), state = states.get(pull.thread);
       const job = { id, spaceId: space.id, reason: "resume", startedAt: now(), sent: [], message: { id: randomUUID(), text: message },
         tasks: [{ project: owner.id, name: owner.kataProject, uid: task.uid, ref: task.ref, title: task.title, moved: moved(task) }] };

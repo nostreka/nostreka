@@ -525,6 +525,12 @@ export function createPullHandovers(db, { kata, getSpace, findProject, discoverP
       save(Object.assign(op, { cancelled: true }));
       return { cancelled: true };
     }),
+    // It was merged after all, so it goes on where it was.
+    restore: (id, handedAt) => serial(() => {
+      const { cancelled, ...op } = read(id);
+      save(Object.assign(op, { handedAt }));
+      return op;
+    }),
     // Who takes it further and in which Space as of now, also when a tool or a move changed that since the last round.
     receipt: (pull, signal) => serial(async () => {
       const id = keyOf(pullLink(pull));

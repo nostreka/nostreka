@@ -2,6 +2,7 @@
 // Merges what was reviewed, where the person agreed to it (tet/delivery-grants.mjs). No model runs here. Every step reads
 // the pull request afresh on the chosen computer, and whatever cannot be read or confirmed is a no.
 import { randomUUID } from "node:crypto";
+import { fail } from "../shared/seszat.mjs";
 import { polish, pullLink } from "./pull-reviews.mjs";
 
 const minute = 60_000, hour = 60 * minute;
@@ -83,7 +84,8 @@ export function createPullDelivery(db, { handovers, grants, look, task, woke = (
   const rows = () => sql.all`SELECT data FROM tet_pull_delivery`.map(row => JSON.parse(row.data));
   const iso = at => new Date(at).toISOString();
   const approved = op => op.pull.review?.verdict === "ok" && op.pull.review.head === op.pull.head;
-  const stuckId = row => `stuck:${row.id}@${row.head}:${row.problem.kind}:${row.handedAt}`;
+  const toSay = row => row?.problem ?? row?.unheard;
+  const stuckId = row => `stuck:${row.id}@${row.head}:${toSay(row).kind}:${row.handedAt}`;
 
   const byTool = op => !!grants.tool?.(op);
 
@@ -342,7 +344,7 @@ export function createPullDelivery(db, { handovers, grants, look, task, woke = (
     }
     delete row.pending;
     if (action === "update") row.updated = at;
-    else row.retried[check.name] = { url: check.url, at };
+    else (row.retried ??= {})[check.name] = { url: check.url, at };
     later(row, minute);
     return true;
   }
@@ -510,7 +512,11 @@ export function createPullDelivery(db, { handovers, grants, look, task, woke = (
     const { release, merged } = row;
     const report = async (reason, state = "merged") => {
       release.over = state !== "merged";
-      if (release.over) delete row.problem;
+      if (release.over && row.problem) {
+        // The change is out, but its author still has to hear of a red branch or of a commit that nobody reviewed.
+        if (["main_ci_failed", "head_slipped"].includes(row.problem.kind)) row.unheard = row.problem;
+        delete row.problem;
+      }
       // The author is at it, and the task says so until the change is out.
       if (!row.problem) await show(op, row, { state, reason });
       if (!release.over) later(row, 2 * minute);
@@ -596,15 +602,13 @@ export function createPullDelivery(db, { handovers, grants, look, task, woke = (
       if (!row.problem) await show(op, row, { state: "merged", ci: "pending" });
       return later(row, 2 * minute);
     }
-    merged.over = true;
     // A tool's checks can be tried once more after the merge as well. The forge can name the old run for a moment.
     if (tool && ci === "failed" && checks.some(check => failing([check]) && now() - row.retried?.["main:" + check.name]?.at < 10 * minute)) return later(row, minute);
     const lost = checks.find(check => failing([check]) && check.url && !row.retried?.["main:" + check.name]);
-    if (tool && ci === "failed" && !row.problem && !merged.red && lost) {
-      (row.retried ??= {})["main:" + lost.name] = { url: lost.url, at: now() };
-      merged.over = false;
-      return void await act(op, row, "retry", base.baseBranch, { ...lost, name: "main:" + lost.name });
-    }
+    // Without a consent to retry the author hears of it at once.
+    if (tool && ci === "failed" && !row.problem && !merged.red && lost &&
+        await act(op, row, "retry", base.baseBranch, { ...lost, name: "main:" + lost.name })) return;
+    merged.over = true;
     if (ci === "failed" && !row.problem && !merged.red) {
       await stop(op, row, "main_ci_failed", list(checks.filter(check => failing([check])).map(check => check.name)), "merged");
       return void track();
@@ -630,13 +634,30 @@ export function createPullDelivery(db, { handovers, grants, look, task, woke = (
 
   async function step(op) {
     let row = read(op.id);
-    if (op.cancelled && !row?.merged) return void sql.run`DELETE FROM tet_pull_delivery WHERE id=${op.id}`;
+    if (op.cancelled) {
+      if (!row || row.cancelled) return;
+      // A merge that had left before the change was taken back can still go through. Then it is followed like any other.
+      if (!row.merged && row.pending?.action === "merge") {
+        const outcome = await grants.outcome(row.pending.commandId, signal);
+        if (outcome?.state === "done") Object.assign(row, { merged: { at: iso(now()), ours: true }, pending: undefined });
+        else if (outcome && now() - row.pending.at < 5 * minute) return;
+      }
+      if (!row.merged) return void sql.run`DELETE FROM tet_pull_delivery WHERE id=${op.id}`;
+      op = await handovers.restore(op.id, row.handedAt);
+      Object.assign(row, { shown: undefined, next: 0 });
+      save(row);
+    }
     if (row?.owed && row.merged?.over && (!row.release || row.release.over) && row.handedAt === op.handedAt)
       return void await show(op, row, { state: row.owed.state, reason: row.owed.reason });
     if (row?.release && !row.release.over && !op.external && op.handedAt === row.handedAt && row.head === op.pull.head)
       return row.next > now() ? undefined : publish(op, row);
     if (row?.merged?.over && (row.handedAt === op.handedAt || !op.handedAt)) return;
-    if (row?.merged && !row.merged.over) return row.next > now() ? undefined : follow(op, row);
+    if (row?.merged && !row.merged.over) {
+      if (row.next > now()) return;
+      // A retry whose answer got lost counts only if it was sent.
+      if (row.pending) await settle(op, row, await grants.outcome(row.pending.commandId, signal));
+      return follow(op, row);
+    }
     if (row?.pending) {
       const outcome = await grants.outcome(row.pending.commandId, signal);
       if (await settle(op, row, outcome)) return;
@@ -818,12 +839,23 @@ export function createPullDelivery(db, { handovers, grants, look, task, woke = (
     async problems(signal) {
       const found = [];
       for (const op of handovers.current()) {
-        const row = read(op.id), link = row?.problem && row.head === op.pull.head && row.handedAt === op.handedAt && (op.tasks.find(link => !link.closed) ?? op.tasks[0]);
+        const row = read(op.id), link = toSay(row) && row.head === op.pull.head && row.handedAt === op.handedAt && (op.tasks.find(link => !link.closed) ?? op.tasks[0]);
         if (!link) continue;
-        try { found.push({ id: stuckId(row), spaceId: op.spaceId, pull: op.pull, text: row.problem.text, task: await task(link, signal) }); }
+        try { found.push({ id: stuckId(row), spaceId: op.spaceId, pull: op.pull, text: toSay(row).text, task: await task(link, signal) }); }
         catch (error) { if (error.status !== 404) throw error; }
       }
       return found;
+    },
+    // The author has it, or a task has it in their place.
+    heard(id) {
+      for (const row of rows()) if (row.unheard && !row.problem && stuckId(row) === id) save({ ...row, unheard: undefined });
+    },
+    // Takes a change back that is not merged yet, also not by a request that is on its way right now.
+    async cancel(caller, p, signal) {
+      const { repository, number } = pullLink(p.pull), row = read(`${repository}#${number}`);
+      if (row?.merged && !row.cancelled) fail(409, "It is already merged and goes out with the next release.");
+      if (row?.pending?.action === "merge" && await grants.outcome(row.pending.commandId, signal)) fail(409, "It is being merged right now. Look at its status in a minute.");
+      return handovers.cancel(caller, p, signal);
     },
     // Pending --back callbacks waiting to wake their author thread (or fall back to a task).
     async callbacks(signal) {

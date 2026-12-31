@@ -9,6 +9,7 @@ const HELP = `\
 Usage: nostreka-ai reports next
        nostreka-ai reports assess <id> --verdict <verdict> --conclusion <text> [--evidence <text>] [--missing <text>]
                                   [--proposal <text>] [--task <project#ref>] [--same <id>]... [--serious]
+                                  [--repair <kind> --project <name>]
 
 next returns up to five of the oldest reports without an assessment, from one project or from the Space itself, and
 similar earlier ones with their results. After an interruption it returns what is still left.
@@ -23,7 +24,9 @@ Verdicts:
   unproven   cannot be told yet. Needs --missing: the exact information that would settle it
 
 --same names a report with the same cause, from this batch or an earlier one. Its result then follows this newer one.
---serious marks a serious risk that is still there, with confirmed, handled or unproven. It needs no dangerous test.`;
+--serious marks a serious risk that is still there, with confirmed, handled or unproven. It needs no dangerous test.
+--repair says that agents may repair a confirmed problem without the person, and --project which Tasks project gets it.
+Kinds: link, instruction, tool or other. The home makes the task where the person lets the caretaker do so.`;
 
 const failure = (status, message) => Object.assign(new Error(message), { status });
 
@@ -32,7 +35,7 @@ export async function runReportsCli(argv, env = process.env) {
   try {
     const text = { type: "string" };
     parsed = parseArgs({ args: argv, allowPositionals: true, options: {
-      verdict: text, conclusion: text, evidence: text, missing: text, proposal: text, task: text,
+      verdict: text, conclusion: text, evidence: text, missing: text, proposal: text, task: text, repair: text, project: text,
       same: { type: "string", multiple: true }, serious: { type: "boolean" }, help: { type: "boolean", short: "h" } } });
   } catch (error) {
     throw failure(400, error.message);

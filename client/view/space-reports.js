@@ -14,7 +14,7 @@ const verdicts = {
 // Undefined for a verdict that a newer home may send.
 const verdictOf = ({ verdict, task }) => !verdicts[verdict] ? undefined :
   !task ? verdicts[verdict] : task.stage === "done" ? t("Repair task closed", "Zadanie naprawcze zamknięte") : verdicts.handled;
-const sameResult = (a, b) => a?.at === b?.at && a?.conclusion === b?.conclusion && a?.verdict === b?.verdict && a?.task?.uid === b?.task?.uid;
+const sameResult = (a, b) => a?.at === b?.at && a?.conclusion === b?.conclusion && a?.verdict === b?.verdict && a?.task?.uid === b?.task?.uid && a?.undone?.uid === b?.undone?.uid;
 
 // What the new task says, in plain text as tasks show it. The person reads and changes it before it is created.
 export function taskDraft({ id, symptom, impact, location, source, assessment: { id: assessment, conclusion, evidence, proposal, serious } }) {
@@ -144,7 +144,25 @@ export function spaceReports({ openTask, openSource, openSpace, spaceName, isPro
       line(t("Missing", "Czego brakuje"), result.missing),
       details,
       result.task && renderTaskRow(result.task, t("Repair", "Naprawa")),
+      result.undone && renderTaskRow(result.undone, t("Undone", "Cofnięcie")),
+      !readOnly() && result.undo && button(t("Undo the repair", "Cofnij naprawę"), () => undoRepair(entry.id, result.task.uid), "secondary report-hand-over"),
       hand);
+  }
+
+  // An agent does it in a task of its own, which then stands with the report. It names the repair the person sees here.
+  async function undoRepair(entryId, task) {
+    const myLife = lifetime, myRead = ++readVersion;
+    loading = false;
+    try {
+      const next = await request("frictionReports", { undo: entryId, task });
+      if (myLife !== lifetime || myRead !== readVersion) return;
+      data = filterRemoved(next);
+      flash(t("An agent will undo this repair. Later edits stay.", "Agent cofnie tę naprawę. Późniejsze edycje zostaną."));
+      draw();
+    } catch (error) {
+      if (myLife === lifetime) void load(true);
+      throw error;
+    }
   }
 
   function handOver(group, entry) {

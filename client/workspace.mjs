@@ -2933,8 +2933,9 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       return library(method, readParent ? space.parentId : spaceId, { mode: params.mode, threads: params.threads, reviews: params.reviews }, v.cancel.signal);
     }
     if (method === "frictionReports") {
-      if (params.remove !== undefined && readOnly(v)) fail(403, "Read-only Space.");
-      return library(method, spaceId, params.remove !== undefined ? { remove: params.remove } : {}, v.cancel.signal);
+      const { remove, undo, task } = params;
+      if ((remove !== undefined || undo !== undefined) && readOnly(v)) fail(403, "Read-only Space.");
+      return library(method, spaceId, remove !== undefined ? { remove } : undo !== undefined ? { undo, task } : {}, v.cancel.signal);
     }
     if (method === "delivery") {
       const { look, add, change, remove } = params;

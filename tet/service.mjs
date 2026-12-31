@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { connectHost, fail, granted, liveRef, online } from "../shared/seszat.mjs";
 import { reconcileHandoffs, storageRoute } from "../shared/transport.mjs";
+import { deliveredFileMethods } from "../client/home.mjs";
 import { chunkSize } from "../client/space-download.mjs";
 import { addonState } from "./addon-state.mjs";
 import { available, createCatalog } from "./catalog.mjs";
@@ -61,7 +62,7 @@ import { workHosts } from "./work-hosts.mjs";
 // What the owner's own devices may do through Connect as the owner. The home refuses the rest of its owner-only methods there.
 export const connectOwnerMethods = new Set(["catalog", "reserve", "finishHandoff", "sendTet", "respondTet", "searchSettings", "memoryPages", "contactMemory",
   "backgroundSettings", "autonomySettings", "tetModel", "integrations", "resolveIntegrationAction", "panel", "helper", "search", "similarThreads", "delivery", "frictionReports", "conversationLookup",
-  "fileSearch", "fileHistory", "separateFile", "mergeFiles", "chooseFileVersion", "restoreFileVersion", "undoFileCorrection",
+  "fileSearch", ...deliveredFileMethods, "threadFiles", "deleteThreadFiles",
   "routingSettings", "updateModelRouting", "resetModelRouting", "resolveGuidanceProposal", "spaceStorageStatus", "libraryBackfillStatus", "setSpaceStorage", "recreateSpaceFolder"]);
 
 const imported = ref => ["chatgpt", "backup"].includes(ref?.source);

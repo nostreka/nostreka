@@ -8,6 +8,7 @@ import test from "node:test";
 import { runInNewContext } from "node:vm";
 import { peekThread } from "../build/seszat/client/notices.mjs";
 import { connectOwnerMethods, createHome } from "../build/seszat/tet/service.mjs";
+import { deliveredFileMethods } from "../build/seszat/client/home.mjs";
 import { homeGrant } from "../build/seszat/shared/remote.mjs";
 import * as integration from "../client/view/integration.js";
 
@@ -62,6 +63,16 @@ async function openHome(t, count) {
   const ask = async (method, spaceId, params) => (await grant.request({ method, spaceId, params }, t.signal)).data.value;
   return { dir, home, ledger, own, ask, restart, missing: missing.promise };
 }
+
+// A dedicated home answers its owner's devices only through Connect. Without these the portal deleted a thread
+// without offering its files, and the trash did not open.
+test("the owner's paired device can delete a thread's files and use the trash on a dedicated home", { timeout: 15000 }, async t => {
+  const { ask } = await openHome(t, 1);
+  for (const method of [...deliveredFileMethods, "threadFiles", "deleteThreadFiles"]) {
+    const refused = await ask(method, "personal", {}).then(() => null, error => error.status);
+    assert.notEqual(refused, 403, method);
+  }
+});
 
 test("an assigned thread keeps access to an empty project through a Tasks outage and a cold start until revoked", { timeout: 15000 }, async t => {
   const { home, ledger, own, restart, missing } = await openHome(t, 1);

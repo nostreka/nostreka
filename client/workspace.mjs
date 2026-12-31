@@ -3824,10 +3824,11 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     await panel(v).catch(() => {});
     return result;
   }
-  // No view of a deleted thread is left to ask through.
+  // No view of a deleted thread is left to ask through. The computer reports the thread as gone meanwhile, which ends
+  // `access`, so the answer has its own time limit.
   async function deleteThreadFiles({ environmentId, threadId, files, pending }) {
     if (!home) fail(503, "Connect to Tet to use your library.");
-    const result = await home.call("deleteThreadFiles", "personal", { ref: liveRef(environmentId, threadId), files, pending }, access.signal);
+    const result = await home.call("deleteThreadFiles", "personal", { ref: liveRef(environmentId, threadId), files, pending }, AbortSignal.timeout(60_000));
     scheduleRefresh();
     return result;
   }

@@ -164,15 +164,96 @@ diff --git a/src/zen/tests/spaces/browser.toml b/src/zen/tests/spaces/browser.to
 diff --git a/src/zen/tests/spaces/browser_newtab_paste_and_search.js b/src/zen/tests/spaces/browser_newtab_paste_and_search.js
 --- a/src/zen/tests/spaces/browser_newtab_paste_and_search.js
 +++ b/src/zen/tests/spaces/browser_newtab_paste_and_search.js
-@@ -76,6 +76,8 @@
+@@ -7,32 +7,21 @@
+   "resource://testing-common/SearchTestUtils.sys.mjs"
+ );
+ 
+-const NEW_TAB_L10N_ID = "tabs-toolbar-new-tab";
+-const PASTE_L10N_ID = "zen-tabs-newtab-paste-and-search";
++const NEW_TAB_LABEL = "New tab";
++const PASTE_LABEL = "Paste & Search";
+ 
+ function newTabButton() {
+-  return gZenWorkspaces.activeWorkspaceElement.newTabButton;
+-}
+-
+-function sublabel() {
+-  return newTabButton().querySelector(".zen-tab-sublabel");
++  // Nostreka shows its own button instead of Zen's.
++  return document.querySelector("#nostreka-new button");
+ }
+ 
+ function isOffering() {
+   return newTabButton().hasAttribute("zen-paste-and-search");
+ }
+ 
+-async function labelFor(id) {
+-  const [message] = await document.l10n.formatMessages([{ id }]);
+-  const label = message?.attributes?.find(attr => attr.name === "label");
+-  ok(label, `${id} should provide a label`);
+-  return label.value;
+-}
+-
+-async function awaitLabel(id) {
+-  const expected = await labelFor(id);
++async function awaitLabel(expected) {
+   await TestUtils.waitForCondition(
+-    () => newTabButton().getAttribute("label") === expected,
++    () => newTabButton().getAttribute("aria-label") === expected,
+     `The button should be labelled "${expected}"`
+   );
+ }
+@@ -76,6 +65,7 @@
  add_setup(async function () {
    await SpecialPowers.pushPrefEnv({
      set: [
-+      // Nostreka replaces Zen's new tab button in the expanded sidebar.
 +      ["zen.view.sidebar-expanded", false],
        // Awaiting the new tab is only reliable without a preloaded one.
        ["browser.newtab.preload", false],
      ],
+@@ -108,16 +98,16 @@
+ 
+   hoverNewTabButton({ accelKey: true });
+   ok(isOffering(), "The accel key should turn the button into paste & search");
+-  await awaitLabel(PASTE_L10N_ID);
+-  Assert.strictEqual(
+-    sublabel().value,
+-    url,
+-    "The clipboard should be previewed under the label"
++  await awaitLabel(PASTE_LABEL);
++  Assert.strictEqual(
++    newTabButton().getAttribute("tooltiptext"),
++    `${PASTE_LABEL}: ${url}`,
++    "The clipboard should be previewed in the tooltip"
+   );
+ 
+   unhoverNewTabButton();
+   ok(!isOffering(), "Leaving the button should put it back");
+-  await awaitLabel(NEW_TAB_L10N_ID);
++  await awaitLabel(NEW_TAB_LABEL);
+ });
+ 
+ add_task(async function test_preview_is_flattened_onto_one_line() {
+@@ -127,8 +117,8 @@
+   hoverNewTabButton({ accelKey: true });
+   ok(isOffering(), "Multi-line clipboard text should still be offered");
+   Assert.strictEqual(
+-    sublabel().value,
+-    "https://example.com/a b",
++    newTabButton().getAttribute("tooltiptext"),
++    `${PASTE_LABEL}: https://example.com/a b`,
+     "The preview should be trimmed and collapsed onto one line"
+   );
+ 
+@@ -141,7 +131,7 @@
+ 
+   hoverNewTabButton({ accelKey: true });
+   ok(!isOffering(), "An empty clipboard should offer nothing");
+-  await awaitLabel(NEW_TAB_L10N_ID);
++  await awaitLabel(NEW_TAB_LABEL);
+ 
+   unhoverNewTabButton();
+ });
 diff --git a/src/zen/tests/split_view/browser.toml b/src/zen/tests/split_view/browser.toml
 --- a/src/zen/tests/split_view/browser.toml
 +++ b/src/zen/tests/split_view/browser.toml

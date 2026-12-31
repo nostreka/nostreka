@@ -8,7 +8,7 @@ const reasons = {
   changed: t("Changed in the meantime", "Zmienił się w międzyczasie"),
   gone: t("No longer here", "Już go tu nie ma"),
   other: t("No longer here. The folder has a file with this name, but it may be another one", "Już go tu nie ma. W folderze jest plik o tej nazwie, ale może być inny"),
-  newer: t("Replaced or changed after the move, so it stays where it is", "Po przeniesieniu został zastąpiony lub zmieniony, więc zostaje tam, gdzie jest"),
+  newer: t("Perhaps replaced or changed after the move, so it stays where it is", "Po przeniesieniu mógł zostać zastąpiony lub zmieniony, więc zostaje tam, gdzie jest"),
   refused: t("Not allowed", "Brak zgody"),
   failed: t("Didn’t work", "Nie udało się"),
   unsure: t("The connection broke, so it’s unclear", "Połączenie się urwało i nie wiadomo, co z nim"),

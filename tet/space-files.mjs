@@ -2302,10 +2302,13 @@ export function createSpaceFiles(db, options = {}) {
       }
     }
     rememberNames(space, spaceDir, toFull, fromRel, toRel);
-    // The revision can differ from the one that was asked for, because reading a file from disk gives it a new one.
-    // It is done, so a file that is gone again already fails nothing.
+    // The revision to move it back with. A file that nobody has read yet is known by its stamp, which the rename has
+    // changed, and that one stays good after the first reading. A file that is gone again already fails nothing.
     let revisionId;
-    try { revisionId = stat(space, toRel).revisionId; } catch {}
+    try {
+      const there = stat(space, toRel);
+      revisionId = there.revisionId.startsWith("ext:") && !there.dataless ? extRevision(fs.lstatSync(toFull, { bigint: true })) : there.revisionId;
+    } catch {}
     return { from: fromRel, to: toRel, revisionId };
   }
 

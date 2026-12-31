@@ -42,7 +42,7 @@ async function folder(t, remote) {
   if (!remote) files.reconcileSpace(space);
   const rows = (await files.list(space, remote ? { path: "A" } : "A")).entries.map(entry => ({ ...entry, from: entry.path, to: "B/" + entry.name }));
   for (const name of ["read.png", "replaced.png", "plan.md"]) await files.read(space, "A/" + name, {});
-  return { root, rows, at: place => fs.readdirSync(join(root, place)).sort(),
+  return { root, space, files, rows, at: place => fs.readdirSync(join(root, place)).sort(),
     options: { move: async (from, to, baseRevisionId) => files.move(space, from, to, { baseRevisionId, expectedKind: "file" }), stat: async path => files.stat(space, path) } };
 }
 const states = results => Object.fromEntries(results.map(({ name, state }) => [name, state]));
@@ -52,34 +52,48 @@ for (const [host, remote] of [["the home", false], ["a storage host", true]]) {
     const { root, rows, at, options } = await folder(t, remote);
     const moved = await moveFiles(rows, options);
     assert.deepEqual(states(moved), Object.fromEntries(names.map(name => [name, "done"])));
-    fs.rmSync(join(root, "B/replaced.png"));
-    fs.writeFileSync(join(root, "B/replaced.png"), "somebody else's");
+    lookalike(join(root, "B/replaced.png"), "replaced.png", rows.find(({ name }) => name === "replaced.png").mtimeMs);
     assert.deepEqual(states(await moveFiles(reversed(moved), options)), { "read.png": "done", "unread.png": "done", "plan.md": "done", "replaced.png": "changed" });
     assert.deepEqual([at("A"), at("B")], [["plan.md", "read.png", "unread.png"], ["replaced.png"]]);
-    assert.equal(fs.readFileSync(join(root, "B/replaced.png"), "utf8"), "somebody else's");
+    assert.equal(fs.readFileSync(join(root, "B/replaced.png"), "utf8"), "x".repeat(13));
   });
 }
 
-test("an older home that tells no revision still lets files that were read come back", async t => {
-  const { rows, at, options } = await folder(t);
-  const old = { ...options, async move(...args) { const { from, to } = await options.move(...args); return { from, to }; } };
-  const moved = await moveFiles(rows, old);
-  assert.deepEqual(new Set((await moveFiles(reversed(moved), old)).map(({ state }) => state)), new Set(["done"]));
-  assert.deepEqual(at("B"), []);
+test("a file that is first read after the move still comes back", async t => {
+  for (const remote of [false, true]) {
+    const { files, space, rows, at, options } = await folder(t, remote);
+    const moved = await moveFiles(rows, options);
+    for (const name of names) await files.read(space, "B/" + name, {});
+    assert.deepEqual(states(await moveFiles(reversed(moved), options)), Object.fromEntries(names.map(name => [name, "done"])));
+    assert.deepEqual(at("B"), []);
+  }
 });
 
-test("a file whose answer was lost is known by more than its name", async t => {
+// Such as a copy that keeps the date. Only the revision tells it from the file that was moved.
+function lookalike(path, name, mtimeMs) {
+  fs.rmSync(path);
+  fs.writeFileSync(path, "x".repeat(name.length + 1));
+  fs.utimesSync(path, new Date(mtimeMs), new Date(mtimeMs));
+}
+
+test("an older home that tells no revision never moves back a file that could be another one", async t => {
+  const { root, rows, at, options } = await folder(t);
+  const old = { ...options, async move(...args) { const { from, to } = await options.move(...args); return { from, to }; } };
+  const moved = await moveFiles(rows, old);
+  lookalike(join(root, "B/replaced.png"), "replaced.png", rows.find(({ name }) => name === "replaced.png").mtimeMs);
+  assert.deepEqual(states(await moveFiles(reversed(moved), old)), { "plan.md": "done", "unread.png": "done", "read.png": "changed", "replaced.png": "changed" });
+  assert.deepEqual(at("B"), ["read.png", "replaced.png"]);
+});
+
+test("after a lost answer only a confirmed file counts as moved, and Undo leaves the others", async t => {
   const { root, rows, at, options } = await folder(t);
   const lost = { ...options, async move(from, to, revisionId) {
     await options.move(from, to, revisionId);
-    if (from === "A/replaced.png") {
-      fs.rmSync(join(root, to));
-      fs.writeFileSync(join(root, to), "somebody else's");
-    }
+    if (from === "A/replaced.png") lookalike(join(root, to), "replaced.png", rows.find(row => row.from === from).mtimeMs);
     throw Object.assign(new Error("offline"), { status: 503 });
   } };
   const moved = await moveFiles(rows, lost);
-  assert.deepEqual(states(moved), { "read.png": "done", "unread.png": "done", "plan.md": "done", "replaced.png": "other" });
+  assert.deepEqual(states(moved), { "plan.md": "done", "unread.png": "done", "read.png": "other", "replaced.png": "other" });
   await moveFiles(reversed(moved.filter(({ state }) => state === "done")), options);
-  assert.deepEqual(at("B"), ["replaced.png"]);
+  assert.deepEqual(at("B"), ["read.png", "replaced.png"]);
 });

@@ -447,17 +447,17 @@ test("each computer finds delivered files by the words of its own messages", asy
   const fileRef = (revisionId, delivery = "confirmed") => ({ version: 1, spaceId: "personal", itemId: "item", revisionId, currentRevisionId: revisionId, origin: "file", delivery });
   const computer = (environmentId, change = () => {}) => ({ environmentId, name: environmentId, generation: 1, catalogSynced: Promise.resolve(true), ready: true,
     threads: new Map([["thread", { id: "thread" }]]), config: { environment: { capabilities: { scopedThreadSearch: true } } },
-    client: { threads: { search: async () => ({ matches: [{ threadId: "thread", messageId: "rain", snippet: "ale ulewa" }] }),
+    client: { threads: { search: async () => ({ matches: [{ threadId: "thread", messageId: "rain", snippet: "ale ulewa ![IMG_4821.jpg](t3-context://v1/image/e40285db-be62" }] }),
       async readMessageContext({ threadId, messageId }) {
         change();
-        return { thread: { id: threadId }, target: { messageId, attachments: [{ id: "a", fileRef: fileRef("photo-" + environmentId) }, { id: "b", fileRef: fileRef("waiting", "pending") }, { id: "c" }] } };
+        return { thread: { id: threadId }, target: { messageId, text: "ale ulewa ![IMG_4821.jpg](t3-context://v1/image/e40285db-be62-4a7d-8fa9-29e452857c3d)", attachments: [{ id: "a", fileRef: fileRef("photo-" + environmentId) }, { id: "b", fileRef: fileRef("waiting", "pending") }, { id: "c" }] } };
       } } } });
   const hosts = new Map([["work", computer("work")], ["revoked", computer("revoked", () => { hosts.get("revoked").generation++; })],
     ["away", { ...computer("away"), ready: false }]]);
   const app = workspace({ hosts, emit() {} });
   t.after(() => app.dispose());
   const found = await app.findMessageFiles({ query: "ulewa" });
-  assert.deepEqual(found.hits, [{ ref: { source: "seszat", environmentId: "work", threadId: "thread", messageId: "rain" }, text: "ale ulewa", revisionIds: ["photo-work"] }]);
+  assert.deepEqual(found.hits, [{ ref: { source: "seszat", environmentId: "work", threadId: "thread", messageId: "rain" }, text: "ale ulewa IMG_4821.jpg", revisionIds: ["photo-work"] }]);
   assert.equal(found.partial, true);
   assert.deepEqual(found.missed.sort(), ["away", "revoked"]);
   assert.deepEqual((await app.findMessageFiles({ query: "ulewa", thread: { environmentId: "work", threadId: "another" } })).hits, []);

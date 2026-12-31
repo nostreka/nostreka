@@ -10,7 +10,7 @@ import { busy, checkReplyModel, contextMessage, continuationDeleted, fail, grant
 import { findFile, forkableRuns, rewindTargets, readAsset, readAttachment, outgoing, pendingRequests, replySelection, validPoint } from "./transcript.mjs";
 import { answerError } from "../shared/answer.mjs";
 import { maxRecording } from "../shared/dictation.mjs";
-import { messageFile, readFileRef, retryable, selectedFiles, supportsRetry } from "../shared/file-ref.mjs";
+import { imageLabels, messageFile, readFileRef, retryable, selectedFiles, supportsRetry } from "../shared/file-ref.mjs";
 import { parallel } from "../shared/parallel.mjs";
 import { fromSelected } from "./chosen-files.mjs";
 import { isOpen, sees } from "../shared/spaces.mjs";
@@ -470,7 +470,8 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
         if (row?.id !== ref.threadId || row.deletedAt || target?.messageId !== ref.messageId) return;
         const revisionIds = (target.attachments ?? []).map(file => readFileRef(file.fileRef))
           .filter(file => file?.delivery === "confirmed").map(file => file.revisionId);
-        if (revisionIds.length) found.push({ ref: { source: "seszat", environmentId: ref.environmentId, threadId: ref.threadId, messageId: ref.messageId }, text, revisionIds });
+        if (revisionIds.length) found.push({ ref: { source: "seszat", environmentId: ref.environmentId, threadId: ref.threadId, messageId: ref.messageId },
+          text: excerpt(imageLabels(target.text ?? ""), query) ?? text, revisionIds });
       } catch (error) {
         if (error._tag !== "SeszatMessageNotFoundError") gaps.add(host.name);
       }

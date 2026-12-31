@@ -12,7 +12,7 @@ import { environment, serve, webClient } from "./nostreka.mjs";
 const run = promisify(execFile);
 const stop = new AbortController();
 const signal = AbortSignal.any([stop.signal, AbortSignal.timeout(180_000)]);
-for (const name of ["SIGINT", "SIGTERM"]) process.on(name, () => stop.abort());
+for (const name of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(name, () => stop.abort());
 
 const report = { stage: "setup", tool: false, tet: false };
 let data, running;

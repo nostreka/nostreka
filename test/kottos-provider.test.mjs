@@ -292,19 +292,32 @@ function isRunning(polled) {
   return Boolean(s?.running || s?.activeRunId || s?.steerRunId || s?.sending);
 }
 
-test("real-agent startup failures leave no data or provider output", t => {
+function checkRealStartup(t, body, stage) {
   const pkg = folder(t);
   const tmp = folder(t);
   const script = fileURLToPath(new URL("../kottos/real-agents.mjs", import.meta.url));
-  writeFileSync(join(pkg, "nostreka-ai"), '#!/bin/sh\necho "$ANTHROPIC_API_KEY"\necho private >&2\nexit 1\n', { mode: 0o700 });
+  writeFileSync(join(pkg, "nostreka-ai"), `#!/bin/sh\n${body}\n`, { mode: 0o700 });
   const result = spawnSync(process.execPath, [script, pkg, process.execPath, pkg, "test-model"], {
     env: { TMPDIR: tmp, ANTHROPIC_BASE_URL: "http://127.0.0.1:1", ANTHROPIC_API_KEY: "synthetic" },
     encoding: "utf8", timeout: 10_000,
   });
+  if (stage === "aborted") {
+    const pid = Number(readFileSync(join(pkg, "pid"), "utf8"));
+    assert.ok(Number.isInteger(pid) && pid > 1);
+    assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+  }
   assert.equal(result.status, 1);
-  assert.deepEqual(JSON.parse(result.stdout), { stage: "setup", tool: false, tet: false });
+  assert.deepEqual(JSON.parse(result.stdout), { stage, tool: false, tet: false });
   assert.equal(result.stderr, "");
   assert.deepEqual(readdirSync(tmp), []);
+}
+
+test("real-agent startup failures leave no data or provider output", t => {
+  checkRealStartup(t, 'echo "$ANTHROPIC_API_KEY"\necho private >&2\nexit 1', "setup");
+});
+
+test("SIGHUP during real-agent startup stops the detached server and removes its profile", t => {
+  checkRealStartup(t, 'echo $$ > "${0%/*}/pid"\nkill -HUP "$PPID"\nexec sleep 3', "aborted");
 });
 
 test("packaged Nostreka runs Seszat and Tet separately through the controlled provider (stream, interrupt, error, cleanup)", packaged, async t => {

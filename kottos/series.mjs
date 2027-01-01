@@ -137,6 +137,16 @@ export function countReruns(attempts) {
 const CLIENTS = { phone: /telefon|iphone|\bphone|android|mobil/i, computer: /komputer|\bdesktop|\bmac(os|book)?\b|\bcomputer/i, web: /\bweb|przeglądar|\bbrowser/i };
 const clientsIn = ({ text, next }) => Object.keys(CLIENTS).filter(name => CLIENTS[name].test(`${text ?? ""} ${next ?? ""}`));
 
+/** The clients of a delivery. A release tool names the computer where it installs, which is the client "computer" here. */
+function deliveryClients({ places = [], destinations = [], publication } = {}) {
+  const installed = new Set([...(publication?.required ?? []), ...destinations].filter(({ kind }) => kind === "installed").map(({ place }) => place));
+  const client = place => installed.has(place) ? "computer" : place;
+  const arrivals = new Map();
+  for (const { place, at, version } of destinations.toSorted((a, b) => time(a.at) - time(b.at)))
+    if (at && !arrivals.has(client(place))) arrivals.set(client(place), { at, version });
+  return { clients: [...new Set(places.map(client))], arrivals };
+}
+
 /** Reads from the events of a Tasks project who was asked for what, what reviews found and what was released. */
 export function readTasks(events, until = Infinity) {
   const tasks = new Map();
@@ -249,8 +259,11 @@ export async function buildSeries({ pulls, attempts, tasks = null, corrections =
     const verified = tested?.change_test === "verified" && onFinal(tested);
     const own = tasks?.filter(task => task.pulls.has(url)) ?? [];
     const delivery = own.map(task => task.pulls.get(url)).find(({ releasedAt }) => releasedAt) ?? own[0]?.pulls.get(url);
-    const releases = delivery?.releasedAt && time(delivery.releasedAt) <= until ? (delivery.places ?? []).map(client => ({ client, version: delivery.version ?? null, at: delivery.releasedAt,
-      observed_until: new Date(time(delivery.releasedAt) + observe * HOURS).toISOString() })) : [];
+    const { clients, arrivals } = deliveryClients(delivery);
+    const releases = delivery?.releasedAt && time(delivery.releasedAt) <= until ? clients.map(client => {
+      const { at = delivery.releasedAt, version = delivery.version ?? null } = arrivals.get(client) ?? {};
+      return { client, version, at, observed_until: new Date(time(at) + observe * HOURS).toISOString() };
+    }) : [];
     const pick = name => own.flatMap(task => task[name].filter(({ at }) => belongs(task, at, number)));
     const requests = pick("requests"), returns = pick("returns");
     const fix = corrections.changes[number] ?? {};
@@ -292,7 +305,7 @@ export async function buildSeries({ pulls, attempts, tasks = null, corrections =
       attempts: mine,
       results: Object.fromEntries(["passed", "failed", "error", "interrupted", "unfinished", "unknown", "uncovered", "not_needed"]
         .map(result => [result, mine.filter(attempt => attempt.result === result).length]).filter(([, value]) => value)),
-      clients: { affected: [...new Set([...(delivery?.places ?? []), ...checks.flatMap(({ uncovered_areas }) => uncovered_areas.flatMap(area => ({ mobile: "phone", "desktop browser": "computer" })[area] ?? []))])].sort(),
+      clients: { affected: [...new Set([...clients, ...checks.flatMap(({ uncovered_areas }) => uncovered_areas.flatMap(area => ({ mobile: "phone", "desktop browser": "computer" })[area] ?? []))])].sort(),
         checked: mine.some(({ client }) => client) ? ["web"] : [] },
       agent_sec: { build: stepTime(copies, "build"), start: stepTime(copies, "start"), tests: partial(mine.filter(({ copy_started }) => copy_started).map(({ tests_sec }) => tests_sec)), cleanup: stepTime(copies, "cleanup"),
         open_sessions: partial(mine.filter(({ kind }) => kind === "session").map(({ open_sec }) => open_sec)) },

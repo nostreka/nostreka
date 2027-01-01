@@ -248,7 +248,7 @@ dialog.task-details { width: min(680px, 100% - 24px); padding: clamp(18px, 4vw, 
 .folder-target, .file-area .folder-target { outline: 2px solid var(--blue); outline-offset: -1px; border-radius: 9px; background: var(--tint); }
 .file-area.dragging { cursor: grabbing; & .file-row { cursor: inherit; } }
 .drag-ghost { position: fixed; z-index: 10; top: 0; left: 0; max-width: 260px; padding: 7px 12px; border-radius: 9px; background: var(--blue); color: #fff; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; pointer-events: none; }
-.choice-text { gap: 2px; min-width: 0; white-space: normal; & small { color: var(--muted); font-weight: 400; } }
+.choice-text { display: grid; gap: 2px; min-width: 0; white-space: normal; & small { color: var(--muted); font-weight: 400; } }
 .folder-chooser { width: min(460px, calc(100vw - 32px)); & .file-path button { padding: 4px; font-size: 14px; } }
 .folder-choices { display: flex; flex-direction: column; min-height: 120px; max-height: 42dvh; overflow-y: auto; }
 .folder-choice { justify-content: flex-start; flex: none; min-height: 40px; gap: 10px; border-radius: 8px; font-weight: 450; & svg { flex: none; width: 17px; height: 17px; color: var(--blue); } }

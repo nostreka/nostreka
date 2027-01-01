@@ -997,8 +997,8 @@ export function spaceFiles(container, space, { folder: initial, fileList, pane, 
     const directory = entry.kind === "directory", copy = copyOf(file);
     return [
       ...about,
-      copy?.source && [t("Show the original", "Pokaż oryginał"), () => showOriginal(copy), "history"],
-      copy?.source && copy.changed && [t("Add as a new version of the original…", "Dodaj jako nową wersję oryginału…"), () => useCopy(file, copy), "history"],
+      copy?.source && [t("Show the original", "Pokaż oryginał"), () => showOriginal(copy), "open"],
+      copy?.source && copy.changed && [t("Add as a new version of the original…", "Dodaj jako nową wersję oryginału…"), () => useCopy(file, copy), "add"],
       !directory && [t("Open full page", "Otwórz na całej stronie"), () => openPage(file), "open"],
       !directory && [downloadLabel, () => download(entry), "down"],
       !directory && home() && parentPath(entry.path) && [t("Show in its folder", "Pokaż w folderze"), () => load(parentPath(entry.path)), "folder"],
@@ -1033,7 +1033,7 @@ export function spaceFiles(container, space, { folder: initial, fileList, pane, 
     return leave("askFiles", { spaceId: home, spaceProjectId: sharedProject(rows, home, scope.kind === "project" ? scope.id : space.id), files: rows.map(draftOf) });
   }
 
-  const hinted = (label, hint) => hint ? el("span", "stack choice-text", el("span", "", label), el("small", "", hint)) : label;
+  const hinted = (label, hint) => hint ? el("span", "choice-text", el("span", "", label), el("small", "", hint)) : label;
   function menu(file) {
     const box = dialog(file.name, file.entry && file.entry.kind !== "directory" && details(file.entry),
       ...actionsFor(file).map(([label, action, symbol, danger, hint]) => button(hinted(label, hint), () => {

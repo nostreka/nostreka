@@ -58,7 +58,7 @@ test("mail approval saves one independent version in Files, its project and Tet,
   assert.equal((await read()).structuredContent.message.attachments.length, 2);
   const { actionId } = await propose();
   const action = home.action(actionId);
-  assert.equal(action.args.projectName, "Shelter");
+  assert.equal(action.copiesTo, "Shelter");
   const card = describeAction(action, en => en);
   assert.match(card.details, /quote.pdf → Shelter/);
   assert.match(card.details, /disconnect/);
@@ -72,6 +72,9 @@ test("mail approval saves one independent version in Files, its project and Tet,
     const answered = describeAction(result, en => en);
     assert.match(answered.details, /quote.pdf → Shelter/);
     assert.equal(answered.result, "The copy is in the project.");
+    // A tool of another server with the same name and arguments keeps its own answer.
+    const { copiesTo: _, ...foreign } = result;
+    assert.equal(describeAction({ ...foreign, outcome: { text: "queued" } }, en => en).result, "queued");
     assert.deepEqual(downloads, Array(i + 1).fill("https://mx.example/blob/chosen"));
   }
   const [other, selected] = (await read()).structuredContent.message.attachments;

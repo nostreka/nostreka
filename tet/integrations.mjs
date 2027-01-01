@@ -585,6 +585,8 @@ function shown(row) {
   return { id: row.id, spaceId: row.spaceId, integration: row.integration, tool: row.tool, args,
     summary: row.summary, status: row.status, createdAt: iso(row.createdAt), expiresAt: iso(row.expiresAt),
     ...(open && { input: { message: open.message, choices: open.choices, round: input.round } }),
+    // Set by the home alone when it saves a mail attachment. Any server can take an argument called projectName.
+    ...(input?.projectName && { copiesTo: input.projectName }),
     // Sent without a card: who got it and its subject. For the person only, because a subject can hold a code.
     ...(input?.subject !== undefined && { receipt: { recipients: input.to, subject: input.subject } }),
     ...(row.resolvedAt != null && { resolvedAt: iso(row.resolvedAt) }), ...(row.outcome && { outcome: JSON.parse(row.outcome) }),

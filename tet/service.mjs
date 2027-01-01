@@ -395,7 +395,7 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
     contact: ref => conversation.isContact(ref), openTasks: async (id, signal) =>
       id.startsWith("kata-") ? (await assistant.kata.overview(new Set([id]), signal)).get(id)?.openTasks ?? 1 : 0 }) : null;
   const helpers = createDynamicHelpers(db, { home, lib, projectDocumentOp, changed });
-  assistant = createAssistant(db, { home, hosts, readers, lib, helpers, catalog, conversation, memory, work, config, quietHours, setQuietHours, changed, call, control, tasks, questionReasons, homeDir: config.homeDir ?? dirname(path) });
+  assistant = createAssistant(db, { mailFiles: projectsEnabled ? deliveries?.mailFiles : undefined, home, hosts, readers, lib, helpers, catalog, conversation, memory, work, config, quietHours, setQuietHours, changed, call, control, tasks, questionReasons, homeDir: config.homeDir ?? dirname(path) });
   updates = createUpdateMonitor(db, {
     home,
     work,

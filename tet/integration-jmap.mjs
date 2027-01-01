@@ -29,15 +29,19 @@ async function connect(config, ctx, kind) {
   const token = ctx.secret("tokenEnv");
   if (!token) throw new SignIn();
   const origin = new URL(config.sessionUrl).origin;
-  async function request(target, body, redirects = 0) {
+  async function send(target, body, options) {
     const url = new URL(target, config.sessionUrl);
     if (url.origin !== origin || url.username || url.password) throw new JmapError("Unexpected JMAP origin.");
     const response = await ctx.fetch(url.href, {
       method: body ? "POST" : "GET", redirect: "manual",
       headers: { Authorization: "Bearer " + token, ...(body && { "Content-Type": "application/json" }) },
-      body: body && JSON.stringify(body),
+      body: body && JSON.stringify(body), ...options,
     });
     if ([401, 403].includes(response.status)) throw new SignIn();
+    return { url, response };
+  }
+  async function request(target, body, redirects = 0) {
+    const { url, response } = await send(target, body);
     const location = response.headers.get("location");
     if (!body && location && response.status >= 300 && response.status < 400 && redirects < 3) {
       return request(new URL(location, url), undefined, redirects + 1);
@@ -49,14 +53,29 @@ async function connect(config, ctx, kind) {
   const capability = "urn:ietf:params:jmap:" + (kind === "mail" ? "mail" : "calendars");
   const accountId = config.accountId ?? session.primaryAccounts?.[capability];
   if (!accountId || !session.apiUrl) throw new JmapError("JMAP account unavailable.");
-  return async (method, args = {}) => {
+  async function call(method, args = {}) {
     const using = [core, capability];
     if (/^(Identity|EmailSubmission)\//.test(method)) using.push(submission);
     const result = await request(session.apiUrl, { using, methodCalls: [[method, { accountId, ...args }, "0"]] });
     const [name, data] = result.methodResponses[0];
     if (name !== method || data.accountId !== accountId) throw new JmapError(method + " failed.");
     return data;
+  }
+  // Downloads one blob of exactly this size. The sender chose the attachment's name and type, so neither goes in the URL.
+  call.download = async (blobId, size) => {
+    if (!session.downloadUrl) throw new JmapError("JMAP downloads unavailable.");
+    const values = { accountId, blobId, name: "attachment", type: "application/octet-stream" };
+    const target = session.downloadUrl.replace(/\{(\w+)\}/g, (_, name) => encodeURIComponent(values[name] ?? ""));
+    const { response } = await send(target, undefined, { maxBytes: size });
+    if (response.status !== 200) {
+      await response.body?.cancel().catch(() => {});
+      throw new JmapError("Could not download the attachment.");
+    }
+    const bytes = await response.arrayBuffer().then(Buffer.from, () => undefined);
+    if (bytes?.length !== size) throw new JmapError("The attachment download was incomplete or too large.");
+    return bytes;
   };
+  return call;
 }
 
 export function clip(value, limit) {

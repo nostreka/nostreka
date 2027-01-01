@@ -3,6 +3,7 @@
 // integration-mail.mjs shapes and filters both protocols with the same code.
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { ImapFlow } from "imapflow";
+import { decode as unquote } from "libqp";
 import { createTransport } from "nodemailer";
 import MailComposer from "nodemailer/lib/mail-composer";
 import { z } from "zod";
@@ -62,6 +63,13 @@ function leaves(node, out = []) {
   return out;
 }
 
+const isText = part => ["text/plain", "text/html"].includes(part.type) && part.disposition !== "attachment";
+const describe = (id, part) => ({ blobId: id + "/" + part.part,
+  name: part.dispositionParameters?.filename ?? part.parameters?.name ?? null, type: part.type, size: part.size });
+
+// How many bytes one decoded byte can take in transit, line breaks included.
+const EXPANSION = { "": 1, "7bit": 1, "8bit": 1, binary: 1, base64: 1.5, "quoted-printable": 3.2 };
+
 function decode(content, charset) {
   try {
     return { value: new TextDecoder(charset || "utf-8", { fatal: true }).decode(content) };
@@ -89,7 +97,7 @@ async function load(client, uids) {
   for (const item of fetched) {
     const id = key(path, uidValidity, item.uid);
     const parts = item.bodyStructure ? leaves(item.bodyStructure) : [];
-    const text = parts.filter(part => ["text/plain", "text/html"].includes(part.type) && part.disposition !== "attachment");
+    const text = parts.filter(isText);
     const downloaded = text.length ? await client.downloadMany(String(item.uid), text.map(part => part.part),
       { uid: true, maxBytes: TEXT_LIMIT }) : {};
     const bodyValues = {};
@@ -108,8 +116,7 @@ async function load(client, uids) {
       textBody: text.filter(part => part.type === "text/plain").map(part => ({ partId: part.part })),
       htmlBody: text.filter(part => part.type === "text/html").map(part => ({ partId: part.part })),
       bodyValues,
-      attachments: parts.filter(part => !text.includes(part)).map(part => ({ blobId: id + "/" + part.part,
-        name: part.dispositionParameters?.filename ?? part.parameters?.name ?? null, type: part.type, size: part.size })),
+      attachments: parts.filter(part => !isText(part)).map(part => describe(id, part)),
       keywords: { ...(item.flags?.has("\\Draft") && { $draft: true }) },
       mailboxIds: { [path]: true },
     });
@@ -222,6 +229,34 @@ async function session(config, ctx, libs) {
       const message = await at(id, true, uid => client.fetchOne(String(uid), { source: true }, { uid: true }));
       if (!message?.source) throw new MailError("Message not found.");
       return message.source;
+    },
+    // Downloads the one attachment that matches, decoded. ImapFlow's download() can end early without an error, so
+    // this fetches the encoded part and compares it with the size the server declared.
+    async attachment(id, matches, limit) {
+      return at(id, true, async (uid, mailbox) => {
+        const range = String(uid);
+        const item = await client.fetchOne(range, { bodyStructure: true }, { uid: true });
+        const own = key(mailbox.path, mailbox.uidValidity, uid);
+        const part = item?.bodyStructure && leaves(item.bodyStructure)
+          .find(part => !isText(part) && matches(describe(own, part)));
+        if (!part) throw new MailError("Attachment not found. Read the message again.");
+        const encoding = part.encoding ?? "";
+        if (!Object.hasOwn(EXPANSION, encoding)) throw new MailError("Unsupported attachment encoding.");
+        const most = Math.ceil(limit * EXPANSION[encoding]);
+        if (!Number.isSafeInteger(part.size) || part.size < 0) throw new MailError("Unknown attachment size.");
+        if (part.size > most) throw new MailError("The attachment is too large.");
+        const fetched = await client.fetchOne(range,
+          { bodyParts: [{ key: part.part, start: 0, maxLength: most + 1 }] }, { uid: true });
+        const raw = fetched?.bodyParts?.get(part.part);
+        if (!raw || raw.length < part.size) {
+          throw new MailError("The attachment download was incomplete.");
+        }
+        if (raw.length > part.size) throw new MailError("The attachment is too large.");
+        const bytes = encoding === "base64" ? Buffer.from(raw.toString("latin1"), "base64")
+          : encoding === "quoted-printable" ? unquote(raw) : raw;
+        if (bytes.length > limit) throw new MailError("The attachment is too large.");
+        return { type: part.type, bytes };
+      });
     },
     async append(path, raw, flags) {
       return open(path, false, async mailbox => {

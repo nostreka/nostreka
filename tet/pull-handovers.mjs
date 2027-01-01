@@ -19,9 +19,7 @@ const manual = { review: false, next: "Nobody reviews pull requests here by itse
 export function createPullHandovers(db, { kata, getSpace, findProject, discoverProjects, care, checkNewTask = () => {}, automatic = () => false, reported = () => false, enrolled = () => false, tool = () => false, now = Date.now }) {
   // What the author wrote on a task belongs to the task, however many pull requests it has.
   db.exec(`CREATE TABLE IF NOT EXISTS tet_pull_handovers (id TEXT PRIMARY KEY, data TEXT NOT NULL);
-    CREATE TABLE IF NOT EXISTS tet_task_words (uid TEXT PRIMARY KEY, text TEXT, next TEXT);
-    INSERT OR IGNORE INTO tet_task_words SELECT words.key, words.value->>'$.text', words.value->>'$.next'
-      FROM tet_pull_handovers, json_each(tet_pull_handovers.data, '$.words') words`);
+    CREATE TABLE IF NOT EXISTS tet_task_words (uid TEXT PRIMARY KEY, text TEXT, next TEXT)`);
   const sql = db.createTagStore();
   const read = id => JSON.parse(sql.get`SELECT data FROM tet_pull_handovers WHERE id=${id}`?.data ?? "null");
   const save = op => sql.run`INSERT INTO tet_pull_handovers VALUES (${op.id},${JSON.stringify(op)}) ON CONFLICT(id) DO UPDATE SET data=excluded.data`;
@@ -116,6 +114,15 @@ export function createPullHandovers(db, { kata, getSpace, findProject, discoverP
     return { when, ...(places && { places }), why };
   }
 
+  // An earlier version kept the words with each pull request, so they can differ. What stands on the task tells which ones are
+  // current. When another pull request has already replaced them there, the last handover had the newest.
+  function earlierWords(uid, before) {
+    const found = sql.all`SELECT data->'$.words' AS words FROM tet_pull_handovers WHERE data->'$.words' IS NOT NULL ORDER BY data->>'$.pull.at' DESC`
+      .map(row => JSON.parse(row.words)[uid]).filter(Boolean);
+    const shown = found.filter(({ text }) => text && text === before?.text);
+    return shown.find(({ next }) => next && before.next?.endsWith(next)) ?? shown[0] ?? found[0];
+  }
+
   // Where a computer's own tool delivers, the author's words stay on the task and Nostreka adds one line of progress above what
   // the author wants checked. `before` is what stands there now.
   function dress(op, uid, before, next) {
@@ -123,7 +130,9 @@ export function createPullHandovers(db, { kata, getSpace, findProject, discoverP
     // Another tool signs its own line on top of the author's words.
     if (before && before.by !== "nostreka") sql.run`INSERT OR REPLACE INTO tet_task_words VALUES (${uid},${before.text ?? null},
       ${(before.by ? before.next?.split("\n").slice(1).join("\n") : before.next) ?? null})`;
-    const { text, next: check } = sql.get`SELECT text, next FROM tet_task_words WHERE uid=${uid}` ?? {};
+    let words = sql.get`SELECT text, next FROM tet_task_words WHERE uid=${uid}`;
+    if (!words && (words = earlierWords(uid, before))) sql.run`INSERT INTO tet_task_words VALUES (${uid},${words.text ?? null},${words.next ?? null})`;
+    const { text, next: check } = words ?? {};
     return { ...next, by: "nostreka", text: text || next.text, next: [text && next.text, check || next.next].filter(Boolean).join("\n") || undefined };
   }
 

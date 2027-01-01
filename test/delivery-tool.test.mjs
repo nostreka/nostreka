@@ -153,6 +153,33 @@ test("the author's words survive every pull request of a task", wait, async t =>
   assert.deepEqual([state, text, next], ["check", "Poprawiłem listę.", "Wydane: web, desk.\nSprawdzić listę."]);
 });
 
+// Catches an update that brings back words the author has replaced since, or loses those that only a pull request still has.
+test("words kept with each pull request are taken over as they stand on the task", wait, async t => {
+  const first = { text: "Pierwszy opis.", next: "Sprawdzić A." }, second = { text: "Drugi opis.", next: "Sprawdzić B." };
+  for (const [shown, kept, expected] of [[second, [first, second], second], [first, [first, second], first], [undefined, [first], first], [undefined, [first, second], second]]) {
+    const home = await open(t), ref = await home.task("Zmiana listy zadań");
+    for (const n of [1, 2]) {
+      home.make(n);
+      home.clock.now += minute;
+      await home.hand(n, { task: "app#" + ref });
+      await home.review(n);
+    }
+    await home.round();
+    // The database and the task as the earlier version left them.
+    home.db().exec("DELETE FROM tet_task_words");
+    kept.forEach((words, i) => {
+      const id = `git.example/team/app#${i + 1}`, { uid } = home.handovers().byId(id).tasks[0];
+      home.db().prepare("UPDATE tet_pull_handovers SET data=json_set(data,'$.words',json(?)) WHERE id=?").run(JSON.stringify({ [uid]: words }), id);
+    });
+    await home.set(ref, { state: "waiting", by: "nostreka", at: new Date().toISOString(), text: shown?.text ?? "Scalone.", ...(shown && { next: "Scalone.\n" + shown.next }) });
+    home.restart();
+    home.world(confirm("web", "desk"));
+    for (let i = 0; i < 3; i++) await home.round();
+    const { text, next } = (await home.meta(ref))["nostreka.now"];
+    assert.deepEqual([text, next], [expected.text, "Wydane: web, desk.\n" + expected.next]);
+  }
+});
+
 test("a lost merge answer is read back, and an outage is no result", wait, async t => {
   const home = await open(t), ref = await home.task("Change");
   home.make(1);

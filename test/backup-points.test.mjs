@@ -1107,6 +1107,28 @@ test("a connection lost at any write leaves the last point whole, and the next r
   }
 });
 
+// A sync client sets the times of each file it has sent. That refused the point, and hid an earlier one from cleanup.
+test("a sync client that touches files it has sent neither stops a point nor exposes the last one", async t => {
+  const w = world(t);
+  await w.deliver(randomBytes(5000));
+  w.say("kept", "Shelter");
+  let second = 0;
+  const touch = () => { for (const name of walk(w.synced)) fs.utimesSync(join(w.synced, name), 1_800_000_000, 1_800_000_000 + ++second); };
+  const { writeBackup } = w.nas, { drop } = w.nas.points;
+  w.nas.writeBackup = (...args) => { if (args[1].startsWith("points/")) touch(); return writeBackup(...args); };
+  w.nas.points.drop = (...args) => { touch(); return drop(...args); };
+  assert.equal((await w.run()).error, null);
+  const [point] = w.points();
+  assert.deepEqual(point.missing, []);
+  w.say("kept", "Shelter foundations");
+  assert.equal((await w.run()).error, null);
+  const held = walk(w.synced);
+  assert.ok(held.includes("Backup/conversations/" + point.conversations[0].name));
+  // A file that really changed still counts as missing.
+  fs.writeFileSync(join(w.synced, "Library/files", point.files[0]), "damaged");
+  assert.deepEqual((await w.nas.points.read({ rootId: "backup", libraryRootId: "library" }, "state")).files, []);
+});
+
 // Catches a home that asks the wrong OneDrive folder, misses later pages or calls an unread one complete.
 test("a home that stores its own files sees in the person's OneDrive when a point arrived", async t => {
   const dir = fs.mkdtempSync(join(tempRoot, "home-")), synced = join(dir, "Nostreka"), tet = join(dir, "tet");

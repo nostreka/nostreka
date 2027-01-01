@@ -145,7 +145,7 @@
 .new-space-task label { display: grid; gap: 4px; font-size: 13px; }
 .new-space-task input, .new-space-task select, .new-space-task textarea { font-size: 15px; }
 @container (max-width: 720px) {
-  .space-nav { order: 2; flex-basis: 100%; margin-inline-start: -7px; flex-wrap: nowrap; }
+  .space-nav { order: 2; flex-basis: 100%; margin-inline-start: -7px; }
   .space-nav button { padding-inline: 8px; font-size: 13px; }
   .space-columns { grid-template-columns: 1fr; gap: 0; }
   .space-columns .delivery-summary { order: -1; }

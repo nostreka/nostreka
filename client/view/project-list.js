@@ -7,11 +7,10 @@ const recentCount = 5, spacesInRow = 7;
 
 export const nameHas = (name, query) => fold(query).split(/\s+/).every(word => fold(name).includes(word));
 
-// The Spaces that stay in sight when a row cannot hold them all: the pinned ones and the one on screen. Without pins, the first ones.
+// The Spaces that stay in sight when a row cannot hold them all: the one on screen, the pinned ones and then the first ones.
 export function nearSpaces(spaces, open) {
   if (spaces.length <= spacesInRow) return spaces;
-  const pinned = spaces.filter(s => s.pinned);
-  const near = new Set((pinned.length ? pinned : spaces).slice(0, spacesInRow - 1).map(s => s.id)).add(open);
+  const near = new Set(spaces.toSorted((a, b) => !!b.pinned - !!a.pinned).slice(0, spacesInRow - 1).map(s => s.id)).add(open);
   return spaces.filter(s => near.has(s.id));
 }
 

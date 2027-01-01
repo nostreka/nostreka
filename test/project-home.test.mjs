@@ -25,7 +25,7 @@ test("a long row of Spaces keeps the pinned ones and the one on screen", () => {
   const spaces = Array.from({ length: 12 }, (_, i) => ({ id: "s" + i }));
   assert.equal(nearSpaces(spaces.slice(0, 7), "s1").length, 7);
   assert.deepEqual(nearSpaces(spaces, "s11").map(s => s.id), ["s0", "s1", "s2", "s3", "s4", "s5", "s11"]);
-  assert.deepEqual(nearSpaces(spaces.map(s => ({ ...s, pinned: s.id === "s9" })), "s2").map(s => s.id), ["s2", "s9"]);
+  assert.deepEqual(nearSpaces(spaces.map(s => ({ ...s, pinned: s.id === "s9" })), "s2").map(s => s.id), ["s0", "s1", "s2", "s3", "s4", "s9"]);
 });
 
 test("a project lists its own open and closed threads and never those of its Space", () => {

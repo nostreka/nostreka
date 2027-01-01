@@ -10,6 +10,7 @@ import { EMPTY_SHA256 } from "./library-files.mjs";
 const CHUNK_BYTES = 2 * 1024 * 1024;
 const DEFAULT_BATCH_SIZE = 20;
 const DEFAULT_RETRY_MS = 30_000;
+const MAX_TIME_READS = 3;
 const STATES = ["imported", "pending", "unavailable", "denied", "deleted"];
 const SOURCES = ["archive", "job", "notice"];
 
@@ -19,7 +20,7 @@ const safeMime = mime => (typeof mime === "string" && mime.trim() && mime.length
 
 export function createHistoryBackfill(db, {
   homeEnvironmentId, lib, deliveries, storage,
-  batchSize = DEFAULT_BATCH_SIZE, retryMs = DEFAULT_RETRY_MS, now = Date.now, changed,
+  batchSize = DEFAULT_BATCH_SIZE, retryMs = DEFAULT_RETRY_MS, now = Date.now, changed, eventTimes,
 }) {
   db.exec(`CREATE TABLE IF NOT EXISTS lib_backfill_items (
     sourceKey TEXT PRIMARY KEY,
@@ -125,7 +126,7 @@ export function createHistoryBackfill(db, {
       const root = work?.threadId && work.environmentId ? liveRef(work.environmentId, work.threadId) : null;
       const exists = () => sql.get`SELECT 1 FROM tet_job_files WHERE threadId=${threadId} AND eventId=${eventId} AND id=${id}`;
       items.push({
-        sourceKey, sourceKind: notice ? "notice" : "job", environmentId, attachmentId,
+        sourceKey, sourceKind: notice ? "notice" : "job", environmentId, attachmentId, event: { threadId, eventId },
         operationId,
         threadId: work?.threadId ?? threadId, root: root && JSON.stringify(root),
         name: safeName(row.name), mime: safeMime(row.mime), missing: !row.hasBytes,
@@ -283,12 +284,43 @@ export function createHistoryBackfill(db, {
     return "denied";
   }
 
-  let running = false, paused = false, closed = false, active = null, stopController = null, retryTimer = null;
+  let running = false, paused = false, datesMissing = false, closed = false, active = null, stopController = null, retryTimer = null;
 
   function scheduleRetry() {
     if (closed || retryTimer) return;
     retryTimer = setTimeout(() => { retryTimer = null; if (!closed) wake(); }, retryMs);
     retryTimer.unref?.();
+  }
+
+  // Tet's own copies carry no time, only the conversation that posted them does. A version as old as its delivery still
+  // has the day of the import. `eventTimes` answers null while that conversation is out of reach.
+  const timesRead = new Map(); // threadId -> failed reads, or the events that were looked up
+  async function dateEvents(candidates, signal) {
+    const undated = candidates.flatMap(({ event, sourceKey }) => {
+      const read = event && timesRead.get(event.threadId);
+      if (!event || read >= MAX_TIME_READS || read?.has?.(event.eventId)) return [];
+      const row = sql.get`SELECT b.revisionId FROM lib_backfill_items b JOIN lib_revisions r USING(revisionId)
+        WHERE b.sourceKey=${sourceKey} AND b.state='imported'
+          AND r.data->>'createdAt' >= (SELECT min(createdAt) FROM lib_deliveries WHERE revisionId=b.revisionId)`;
+      return row ? [{ ...event, revisionId: row.revisionId }] : [];
+    });
+    let again = false;
+    for (const [threadId, files] of Map.groupBy(undated, file => file.threadId)) {
+      let times;
+      try { times = await eventTimes(threadId, signal); } catch {
+        signal?.throwIfAborted();
+        const read = timesRead.get(threadId), failures = typeof read === "number" ? read + 1 : 1;
+        timesRead.set(threadId, failures);
+        again ||= failures < MAX_TIME_READS;
+        continue;
+      }
+      if (!times) { again = true; continue; }
+      const read = timesRead.get(threadId);
+      timesRead.set(threadId, new Set([...read instanceof Set ? read : [], ...files.map(file => file.eventId)]));
+      const dated = lib.atomic(() => files.filter(({ eventId, revisionId }) => lib.describe(revisionId, { createdAt: times.get(eventId) })));
+      if (dated.length) changed?.();
+    }
+    return again;
   }
 
   async function runOnce({ signal, maxItems = Infinity } = {}) {
@@ -358,6 +390,7 @@ export function createHistoryBackfill(db, {
       )`;
     if (retired.changes) await deliveries.sweep();
 
+    datesMissing = !!eventTimes && await dateEvents(candidates, signal);
     paused = hasPending;
     return status("*");
   }
@@ -370,7 +403,7 @@ export function createHistoryBackfill(db, {
     stopController = new AbortController();
     const { signal } = stopController;
     active = runOnce({ signal })
-      .then(() => { if (paused && !closed) scheduleRetry(); })
+      .then(() => { if ((paused || datesMissing) && !closed) scheduleRetry(); })
       .catch(() => { if (!signal.aborted && !closed) { paused = true; scheduleRetry(); } })
       .finally(() => { running = false; stopController = null; });
     return active;

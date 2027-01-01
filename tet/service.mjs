@@ -24,6 +24,7 @@ import { createFileSearch } from "./file-search.mjs";
 import { readFolderFile } from "./file-search-folders.mjs";
 import { fileText } from "./file-text.mjs";
 import { createDeliveries } from "./deliveries.mjs";
+import { eventTimes } from "./backup-read.mjs";
 import { createHistoryBackfill } from "./history-backfill.mjs";
 import { createDeliveryGrants } from "./delivery-grants.mjs";
 import { createReleaseJobGrants } from "./release-jobs.mjs";
@@ -456,6 +457,7 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
     deliveries,
     storage: work.storage,
     changed: () => onChanged(),
+    eventTimes: async (threadId, signal) => home.ready ? eventTimes(home, threadId, signal) : null,
     ...(config.now && { now: config.now }),
   }) : null;
   let projectTimer, projectDiscovery, projectRefreshQueued = false, projectEdits = 0, decisions, links;

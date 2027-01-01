@@ -35,6 +35,7 @@ registerHooks({
 const { serveStorage, storageClient } = await import("../build/seszat/shared/storage-protocol.mjs");
 const { createStorageStore } = await import("../build/seszat/storage/store.mjs");
 const { createConversations } = await import("../build/seszat/tet/conversations.mjs");
+const { eventTimes } = await import("../build/seszat/tet/backup-read.mjs");
 const { createDeliveries } = await import("../build/seszat/tet/deliveries.mjs");
 const { createHistoryBackfill } = await import("../build/seszat/tet/history-backfill.mjs");
 const { createFileSearch } = await import("../build/seszat/tet/file-search.mjs");
@@ -166,6 +167,7 @@ function world(t, { remoteNas = false, batchSize = 2 } = {}) {
       storage,
       batchSize,
       retryMs: 60_000,
+      eventTimes: async threadId => w.eventTimes?.(threadId),
     });
     const search = createFileSearch(db, { lib: w.lib, storage, deliveries: w.deliveries, readers: new Map() });
     w.search = (query, thread) => search(() => ({ reader: "personal", spaces: [w.lib.space("personal")], visible: () => true }),
@@ -666,6 +668,58 @@ test("deleting, restoring and purging an imported file applies to its archived m
   await trash.sweep();
   w.open();
   shows(false, true);
+});
+
+test("an older notice image gets the time of its message after a repeated import", async t => {
+  const w = world(t);
+  for (const n of [1, 2]) {
+    w.conversations.storeNotice("personal", "contact-1", "integration/n" + n);
+    w.conversations.storeFile("contact-1", "integration/n" + n, { id: "image-1", name: `cam-${n}.png`, mime: "image/png", base64: b64("img-" + n) });
+  }
+  // The conversation cannot be read yet, as in an import by an earlier version.
+  await w.backfill.runOnce();
+  const before = w.deliveredItems();
+  assert.ok(before.every(row => row.createdAt > "2026-12-31"));
+  const day = "2026-10-03T08:00:00.000Z";
+  let reads = 0;
+  w.eventTimes = threadId => {
+    assert.equal(threadId, "contact-1");
+    reads++;
+    return new Map([["integration/n1", day]]);
+  };
+  w.open();
+  for (let i = 0; i < 2; i++) await w.backfill.runOnce();
+  const after = w.deliveredItems();
+  assert.deepEqual(after, before.map(row => row.name === "cam-1.png" ? { ...row, createdAt: day } : row));
+  assert.equal(reads, 1);
+  w.open();
+  await w.backfill.runOnce();
+  assert.deepEqual(w.deliveredItems(), after);
+
+  // A conversation that stays unreadable is not asked forever.
+  w.eventTimes = () => { reads++; throw new Error("gone"); };
+  w.open();
+  reads = 0;
+  for (let i = 0; i < 5; i++) await w.backfill.runOnce();
+  assert.equal(reads, 3);
+});
+
+test("the time of a notice is found on an older page of Tet's own conversation only", async t => {
+  const notice = (eventId, createdAt, agentId = "tet") => ({ id: eventId, role: "system", text: "Camera", createdAt, attachments: [], applicationEvent: { agentId, eventId } });
+  const thread = { id: "tet" };
+  const host = { environmentId: "home", ready: true, client: {
+    getState: () => ({ phase: "connected", environmentId: "home", generation: 1 }),
+    getSessionState: () => ({ authenticated: true, scopes: ["orchestration:read"] }), getDescriptor: () => ({ environmentId: "home" }),
+    threads: {
+      getSnapshot: () => ({ projection: { thread, turnItems: [], visibleTurnItems: [], runs: [], messages: [notice("integration/new", "2026-12-02T08:00:00.000Z")] },
+        historyCursor: "older", hasMoreHistory: true }),
+      getHistoryPage: () => ({ items: [], hasMoreHistory: false,
+        messages: [notice("integration/old", new Date("2026-10-03T08:00:00.000Z")), notice("integration/other", "2026-10-01T08:00:00.000Z", "other")] }),
+    } } };
+  assert.deepEqual([...await eventTimes(host, "tet", t.signal)].sort(),
+    [["integration/new", "2026-12-02T08:00:00.000Z"], ["integration/old", "2026-10-03T08:00:00.000Z"]]);
+  thread.ownerSubject = "someone-else";
+  await assert.rejects(eventTimes(host, "tet", t.signal), { status: 403 });
 });
 
 test("deleting, restoring and purging one notice image leaves another notice with the same ID", async t => {

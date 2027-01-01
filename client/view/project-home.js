@@ -42,7 +42,8 @@ export function projectHome({ keyed, section, browse }) {
     open.title = file.path ?? file.name;
     if (readOnly || !file.itemId) return open;
     const pin = tool((pinned ? t("Unpin ", "Odepnij ") : t("Pin as important: ", "Przypnij jako ważny: ")) + file.name, "bookmark", () => {
-      const now = space.pinnedFiles ?? [];
+      // What was deleted since leaves the list with the next change.
+      const now = (space.pinnedFiles ?? []).filter(id => !files.gone.includes(id));
       return request("editSpace", { id: space.id, pinnedFiles: pinned ? now.filter(id => id !== file.itemId) : [...now, file.itemId] });
     });
     pin.ariaPressed = String(pinned);
@@ -99,7 +100,7 @@ export function projectHome({ keyed, section, browse }) {
     const rest = (files?.items ?? []).filter(file => !first.includes(file) && ![statusFile, "decisions.md"].includes(file.path)).slice(0, Math.max(shownFiles - first.length, 3));
     fileRows.sync([...first.map(file => ({ key: fileKey(file), file, pinned: true })), ...rest.map(file => ({ key: fileKey(file), file, pinned: false }))]);
     papers.node.hidden = !first.length && !rest.length;
-    noFiles.textContent = files && !files.incomplete && first.length < pinned.length ? t("A pinned file is no longer here.", "Przypiętego pliku już tu nie ma.") : "";
+    noFiles.textContent = files && !files.incomplete && files.gone.length ? t("A pinned file is no longer here.", "Przypiętego pliku już tu nie ma.") : "";
     noFiles.hidden = !noFiles.textContent;
   }
   function drawDecisions() {
@@ -121,7 +122,8 @@ export function projectHome({ keyed, section, browse }) {
       incomplete ||= !!page.incomplete;
       offset = page.nextOffset;
     } while (wanted.size && offset && items.length < 1000);
-    return { items: items.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)), incomplete: incomplete || !!offset && wanted.size > 0 };
+    return { items: items.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)), incomplete: incomplete || !!offset && wanted.size > 0,
+      gone: incomplete || offset ? [] : [...wanted] };
   }
   async function load() {
     const current = ++generation;

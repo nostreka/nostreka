@@ -930,7 +930,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     const host = hosts.get(v.environmentId);
     const spaceId = currentSpace(v);
     if (v.mode === "space") return {
-      projectsVersion: catalog?.projectsVersion,
+      projectsVersion: catalog?.projectsVersion, projectHome: catalog?.projectHomeVersion === 1 || undefined,
       mode: v.mode, folder: v.section?.folder, fileList: v.section?.fileList, document: v.section?.name ? v.section : undefined, issue: v.section?.issue,
       threadTasks: Array.isArray(v.section?.threads) ? threadTasks(spaceId, v.section.threads) : undefined,
       all: v.all, show: v.show, environmentId: v.environmentId, spaceId, spaces: catalog?.spaces ?? [], activeProjects: activeProjects(),
@@ -1448,10 +1448,11 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     const { owner, unreadEvents = [], marks, ...metadata } = next;
     placement.clear();
     // Keep every helper in the access and search indexes. Only the default chat list uses this flag.
-    const hiddenHelpers = {};
-    for (const { ref, spaceId, helper, hiddenHelper } of next.assignments) {
+    const hiddenHelpers = {}, threadProjects = {};
+    for (const { ref, spaceId, projectId, helper, hiddenHelper } of next.assignments) {
       const key = threadKey(ref);
       placement.set(key, spaceId);
+      if (projectId) threadProjects[key] = projectId;
       if (helper || hiddenHelper !== undefined) hiddenHelpers[key] = helper ? !helper.adopted && !helper.added : hiddenHelper;
     }
     // A shell snapshot can arrive before the catalog. Only a thread included in
@@ -1469,7 +1470,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     });
     emit("catalog", { catalog: { ...metadata, unread: unreadEvents.length, remote: homeConfig.remote, guidance: !!homeConfig.guidance,
       operator: native ? homeConfig.operator : undefined, spaces,
-      threadSpaces: listed, hiddenHelpers, account: hash([owner, next.homeEnvironmentId]) } });
+      threadSpaces: listed, threadProjects, hiddenHelpers, account: hash([owner, next.homeEnvironmentId]) } });
   }
   function restoreHome({ owner, homeEnvironmentId, routeId, operator, catalog: next, threads, contact }) {
     if (homeConfig) return;
@@ -2943,6 +2944,12 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       if (readOnly(v)) fail(403, "Read-only Space.");
       return library(method, spaceId, { name: params.name, parentId: spaceId }, v.cancel.signal).finally(scheduleRefresh);
     }
+    // The page pins, and brings a project of its own back. Everything else about a Space is changed in Spaces.
+    if (method === "editSpace") {
+      const { id, pinned, pinnedFiles, archived } = params, target = catalog.spaces.find(s => s.id === id);
+      if (readOnly(v) || !target || (target.parentId ? ![spaceId, space.parentId].includes(target.parentId) : pinnedFiles !== undefined || archived !== undefined)) fail(403, "Space unavailable.");
+      return library(method, spaceId, { id, pinned, pinnedFiles, archived }, v.cancel.signal).finally(scheduleRefresh);
+    }
     if (method === "changeTasks") return library(method, spaceId, { changes: params.changes }, v.cancel.signal).finally(scheduleRefresh);
     if (method === "caretaker") {
       const readParent = space.parentId && params.spaceId === space.parentId &&
@@ -2983,7 +2990,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     const { spaces } = catalog;
     const holder = id => spaces.find(s => s.id === id && s.kataProject)?.parentId ?? fail(403, "Project unavailable.");
     const ask = (spaceId, input = {}) => spaceCall(v, spaceId, method, input);
-    if (["fileSearch", "messageFiles", "previewSaved", "savedChunk"].includes(method)) return ask("personal", params);
+    if (["fileSearch", "messageFiles", "previewSaved", "savedChunk", "editSpace"].includes(method)) return ask("personal", params);
     if (method === "taskBoard" || method === "spaceDocuments") {
       const asked = spaces.filter(s => !s.parentId && !s.archived && (method !== "taskBoard" || spaces.some(p => p.parentId === s.id)));
       const answers = await Promise.allSettled(asked.map(s => ask(s.id)));

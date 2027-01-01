@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
 import * as integration from "../client/view/integration.js";
+import * as projectList from "../client/view/project-list.js";
 
 const source = path => readFileSync(new URL("../" + path, import.meta.url), "utf8");
 const tick = () => new Promise(resolve => setTimeout(resolve, 2));
@@ -108,8 +109,9 @@ function openPages(answers = {}) {
     forgetFilePlaces() {},
     unseenSpaces: () => [],
     spaceQueue: options => ({ node: Object.assign(el("section"), { hidden: true }), reset() {}, flush() { flushed.push(1); }, update: (...args) => { queued = { ...options, tasks: args[0], asked: args[2] }; } }),
+    ...projectList, dialog: () => el("dialog"), projectHome: () => ({ ...Object.fromEntries(["state", "empty", "decisions", "documents", "closed"].map(name => [name, Object.assign(el("section"), { hidden: true })])), reset() {}, load() {}, update() {}, threads() {}, tasks() {} }),
     spaceLines: () => ({ node: el("section"), on: () => false, reset() {}, update() {}, load() {} }),
-    spaceDelivery: () => ({ summary: el("div"), prs: el("div"), releases: el("div"), reset() {}, update() {} }),
+    spaceDelivery: () => ({ summary: el("div"), prs: el("div"), releases: el("div"), count: 0, reset() {}, update() {} }),
     spaceReports: options => runInNewContext(
       source("client/view/space-reports.js").replace(/^import .*$/gm, "").replace(/^export /gm, "") + "\nspaceReports",
       {

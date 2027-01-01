@@ -3070,7 +3070,9 @@ bind(async (method, params) => {
         throw new Error(t("Update Nostreka AI on this computer.", "Zaktualizuj Nostreka AI na tym komputerze."));
       }
     case "openListedThread": {
-      const row = nav.threads.find(row => row.environmentId === params.environmentId && row.threadId === params.threadId);
+      const { originRef } = params;
+      const row = nav.threads.find(row => originRef ? row.originRef?.source === originRef.source && row.originRef.environmentId === originRef.environmentId && row.originRef.threadId === originRef.threadId :
+        row.environmentId === params.environmentId && row.threadId === params.threadId);
       if (!row) throw new Error(t("Thread unavailable", "Wątek niedostępny"));
       return openRow(row);
     }

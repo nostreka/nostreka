@@ -342,5 +342,5 @@ export function spaceDelivery({ openTask, browse }) {
     update([], [], false);
   }
   reset();
-  return { prs, releases, summary, update, reset };
+  return { prs, releases, summary, update, reset, get count() { return data.pulls.length; } };
 }

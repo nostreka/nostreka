@@ -199,6 +199,27 @@ test("forgetting a pending Tet copy lets keep finish when storage returns", asyn
   assert.equal(w.lib.fileHidden("laptop", id), false);
 });
 
+test("a computer corrects the day and the missing title of an imported page once", async t => {
+  const w = world(t);
+  const input = { history: "1", attachmentId: "old-page", name: "HTML.html", mime: "text/html" };
+  const describe = (name, createdAt, as = me) => w.outbox.describe("history-1", { name, createdAt }, as);
+  await w.capture("history-1", Buffer.from("page"), input);
+  const { fileRef, sha256 } = await w.settled("history-1");
+  const day = "2026-10-03T08:00:00.000Z";
+  await assert.rejects(describe("Foreign.html", day, { threadId: "other" }), { status: 404 });
+  const changed = await describe("Wiata.html", day);
+  assert.deepEqual([changed.name, changed.createdAt, changed.fileRef, changed.sha256], ["Wiata.html", day, fileRef, sha256]);
+  // Neither a later day, a broken one nor another title changes what is known.
+  for (const [name, at] of [["Other.html", "2026-12-01T00:00:00.000Z"], ["a/b.html", "never"], [undefined, undefined]]) {
+    const { name: kept, createdAt } = await describe(name, at);
+    assert.deepEqual([kept, createdAt], ["Wiata.html", day]);
+  }
+  const [item] = w.lib.items("personal").filter(row => row.stored);
+  assert.deepEqual([item.name, item.createdAt, item.id, item.revisionId], ["Wiata.html", day, fileRef.itemId, fileRef.revisionId]);
+  w.hidden = true;
+  assert.equal((await describe("Wiata.html", "2026-10-01T00:00:00.000Z")).reason, "access");
+});
+
 test("history keeps the source on restart and checks again after storage accepts the bytes", async t => {
   const w = world(t);
   const input = { history: "1", attachmentId: "old-pdf", messageId: "async-answer:question" };
@@ -766,7 +787,7 @@ test("a paired computer hands a file over and another conversation reads that ve
   t.after(() => server.close());
   const ask = (path, init, as = thread) => fetch(`http://127.0.0.1:${server.address().port}/files/${path}`, { ...init, headers: { "x-seszat-thread-id": as } });
   const bytes = randomBytes(5 * 1024 * 1024 + 3);
-  assert.deepEqual(await (await ask("deliveries?history=1")).json(), { enabled: true, history: true });
+  assert.deepEqual(await (await ask("deliveries?history=1")).json(), { enabled: true, history: true, describes: true });
   assert.deepEqual(await (await ask("deliveries")).json(), { enabled: true, deliveries: [] });
   const query = new URLSearchParams({ name: "Zażółć.xlsx", mime: "application/vnd.ms-excel" });
   assert.equal((await (await ask(`deliveries/operation-1?${query}`, { method: "PUT", body: bytes })).json()).state, "pending");

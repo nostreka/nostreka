@@ -9,6 +9,8 @@ import { createLibraryTrash } from "./library-trash.mjs";
 import { MAX_INLINE_READ_BYTES } from "./space-files.mjs";
 
 const MAX_CHUNK_BYTES = 4 * 1024 * 1024;
+// The name an earlier Seszat gave every page whose title its version index did not have.
+const UNTITLED_PAGE = "HTML.html";
 const text = (value, max) => typeof value === "string" && value.trim() && value.length <= max && !/\p{Cc}/u.test(value);
 const optional = value => value === undefined || value === null || text(value, 128);
 
@@ -90,7 +92,7 @@ export function createDeliveries(db, { rootId, lib, storage, resolve, rootOf = (
     const entry = lib.versions("*", row.itemId).find(version => version.revisionId === row.revisionId);
     if (!entry) return failed("deleted", "This version was deleted.");
     if (!reach(caller, entry.spaceId)) return noAccess();
-    const { name, mime, size, sha256, version } = entry;
+    const { name, mime, size, sha256, version, createdAt } = entry;
     const ref = lib.reference(entry);
     let projectId = null;
     if (row.root) {
@@ -100,7 +102,7 @@ export function createDeliveries(db, { rootId, lib, storage, resolve, rootOf = (
         if (assigned && lib.space(assigned).parentId === entry.spaceId) projectId = assigned;
       } catch { /* ignore */ }
     }
-    return { state: "confirmed", ...ref, ...(projectId && { fileRef: { ...ref.fileRef, projectId } }), version, name, mime, size, sha256 };
+    return { state: "confirmed", ...ref, ...(projectId && { fileRef: { ...ref.fileRef, projectId } }), version, name, mime, size, sha256, createdAt };
   }
 
   function settled(row, caller) {
@@ -247,6 +249,16 @@ export function createDeliveries(db, { rootId, lib, storage, resolve, rootOf = (
     return result;
   }
 
+  // A history import learns later when a file was sent and what its page is called. Any other name stays.
+  function describe(caller, p) {
+    const row = mine(caller, p), receipt = settled(row, caller);
+    if (receipt?.state !== "confirmed") return receipt ?? { state: "pending" };
+    const named = receipt.name === UNTITLED_PAGE && text(p.name, 255) && !/[/\\]/.test(p.name);
+    if (!lib.describe(row.revisionId, { createdAt: p.createdAt, ...(named && { name: p.name }) })) return receipt;
+    changed?.();
+    return confirmed(row, caller);
+  }
+
   async function cancel(caller, p) {
     const key = keyOf(p), row = find(key) && mine(caller, p);
     if (row?.state === "confirmed") return confirmed(row, caller);
@@ -350,7 +362,7 @@ export function createDeliveries(db, { rootId, lib, storage, resolve, rootOf = (
     }
   }
 
-  const operations = { reuse, begin, chunk, commit, cancel, read, readChunk };
+  const operations = { reuse, begin, chunk, commit, describe, cancel, read, readChunk };
   return {
     bytes, savedChunk, trash, history,
     sweep: () => Promise.all([sweep(), trash.sweep()]),

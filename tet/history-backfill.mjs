@@ -19,7 +19,7 @@ const safeMime = mime => (typeof mime === "string" && mime.trim() && mime.length
 
 export function createHistoryBackfill(db, {
   homeEnvironmentId, lib, deliveries, storage,
-  batchSize = DEFAULT_BATCH_SIZE, retryMs = DEFAULT_RETRY_MS, now = Date.now,
+  batchSize = DEFAULT_BATCH_SIZE, retryMs = DEFAULT_RETRY_MS, now = Date.now, changed,
 }) {
   db.exec(`CREATE TABLE IF NOT EXISTS lib_backfill_items (
     sourceKey TEXT PRIMARY KEY,
@@ -53,7 +53,7 @@ export function createHistoryBackfill(db, {
 
     const archiveRows = sql.all`
       SELECT t.key AS threadKey, m.seq, m.id AS messageId,
-        m.body->>'$.post.spaceId' AS postSpaceId,
+        m.body->>'$.post.spaceId' AS postSpaceId, m.body->>'$.createdAt' AS createdAt,
         file.value AS fileJson, (f.bytes IS NOT NULL) AS hasBytes
       FROM lib_threads t
       JOIN lib_messages m ON m.thread = t.key
@@ -82,6 +82,7 @@ export function createHistoryBackfill(db, {
         attachmentId,
         name: safeName(file.name),
         mime: safeMime(file.mime),
+        createdAt: row.createdAt,
         missing: file.missing === true || !row.hasBytes,
         chainKey: hasChain ? JSON.stringify(["archive", row.threadKey, file.fileId]) : null,
         chainVersion: hasChain ? file.version : 0,
@@ -308,6 +309,7 @@ export function createHistoryBackfill(db, {
 
     const chainHeads = new Map();
     const waiting = new Set();
+    const dates = new Map(); // revisionId -> when its message was written
     let processed = 0;
     let hasPending = false;
 
@@ -324,6 +326,7 @@ export function createHistoryBackfill(db, {
           continue;
         }
         if (item.chainKey) chainHeads.set(item.chainKey, { itemId: version.id, revisionId: version.revisionId, spaceId: version.spaceId });
+        if (Date.parse(item.createdAt) < Date.parse(version.createdAt)) dates.set(version.revisionId, item.createdAt);
         continue;
       }
 
@@ -331,8 +334,18 @@ export function createHistoryBackfill(db, {
       const result = await processItem(item, chainHeads, signal);
       if (item.chainKey && result === "pending") waiting.add(item.chainKey);
       processed++;
+      if (result === "imported" && item.createdAt) {
+        const { revisionId } = sql.get`SELECT revisionId FROM lib_backfill_items WHERE sourceKey=${item.sourceKey}`;
+        if (lib.describe(revisionId, { createdAt: item.createdAt })) changed?.();
+      }
       if (result === "pending") hasPending = true;
       if (processed % batchSize === 0 && processed < maxItems) await new Promise(resolve => setImmediate(resolve));
+    }
+
+    // Files imported by an earlier version have the day of the import. One transaction corrects them all.
+    if (dates.size) {
+      lib.atomic(() => { for (const [revisionId, createdAt] of dates) lib.describe(revisionId, { createdAt }); });
+      changed?.();
     }
 
     // A withdrawn copy must not hold the attachment against the worker's own

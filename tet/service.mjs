@@ -455,6 +455,7 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
     lib,
     deliveries,
     storage: work.storage,
+    changed: () => onChanged(),
     ...(config.now && { now: config.now }),
   }) : null;
   let projectTimer, projectDiscovery, projectRefreshQueued = false, projectEdits = 0, decisions, links;
@@ -1500,11 +1501,11 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
           return searchFiles(scope, { ...p, thread: p.thread && { environmentId: p.environmentId, ...p.thread } }, signal);
         }
         if (p.op === "removed") return { attachmentIds: lib.hiddenFiles().filter(file => file.environmentId === p.environmentId).map(file => file.fileId) };
-        if (p.op === "support" && p.history === true) return { enabled: !!deliveries, history: true };
+        if (p.op === "support" && p.history === true) return { enabled: !!deliveries, history: true, describes: true };
         if (deliveries && ["support", "begin", "reuse", "read"].includes(p.op)) await meetThread(p);
         if (p.op === "support") return { enabled: !!deliveries, ...(deliveries && p.threadId && { spaceId: deliverySpace(p)?.id }) };
         if (!deliveries) fail(503, "Files from conversations are not kept here yet.");
-        if (p.historyId && ["begin", "commit", "reuse"].includes(p.op)) {
+        if (p.historyId && ["begin", "commit", "describe", "reuse"].includes(p.op)) {
           const ref = liveRef(p.environmentId, p.threadId);
           if (!conversation.isContact(ref)) await loadHistoryRoot(readers, ref);
         }

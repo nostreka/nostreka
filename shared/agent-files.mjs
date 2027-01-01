@@ -885,12 +885,14 @@ export async function handleAgentFilesHttp(request, response, backend, { signal 
       // scan until both the bridge and home understand attachment tombstones.
       if (!id && request.method === "GET" && url.searchParams.get("history") === "1") {
         const support = await backend.callHome("spaceFilesDelivery", { op: "support", history: true }, signal);
-        return sendJson(response, 200, { enabled: !!support.enabled, history: support.history === true });
+        return sendJson(response, 200, { enabled: !!support.enabled, history: support.history === true, describes: support.describes === true });
       }
       if (!id && request.method === "GET")
         return sendJson(response, 200, { enabled: await deliveries.support(signal), deliveries: await deliveries.list(ctx) });
       if (again && request.method === "POST") return sendJson(response, 200, await deliveries.retry(id, ctx, signal));
       if (id && !again && request.method === "GET") return sendJson(response, 200, await deliveries.status(id, ctx, signal));
+      if (id && !again && request.method === "PATCH")
+        return sendJson(response, 200, await deliveries.describe(id, Object.fromEntries(url.searchParams), ctx, signal));
       if (id && !again && request.method === "DELETE") return sendJson(response, 200, await deliveries.cancel(id, ctx, signal));
       if (id && !again && request.method === "PUT") {
         const { "content-length": length } = request.headers;

@@ -338,6 +338,26 @@ test("excludes backup sources, preserves explicit HTML chains, no name guessing,
   assert.equal(String(await w.deliveries.bytes(continued[0])), "<h1>v3</h1>");
 });
 
+test("imported files have the day of their message, also those imported before, and keep their identity", async t => {
+  const w = world(t);
+  w.lib.importConversation({ source: "chatgpt", environmentId: "export", threadId: "days", title: "Days", messages: [3, 1].map(day => ({
+    id: "m" + day, role: "user", author: "You", createdAt: `2026-10-0${day}T10:00:00Z`, text: "",
+    files: [{ id: "f" + day, name: `day-${day}.pdf`, mime: "application/pdf", base64: b64("day " + day) }],
+  })) });
+  const listed = async () => (await w.search("")).items.map(row => [row.name, row.updatedAt]);
+  const expected = [["day-3.pdf", "2026-10-03T10:00:00.000Z"], ["day-1.pdf", "2026-10-01T10:00:00.000Z"]];
+  await w.backfill.runOnce();
+  assert.deepEqual(await listed(), expected);
+
+  // What the earlier import left: the day it ran.
+  const before = w.deliveredItems();
+  w.db.exec("UPDATE lib_revisions SET data=json_set(data, '$.createdAt', '2027-01-01T11:20:00.000Z')");
+  w.open();
+  await w.backfill.runOnce();
+  assert.deepEqual(await listed(), expected);
+  assert.deepEqual(w.deliveredItems(), before);
+});
+
 test("archive deliveries find the exact message even when file IDs repeat and forget deleted sources", async t => {
   const w = world(t);
   const ref = { source: "chatgpt", environmentId: "export:1", threadId: "rain" };

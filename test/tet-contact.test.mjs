@@ -4,7 +4,8 @@ import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import { remote, serveRemote } from "../build/seszat/shared/remote.mjs";
+import { createHome } from "../build/seszat/tet/service.mjs";
+import { homeGrant, remote, serveRemote } from "../build/seszat/shared/remote.mjs";
 import { createAssistant } from "../build/seszat/tet/assistant.mjs";
 import { createCatalog } from "../build/seszat/tet/catalog.mjs";
 import { contactPresence, followPresence } from "../build/seszat/tet/presence.mjs";
@@ -12,6 +13,33 @@ import { createContactReader } from "../build/seszat/tet/contact.mjs";
 import { createConversations } from "../build/seszat/tet/conversations.mjs";
 import { createLibrary } from "../build/seszat/tet/library.mjs";
 import { workspace } from "../build/seszat/client/workspace.mjs";
+
+test("reading a report through a paired device updates the other clients' catalog", async t => {
+  let changes = 0;
+  const home = createHome(":memory:", {
+    owner: "local:test", homeEnvironmentId: "test",
+    hosts: [{ environmentId: "test", name: "Home", url: "http://127.0.0.1:1", auth: { type: "bearer", token: "fixture" } }],
+  }, () => changes++);
+  t.after(() => home.close());
+  const signal = AbortSignal.timeout(5000);
+  const clients = [false, true, true].map(native => homeGrant({
+    request: ({ method, spaceId, params }, signal) => home.call(method, spaceId, params, signal, true),
+  }, native));
+  const unread = async client => (await client.request({ method: "catalog", spaceId: "personal" }, signal)).unreadEvents;
+  home.db.exec("INSERT INTO tet_contact VALUES (1,'tet')");
+  const contact = createConversations(home.db, { home, changed: () => changes++ });
+  const eventId = "daily-report/2027-01-01";
+  contact.deliveredMessage("tet", eventId);
+  const [web, desktop, phone] = clients;
+  const [report] = await unread(web);
+  assert.equal(report.eventId, eventId);
+  assert.deepEqual(await unread(desktop), [report]);
+  const before = changes;
+  await phone.request({ method: "readNotification", spaceId: report.spaceId, params: { id: report.id } }, signal);
+  assert.ok(changes > before);
+  assert.deepEqual(await unread(web), []);
+  assert.deepEqual(await unread(desktop), []);
+});
 
 test("a paired device retries the failed file in Tet, after checking the current message again", async () => {
   const threadId = "contact", operationId = "operation-one", space = { id: "personal" };
@@ -462,6 +490,21 @@ test("migrating two per-Space contacts keeps Personal and delivers pending remin
   assert.equal(notifications[0].text, "Order belt");
   assert.match(notifications[0].eventId, /^reminder\/rem-1\//);
   assert.equal(assistant.background.list(workshop.id).length, 0);
+
+  // A second device sees the same list after restart. A late read or delivery retry cannot affect the next report.
+  const day = "daily-report/2026-12-31", next = "daily-report/2027-01-01";
+  await assistant.deliver("personal", day, "Yesterday", signal);
+  await assistant.deliver("personal", "sent-ask:123", "Sent", signal);
+  await assistant.deliver("personal", next, "Today", signal);
+  const other = createConversations(db, { home, changed() {} });
+  assert.deepEqual(other.unreadMessages().map(m => m.eventId), [notifications[0].eventId, day, next]);
+  other.readMessage(day);
+  other.readMessage(day);
+  await assistant.deliver("personal", day, "Yesterday", signal);
+  // The earlier reminder may be outside the first page when the person opens Tet.
+  assert.deepEqual(conversation.unreadMessages(), [{ id: "message:" + next, spaceId: "personal", eventId: next, message: true }]);
+  other.readMessage(next);
+  assert.deepEqual(conversation.unreadMessages(), []);
 
   // Without a Personal contact, migration keeps the oldest contact thread and moves it to Personal.
   using noPersonal = new DatabaseSync(":memory:");

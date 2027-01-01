@@ -811,7 +811,7 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
       assistant.background.labelHelpers(rows, () => true);
       caretaker?.hide(rows);
     },
-    tet: () => ({ ...presence.value, job: assistant.background.workingTopic(seenFromPersonal), unread: watches.unreadEvents().length,
+    tet: () => ({ ...presence.value, job: assistant.background.workingTopic(seenFromPersonal), unread: watches.unreadEvents().length + conversation.unreadMessages().length,
       // A helper's question and an action to approve wait on Tet's own cards, not in a thread of the list.
       waiting: presence.value?.waiting || assistant.background.waitingJobs().length > 0 ||
         assistant.integrationActions(() => true).some(row => row.status === "pending") }),
@@ -2213,7 +2213,7 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
           notices: p.notices === true ? notifier.notices() : undefined,
           contactPresence: { ...presence.value, job: assistant.background.workingTopic(visibleMatter) },
           pageRevision: ownerRequest ? assistant.pages.update : undefined,
-          unreadEvents: watches.unreadEvents(), memoryRevisions, feeds: watches.feeds, available: home.ready }, p.have);
+          unreadEvents: [...watches.unreadEvents(), ...conversation.unreadMessages()], memoryRevisions, feeds: watches.feeds, available: home.ready }, p.have);
       }
       // Installed phones list every row of this as a reminder, so watches have a request of their own.
       case "reminders": return reminders();
@@ -2352,7 +2352,10 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
         }
         return out?.outcome === "changed" ? out : modified(out);
       }
-      case "readNotification": return watches.readNotification(p.id, s);
+      case "readNotification":
+        if (s === "personal" && typeof p.id === "string" && p.id.startsWith("message:"))
+          return conversation.readMessage(p.id.slice("message:".length));
+        return watches.readNotification(p.id, s);
       case "pause": case "resume": case "cancel": return watches[method](p.id, s);
       case "changeReminder": {
         const { args } = parseCall("change_matter", { id: p.id, action: p.action, reminder: p.reminder });

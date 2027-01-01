@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+import { silentEvent } from "./notifier.mjs";
 import { sees } from "./library.mjs";
 import { createHash, randomBytes } from "node:crypto";
 import { WS_METHODS } from "@seszat/contracts";
@@ -369,6 +370,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
     const agent = await register();
     await conversation.deliver(s, agentId, signal, async ref => {
       if (!await notify(agent, s, ref, { eventId, text }, signal, current)) fail(409, "Delivery deferred.");
+      if (!silentEvent(eventId)) conversation.deliveredMessage(ref.threadId, eventId);
     });
   }
 
@@ -452,7 +454,10 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
       snapshot = await home.client.threads.get(threadId);
     }
     if (legacy) return snapshot.messages.some(matches) ? "said" : "missing";
-    if (speech && snapshot.messages.some(item => matches(item) && item.role === "assistant" && item.text === speech)) return "said";
+    if (speech && snapshot.messages.some(item => matches(item) && item.role === "assistant" && item.text === speech)) {
+      conversation.deliveredMessage(threadId, eventId);
+      return "said";
+    }
     const run = snapshot.runs.find(matches);
     if (!run) return "missing";
     if (!["completed", "cancelled", "failed", "interrupted", "rolled_back"].includes(run.status)) return { runId: run.id };
@@ -1534,7 +1539,10 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
       const agent = await register();
       check(s, ref, signal);
       if (name === "say") checkLatest(ref);
-      return matters.events.respond(event, threadId, name, args, message => agent.say(threadId, message));
+      return matters.events.respond(event, threadId, name, args, async message => {
+        await agent.say(threadId, message);
+        conversation.deliveredMessage(threadId, message.eventId);
+      });
     }
     if (event && name === "write_to_matter" && (event.kind !== "matter" || subject !== args.id || args.answers)) {
       fail(403, "Only the person can request this write.");

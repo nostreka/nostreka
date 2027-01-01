@@ -1174,7 +1174,15 @@ for (const local of [true, false]) test(`a copy in a folder and its original kee
   assert.ok((await bytesOf(w, original)).equals(sent));
   assert.ok(fs.readFileSync(disk(first.path)).equals(edited));
 
+  const known = () => copies.list("personal").find(copy => copy.itemId === first.itemId);
+  assert.deepEqual([known().revisionId, known().source.version], [now.revisionId, 2]);
+
   history.undo("personal", { id: answer.correction.id });
+  // It is a changed copy of what was sent again, and can be added once more.
+  assert.deepEqual([known().revisionId, known().source.revisionId], [row.revisionId, revisionId]);
+  const later = await copies.use("personal", { ...use, operationId: "use-00003" });
+  assert.ok((await bytesOf(w, later.files[0])).equals(edited));
+  history.undo("personal", { id: later.correction.id });
   assert.equal(w.lib.item("personal", id).revisionId, revisionId);
   assert.ok((await bytesOf(w, added)).equals(edited));
 

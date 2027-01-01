@@ -132,8 +132,12 @@ export function createFileCopies(db, { lib, storage, onStorage, history, rootId 
     });
   }
 
+  // A copy that became a version is from then on a copy of that version, until somebody undoes it.
+  const current = reader => new Map(sql.all`SELECT * FROM lib_file_copies c WHERE spaceId=${reader}
+    AND NOT EXISTS (SELECT 1 FROM lib_corrections WHERE id=c.operationId AND undoneAt IS NOT NULL) ORDER BY rowid`.map(row => [row.itemId, row]));
+
   // `revisionId` is the content the copy had when it was the same as the original.
-  const list = reader => sql.all`SELECT * FROM lib_file_copies WHERE spaceId=${reader}`.map(row => {
+  const list = reader => [...current(reader).values()].map(row => {
     const entry = original(reader, row.sourceId, row.sourceRevisionId);
     return { itemId: row.itemId, revisionId: row.revisionId, ...(entry && { source: { id: entry.id, revisionId: entry.revisionId, version: entry.version,
       name: entry.name, currentRevisionId: lib.versions(reader, entry.id)[0].revisionId } }) };
@@ -143,7 +147,7 @@ export function createFileCopies(db, { lib, storage, onStorage, history, rootId 
   function use(reader, { operationId, itemId, revisionId, baseRevisionId }) {
     if (!text(itemId) || !text(revisionId) || !text(baseRevisionId)) fail(400, "Name the copy and both versions.");
     return once(operationId, async () => {
-      const row = sql.get`SELECT * FROM lib_file_copies WHERE spaceId=${reader} AND itemId=${itemId}` ?? gone();
+      const row = current(reader).get(itemId) ?? gone();
       const entry = original(reader, row.sourceId, row.sourceRevisionId) ?? gone();
       const input = { operationId, id: entry.id, itemId, revisionId, baseRevisionId };
       const done = history.copied(reader, input);
@@ -159,8 +163,9 @@ export function createFileCopies(db, { lib, storage, onStorage, history, rootId 
       const same = extname(name).toLowerCase() === extname(head.name).toLowerCase();
       const content = { name: same ? head.name : name, mime: same ? head.mime : mime, size, sha256 };
       const remember = answer => {
-        sql.run`UPDATE lib_file_copies SET revisionId=${revisionId}, sourceId=${answer.files[0].itemId},
-          sourceRevisionId=${answer.files[0].fileRef.revisionId} WHERE spaceId=${reader} AND itemId=${itemId}`;
+        const [file] = answer.files;
+        sql.run`INSERT INTO lib_file_copies VALUES (${operationId}, ${itemId}, ${reader}, ${revisionId}, ${path},
+          ${file.itemId}, ${file.fileRef.revisionId}, ${new Date().toISOString()})`;
         return answer;
       };
       if (sha256 === head.sha256) return lib.atomic(() => remember(history.addCopy(reader, input, content)));

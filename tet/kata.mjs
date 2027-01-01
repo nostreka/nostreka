@@ -543,6 +543,17 @@ export function createKata(tasks, questionReasons = () => undefined) {
       return { projects: rows.map(({ id, name }) => ({ id, name })), partial, tasks: rows.flatMap(row => row.tasks).sort(byAttention) };
     },
 
+    // All parts of each task, also those of other projects and those closed long ago, which a board leaves out.
+    async parts(uids, signal) {
+      const found = new Map();
+      await parallel(uids, 8, async uid => {
+        const children = await tasks.request("GET", `/api/v1/issues/${encodeURIComponent(uid)}`, { signal }).then(({ data }) => data?.children, () => null);
+        signal.throwIfAborted();
+        if (Array.isArray(children)) found.set(uid, children.map(issue => boardRow(issue, spaceId(issue.project_uid))));
+      });
+      return found;
+    },
+
     // Everything that happened to the tasks of each project, by its Space ID.
     async events(spaces, signal) {
       const found = new Map();

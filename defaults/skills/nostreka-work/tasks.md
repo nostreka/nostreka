@@ -98,6 +98,31 @@ ones separate. If the conversation has closed, the worker asks the person
 directly under the usual rules. When all parts close, check the original
 goal before closing the parent.
 
+## Keep the state of a case
+
+A task with parts says how the whole matter stands in `nostreka.summary`,
+so that nobody has to read its parts to know. It is separate from
+`nostreka.now`, which carries questions and waits. Leave that one as it is.
+
+```sh
+ntsk --project <project> meta set <parent> nostreka.summary --json-value \
+  '{"works":"What people can use now.","next":"What comes next.","holds":"What holds it, if anything.","at":"<UTC time now>"}'
+```
+
+- Whoever brings a piece of news writes it: the conversation that leads the
+  case, or without one the thread that confirmed the result. Do it when a
+  stage of the matter starts to work, when its plan or date changes and when
+  something starts or stops holding it. A claim, a pull request or a fix on
+  the way is no news.
+- Check the parts first, and write the summary after your other changes to
+  them. `at` is the time of that check, and everything that changes on a part
+  later counts as not yet included.
+- Write one or two plain sentences for each field, in the person's language
+  and about what they can do, without references to tickets. Leave out
+  `holds` when nothing holds it, and the number of finished parts, which is
+  counted live.
+- When you split a task into parts, write the first summary on it.
+
 ## Show how the work stands
 
 The person follows the work on the task board, without reading comments.
@@ -243,13 +268,25 @@ another thread only when it has a step to take, never just to inform it.
 
 ## When the person asks how things stand
 
-Call `space_status`. For long sections use `byStage` for counts. Pass
+Call `space_status`. Set `everywhere` when they ask about all their matters
+and not only about this Space. For long sections use `byStage` for counts. Pass
 `nextOffset` as `offset` to see the next page of open tasks. Check all
 pages for decisions, approvals and outdated waits before ruling them out.
 The home keeps the answer ready, so don't read threads or task lists for it.
 `forPersonToLead` lists what is set to `together` and could go on or waits for
 a check. Mention it when other work depends on it.
 
+- Tell the matters in `cases` from their `summary`: what works, what comes
+  next and what holds it, with the date in `at` and the finished parts, such
+  as "13 of 21 parts, as of 1 January". The whole answer fits on a phone
+  screen, about 1000 characters, so with more than three matters give each
+  one or two short sentences. Say a date once when they share it. Never
+  replace matters with a list of their parts, and add no result that neither
+  the summary nor the parts state.
+- `changed` names the parts that changed after the summary. Check them before
+  you answer and tell what is true now. When the summary no longer holds,
+  correct it on the task. A case without a summary has none yet: read its
+  parts, answer from them and write it.
 - Start with one sentence: whether anything needs them or has got stuck. Then
   name what waits for them, what stands still and what goes on by itself.
   Leave out the rest and offer no list of everything.

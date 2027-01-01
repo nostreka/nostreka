@@ -14,7 +14,7 @@ import { spaceReport } from "./space-report.mjs";
 import { createPullDelivery } from "./pull-delivery.mjs";
 import { createPullHandovers } from "./pull-handovers.mjs";
 import { createSeszatPreferences } from "./seszat-preferences.mjs";
-import { spaceStatus } from "./space-status.mjs";
+import { casesOf, spaceStatus } from "./space-status.mjs";
 import { createSpaceTopics, listAssignableTopicDocuments } from "./space-topics.mjs";
 import { lookupContext } from "./context-lookup.mjs";
 import { createSpaceDecisions } from "./decisions.mjs";
@@ -1040,8 +1040,17 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
   }
 
   // Without a name it is the Space of the conversation that asks. A project answers for itself.
-  async function agentSpaceStatus(caller, { space: query, offset = 0 }, signal, callerProject = null) {
+  async function agentSpaceStatus(caller, { space: query, offset = 0, everywhere = false }, signal, callerProject = null) {
     if (!Number.isSafeInteger(offset) || offset < 0) fail(400, "Invalid task offset.");
+    const partsOf = board => assistant.kata ? assistant.kata.parts(casesOf(board).map(task => task.uid), signal) : undefined;
+    if (everywhere) {
+      if (query !== undefined) fail(400, "Leave out space to ask about every Space.");
+      const visible = lib.spaces().filter(row => !row.archived && agentSees(caller)(row)), ids = new Set(visible.map(row => row.id));
+      const projects = visible.filter(row => row.kataProject && (!row.parentId || ids.has(row.parentId)));
+      const board = projects.length && assistant.kata ? await assistant.kata.board(projects, signal) : { tasks: [], partial: false };
+      const { cases = [], waitsForPerson, incomplete } = spaceStatus({ projects, board, parts: await partsOf(board), threads: [], now: (config.now ?? Date.now)(), offset });
+      return { cases, waitsForPerson, ...(incomplete && { incomplete }) };
+    }
     const row = query === undefined ? caller : findAgentSpace(caller, query);
     const holder = row.parentId ?? row.id;
     const projects = row.kataProject ? [row] : projectsIn(row.id).filter(agentSees(caller));
@@ -1054,6 +1063,7 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
         return (found || []).map(thread => ({ ref: liveRef(host.environmentId, thread.id), thread }));
       })),
     ]);
+    const parts = await partsOf(board);
     signal.throwIfAborted();
     const assignments = rows.flat().filter(({ ref, thread }) => !thread.settledAt && !thread.archivedAt && sourceThread(readers, ref) === ref && lib.spaceOf(ref) === holder);
     assistant.background.labelHelpers(assignments, id => id === holder);
@@ -1068,7 +1078,7 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
     }).sort((a, b) => b.at - a.at);
     const setting = caretaker && !row.kataProject && !row.archived ? caretaker.read(row) : undefined;
     return { space: row.name, ...(query === undefined && callerProject && { project: { id: callerProject.id, name: callerProject.name } }),
-      ...spaceStatus({ projects, board, threads, away, offset, now,
+      ...spaceStatus({ projects, board, parts, threads, away, offset, now,
       caretaker: setting && { mode: setting.mode, threads: setting.threads, rest: setting.rest, ...(setting.host === false && { cannotStart: true }),
         reviewsPullRequests: setting.reviews, work: setting.work.map(({ reason, tasks }) => ({ reason, tasks: tasks.map(task => task.title) })) } }) };
   }

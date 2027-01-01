@@ -155,7 +155,7 @@ const HOME_ROUTES = new Map([
   ["/integrations/call", ["integrationsCall", ["integration", "tool", "args"]]],
   ["/integrations/transfer", ["integrationsTransfer", ["integration", "tool", "args"]]],
   ["/spaces/list", ["agentListSpaces", ["includeArchived"]]],
-  ["/spaces/status", ["agentSpaceStatus", ["space", "offset"]]],
+  ["/spaces/status", ["agentSpaceStatus", ["space", "offset", "everywhere"]]],
   ["/spaces/context-access", ["agentContextAccess", []]],
   ["/spaces/context", ["agentLookupContext", ["scope", "query", "ids", "cursor"]]],
   ["/spaces/report", ["agentSpaceReport", ["space", "since", "until"]]],

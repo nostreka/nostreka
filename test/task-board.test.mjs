@@ -685,6 +685,46 @@ test("the status of a Space says what waits, goes on and is missing", { timeout:
   assert.deepEqual([working.tasks.map(row => row.threadAtWork), threads.total], [[true, false], 2]);
 });
 
+// Catches a matter told from an old description, a wrong count of its parts, and the title of a part that is not visible here.
+test("the status tells each matter from its summary and names what changed since", { timeout: 30000 }, async t => {
+  const { issues, refs: [plan, bare], ledger, home, tasks } = await openHome(t, ["Files", "No description"]);
+  const { project } = (await tasks.request("POST", "/api/v1/projects", { body: { name: "garden", actor: "agent" } })).data;
+  const part = async (title, parent, at = issues) => (await ledger("POST", at, { title, links: [{ type: "parent", to_ref: parent }] })).data.issue.short_id;
+  const first = await part("Search", plan), second = await part("Phone", plan);
+  await part("Alone", bare);
+  const say = (ref, patch) => ledger("POST", `${issues}/${ref}/metadata`, { patch });
+  const close = ref => ledger("POST", `${issues}/${ref}/actions/close`, { reason: "done", message: "Everything works and was checked on production.",
+    evidence: [{ type: "external", account: "Checked by hand on production." }] });
+  const read = params => home.call("agentSpaceStatus", "personal", { environmentId: "home", threadId: "talk", ...params }, t.signal, true);
+  const matter = async params => (await read(params)).cases.find(row => row.title === "Files");
+  await close(first);
+  const now = { state: "waiting", text: "Which color?", consulting: true, at: "2026-12-24T10:00:00Z" };
+  await say(plan, { "nostreka.now": now });
+  await new Promise(resolve => setTimeout(resolve, 20));
+  const at = new Date().toISOString();
+  await say(plan, { "nostreka.summary": { works: "Search works.", next: "The phone.", at } });
+  let files = await matter({ space: "studio" });
+  assert.deepEqual([files.summary, files.parts, files.changed], [{ works: "Search works.", next: "The phone.", at }, { done: 1, total: 2 }, undefined]);
+  assert.deepEqual((await tasks.request("GET", `${issues}/${plan}`)).data.issue.metadata["nostreka.now"], now);
+
+  await say(second, { "nostreka.now": { state: "release", text: "Merged." } });
+  await part("Secret", "studio#" + plan, `/api/v1/projects/${project.id}/issues`);
+  files = await matter({ space: "studio" });
+  assert.deepEqual([files.parts, files.changed.total, files.changed.parts.map(row => [row.title, row.stage, row.text])], [{ done: 1, total: 3 }, 2, [["Phone", "release", "Merged."]]]);
+
+  // A time still to come hides nothing.
+  await say(plan, { "nostreka.summary": { works: "Search works.", at: "2999-01-01T00:00:00Z" } });
+  await new Promise(resolve => setTimeout(resolve, 20));
+  await close(second);
+  assert.deepEqual((await matter({ space: "studio" })).changed.parts.map(row => [row.title, row.stage]), [["Phone", "done"]]);
+
+  // Tet asks from Personal about every Space at once.
+  const all = await read({ everywhere: true });
+  assert.deepEqual([Object.keys(all).sort(), all.cases.map(row => [row.title, !!row.summary, row.parts.total]).sort()],
+    [["cases", "waitsForPerson"], [["Files", true, 3], ["No description", false, 1]]]);
+  await assert.rejects(read({ everywhere: true, space: "studio" }), { status: 400 });
+});
+
 // Catches a plan that waits for the person while the answer to "how do we stand" says that nothing does.
 test("what only the person can move is named", () => {
   const task = (ref, stage, more) => ({ project: "p", ref, uid: ref, title: ref, stage, createdAt: "2026-12-24T10:00:00Z", updatedAt: "2026-12-24T10:00:00Z", together: "", ...more });

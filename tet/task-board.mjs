@@ -64,16 +64,25 @@ function caseOwner(metadata) {
   if (line(owner?.threadId) && line(owner.environmentId)) return { threadId: owner.threadId, environmentId: owner.environmentId };
 }
 
+// What a task with parts says about the whole matter: what works, what comes next and what holds it. Its own key, because
+// `nostreka.now` carries questions and waits. Without a time nobody could tell what changed since.
+function caseSummary(value, updatedAt) {
+  const at = Date.parse(value?.at), said = Object.fromEntries(["works", "next", "holds"].map(key => [key, line(value?.[key])]).filter(([, text]) => text));
+  // An agent can write a time that is still to come, which would hide later changes.
+  if (Number.isFinite(at) && Object.keys(said).length) return { ...said, at: new Date(Math.min(at, Date.parse(updatedAt) || at)).toISOString() };
+}
+
 export function taskState(issue) {
   const metadata = issue.metadata ?? {};
   const { stage, ...said } = now(metadata["nostreka.now"], issue.updated_at);
   const labels = labelsOf(issue);
-  const involve = metadata["nostreka.involve"], owner = caseOwner(metadata);
+  const involve = metadata["nostreka.involve"], owner = caseOwner(metadata), summary = caseSummary(metadata["nostreka.summary"], issue.updated_at);
   return {
     stage: issue.status === "closed" ? "done" : metadata["nostreka.paused"] === true ? "paused" :
       labels.includes("needs-decision") ? "decide" : stage ?? (issue.blocked ? "blocked" : issue.owner ? "assigned" : "ready"),
     ...said,
     ...(owner && { caseOwner: owner.threadId }),
+    ...(summary && { summary }),
     priority: Number.isInteger(issue.priority) ? issue.priority : undefined,
     ...Object.fromEntries(flags.filter(key => metadata["nostreka." + key] === true).map(key => [key, true])),
     involve: involvements.includes(involve) ? involve : undefined,

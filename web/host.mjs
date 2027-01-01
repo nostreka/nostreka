@@ -193,7 +193,7 @@ export function threadNavigation(hosts, primary, catalog, hasHome) {
       const agents = extraAgents?.length
         ? [...liveAgents, ...extraAgents.filter(extra => !liveAgents.some(live => live.threadId === extra.threadId))]
         : liveAgents.length ? liveAgents : undefined;
-      add({ environmentId, threadId: row.id, spaceId, projectId: catalog?.threadProjects?.[key], hiddenHelper: catalog?.hiddenHelpers?.[key], title: row.title, date: row.lastMessageAt,
+      add({ environmentId, threadId: row.id, spaceId, ...(catalog?.threadProjects?.[key] && { projectId: catalog.threadProjects[key] }), hiddenHelper: catalog?.hiddenHelpers?.[key], title: row.title, date: row.lastMessageAt,
         agents, menu: menuOptions(host, row),
         ...activity(row, byId.get(spaceId)),
         ...(row.handoff && { handoff: { ...row.handoff, lastError: undefined } }), ...(row.arrived && { arrived: true }),
@@ -209,7 +209,7 @@ export function threadNavigation(hosts, primary, catalog, hasHome) {
     const live = host.threads.get(row.live?.threadId);
     add({ environmentId, originRef: row.ref, liveThreadId: live?.id, title: row.title, date: live?.lastMessageAt ?? row.createdAt,
       ...activity(live, byId.get(row.spaceId)),
-      unread: live?.unread, notices: live?.notices, spaceId: row.spaceId, projectId: row.projectId, archived: true });
+      unread: live?.unread, notices: live?.notices, spaceId: row.spaceId, ...(row.projectId && { projectId: row.projectId }), archived: true });
   }
   return { environments, threads, spaces, home, homeId: home ? primary : undefined, defaultEnvironmentId: primary };
 }

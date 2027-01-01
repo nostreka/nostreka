@@ -348,7 +348,7 @@ export function portalNavigation(executors, homes, names) {
       if (archive) continued.add(archive);
       const move = moves?.get(id);
       add({ ...row, ...(archive && { originRef: archive.ref, title: row.title || archive.title }),
-        hiddenHelper: home.nav.hiddenHelpers?.[id], projectId: projects.get(id),
+        hiddenHelper: home.nav.hiddenHelpers?.[id], ...(projects.get(id) && { projectId: projects.get(id) }),
         // The work host can list a new thread before the home publishes its reservation.
         spaceId: placement.has(id) ? placement.get(id) : home.placed?.get(id) ?? "personal",
         ...(move?.elsewhere && { unplaced: true }) }, lost(move));
@@ -357,7 +357,7 @@ export function portalNavigation(executors, homes, names) {
   // Imported history is opened through the home, independently of live host grants.
   for (const row of history) {
     if (!["chatgpt", "backup"].includes(row.ref?.source) || row.isDocument || continued.has(row)) continue;
-    add({ environmentId: homeId, originRef: row.ref, title: row.title, date: row.createdAt, spaceId: row.spaceId, projectId: row.projectId, archived: true },
+    add({ environmentId: homeId, originRef: row.ref, title: row.title, date: row.createdAt, spaceId: row.spaceId, ...(row.projectId && { projectId: row.projectId }), archived: true },
       !!row.live && lost(moves?.get(key(row.live))));
   }
   return { environments, threads, home: !!home, homeId, fileDeliveryVersion: home?.nav.fileDeliveryVersion, fileSearchVersion: home?.nav.fileSearchVersion, projectsVersion: home?.nav.projectsVersion, contact, split: home?.route.host, unread, notices,

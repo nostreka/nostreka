@@ -257,7 +257,10 @@ async function builtin(bank, scope, secrets, deps) {
   // Private to this operation. A built-in can supply card details without putting them in MCP results.
   const card = {};
   const ctx = {
-    card,
+    card, savedAttachment: deps.savedAttachment,
+    ...(bank.kind === "mail" && deps.mailFiles && {
+      saveMailAttachment: file => deps.saveAttachment(file, scope),
+    }),
     secret(field) {
       if (typeof field !== "string" || !field.endsWith("Env")) return undefined;
       let value = secret(bank, field);
@@ -301,7 +304,8 @@ async function builtin(bank, scope, secrets, deps) {
 
 async function session(bank, signal, deps, work) {
   signal?.throwIfAborted();
-  const deadline = AbortSignal.timeout(TIMEOUT_MS);
+  const timeout = deps.saveAttachment ? 120_000 : TIMEOUT_MS;
+  const deadline = AbortSignal.timeout(timeout);
   const stop = new AbortController();
   const scope = AbortSignal.any([deadline, stop.signal, ...(signal ? [signal] : [])]);
   const secrets = new Set();
@@ -312,7 +316,7 @@ async function session(bank, signal, deps, work) {
   // elicitation request, so the SDK refuses it and the call fails.
   const client = bank.module ? new Client(info) : new RemoteClient(info, { versionNegotiation: { mode: "auto" },
     capabilities: { elicitation: { form: {} } }, inputRequired: { autoFulfill: false }, listMaxPages: MAX_TOOL_PAGES });
-  const options = { signal: scope, timeout: TIMEOUT_MS };
+  const options = { signal: scope, timeout };
   let opened, listed = [];
   try {
     opened = bank.module ? await builtin(bank, scope, secrets, deps) : remote(bank, scope, stop, secrets, deps);
@@ -592,7 +596,7 @@ function matches(query, ...texts) {
   return query.toLowerCase().split(/\s+/).filter(Boolean).every(word => haystack.includes(word));
 }
 
-export function createIntegrations(config = [], { db, builtins = registry, now = Date.now, store, createOAuth = defaultOAuth,
+export function createIntegrations(config = [], { db, builtins = registry, now = Date.now, store, mailFiles, createOAuth = defaultOAuth,
   changed = () => {}, seesPersonal = () => false, fetch: request = (...args) => fetch(...args),
   timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone } = {}) {
   if (!Array.isArray(config)) fail(400, "Integrations must be a list.");
@@ -617,7 +621,7 @@ export function createIntegrations(config = [], { db, builtins = registry, now =
 
   const locks = new Map();
   const deps = {
-    now, timeZone, request,
+    now, timeZone, request, mailFiles,
     // Runs fn alone among the operations of one integration that lock the same name, for example a refresh with a
     // rotating grant. The home is one process. The lock is held until fn settles, even if its caller is aborted and
     // stops waiting. A caller aborted while queued leaves the queue.
@@ -699,6 +703,35 @@ export function createIntegrations(config = [], { db, builtins = registry, now =
     const bank = banks.find(bank => bank.id === id);
     if (!bank || !serves(bank, spaceId)) fail(404, "This integration is unavailable here.");
     return bank;
+  }
+
+  // Bind the destination to this invocation, never to the model's next call. A revoked
+  // account or Space must stop a transfer even after the mail server has sent its last byte.
+  function attachmentCall(bank, spaceId, tool, json) {
+    if (!mailFiles || bank.kind !== "mail") return deps;
+    // JMAP can reuse a blob ID for differently named parts in one message.
+    const revision = revisionOf(bank);
+    const source = (id, blobId, name) => hex([bank.id, revision, id, blobId, name]);
+    if (tool === "read_mail") return { ...deps, savedAttachment(id, blobId, name) {
+      const current = stillCurrent(bank, deps);
+      if (serves(current, spaceId)) return mailFiles.saved(spaceId, source(id, blobId, name));
+    } };
+    if (tool !== "save_mail_attachment") return deps;
+    const { projectId, name, id, blobId, ...extra } = JSON.parse(json);
+    if (Object.keys(extra).length || ![projectId, name, id, blobId].every(value => typeof value === "string" && value.trim()))
+      fail(400, "Choose one attachment from read_mail and a project in this Space.");
+    function check() {
+      const current = stillCurrent(bank, deps);
+      if (!serves(current, spaceId) || revisionOf(current) !== revision) fail(403, "Mail access changed.");
+      preset(current, "read_mail", "read");
+      preset(current, tool, "act");
+      return mailFiles.project(spaceId, projectId);
+    }
+    const projectName = check().name;
+    return { ...deps, projectName, saveAttachment(file, signal) {
+      return mailFiles.save({ ...file, spaceId, projectId, source: source(id, blobId, name),
+        check() { signal.throwIfAborted(); check(); } });
+    } };
   }
 
   // Refuses from the configuration alone before connecting.
@@ -833,7 +866,8 @@ export function createIntegrations(config = [], { db, builtins = registry, now =
     preset(bank, tool, use);
     const json = argument(args);
     let sending;
-    const result = await session(bank, signal, deps, async ({ tools, call, hide, card }) => {
+    const operation = attachmentCall(bank, spaceId, tool, json);
+    const result = await session(bank, signal, operation, async ({ tools, call, hide, card }) => {
       const found = offered(await tools(), tool);
       if (!found) fail(403, "The integration does not offer this tool.");
       const latest = stillCurrent(bank, deps);
@@ -857,7 +891,8 @@ export function createIntegrations(config = [], { db, builtins = registry, now =
             draft: { id, receivedAt, subject, recipients: recipientsOf(card.draft), card: hide(card.draft) } };
           return;
         }
-        return propose(latest, spaceId, found, json, origin, hide);
+        return propose(latest, spaceId, found, json, origin, hide,
+          operation.projectName ? { card: { projectName: operation.projectName } } : undefined);
       }
       const result = await call(tool, JSON.parse(json));
       // Only Nostreka's own servers may say what kind of failure it was.
@@ -895,7 +930,7 @@ export function createIntegrations(config = [], { db, builtins = registry, now =
     const bank = banks.find(bank => bank.id === integration);
     if (!bank || !serves(bank, spaceId) || actionDigest(bank, tool, args) !== digest) fail(409, stale);
     preset(bank, tool, use);
-    return session(bank, signal, deps, async ({ tools, call, hide }) => {
+    return session(bank, signal, attachmentCall(bank, spaceId, tool, args), async ({ tools, call, hide }) => {
       const found = offered(await tools(), tool);
       if (!found) fail(403, "The integration no longer offers this tool.");
       signal?.throwIfAborted();

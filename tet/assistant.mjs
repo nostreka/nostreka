@@ -79,7 +79,7 @@ function diffById(prev = [], next = []) {
   return { ...(added.length && { added }), ...(changed.length && { changed }), ...(removed.length && { removed }) };
 }
 
-export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers, catalog, conversation, memory, work, config, quietHours = config.quietHours, setQuietHours, changed, call, control, tasks = null, questionReasons, homeDir = null, builtins }) {
+export function createAssistant(db, { mailFiles, home, hosts, readers = hosts, lib, helpers, catalog, conversation, memory, work, config, quietHours = config.quietHours, setQuietHours, changed, call, control, tasks = null, questionReasons, homeDir = null, builtins }) {
   const sql = db.createTagStore();
   const now = config.now ?? Date.now;
   const sessionIdleMs = config.sessionIdleMs ?? DEFAULT_SESSION_IDLE_MS;
@@ -99,7 +99,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
     : null;
   gitSources?.start();
   const timeZone = config.timeZone ?? config.quietHours?.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
-  const integrations = createIntegrations(config.integrations, { db, now, timeZone, changed, ...(builtins && { builtins }),
+  const integrations = createIntegrations(config.integrations, { db, mailFiles, now, timeZone, changed, ...(builtins && { builtins }),
     seesPersonal(id) {
       const spaces = lib.spaces(), space = spaces.find(row => row.id === id), personal = spaces.find(row => row.id === "personal");
       return !!space && !!personal && sees(space, personal);

@@ -64,6 +64,13 @@ export function createLibraryTrash(db, { lib, onStorage }) {
     return { deleted: true };
   }
 
+  async function removeUnused(hostId, rootId, sha256) {
+    const needed = sql.get`SELECT 1 FROM lib_revisions WHERE data->>'sha256'=${sha256} AND data->>'$.stored.hostId'=${hostId} AND data->>'$.stored.rootId'=${rootId}
+      UNION ALL SELECT 1 FROM lib_deliveries WHERE state='pending' AND hostId=${hostId} AND rootId=${rootId}
+        AND CASE WHEN state='pending' THEN input->>'sha256' END=${sha256} LIMIT 1`;
+    if (!needed) await onStorage(hostId, client => client.libraryRemove(rootId, sha256));
+  }
+
   // Content goes once no version, also one in the trash, and no waiting delivery needs it. The storage host checks its
   // own uploads as well, because a new one can arrive in between.
   async function sweep() {
@@ -72,10 +79,7 @@ export function createLibraryTrash(db, { lib, onStorage }) {
         const rows = sql.all`SELECT uploadId, hostId, rootId, input->>'sha256' sha256 FROM lib_deliveries WHERE itemId=${id}`;
         for (const { uploadId, hostId } of rows) await onStorage(hostId, client => client.libraryForget(uploadId));
         for (const { hostId, rootId, sha256 } of rows) {
-          const needed = sql.get`SELECT 1 FROM lib_revisions WHERE data->>'sha256'=${sha256} AND data->>'$.stored.hostId'=${hostId} AND data->>'$.stored.rootId'=${rootId}
-            UNION ALL SELECT 1 FROM lib_deliveries WHERE state='pending' AND hostId=${hostId} AND rootId=${rootId}
-              AND CASE WHEN state='pending' THEN input->>'sha256' END=${sha256} LIMIT 1`;
-          if (!needed) await onStorage(hostId, client => client.libraryRemove(rootId, sha256));
+          await removeUnused(hostId, rootId, sha256);
         }
         sql.run`UPDATE lib_deleted_items SET state='purged' WHERE id=${id}`;
       } catch { /* The storage host is away or needs an update. The next deletion or start tries again. */ }
@@ -156,5 +160,5 @@ export function createLibraryTrash(db, { lib, onStorage }) {
     });
   }
 
-  return { find, discard, remove, list, restore, purge, sweep, used, threadFiles, deleteThreadFiles };
+  return { find, discard, remove, list, restore, purge, sweep, removeUnused, used, threadFiles, deleteThreadFiles };
 }

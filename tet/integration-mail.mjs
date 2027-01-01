@@ -52,10 +52,23 @@ const tools = {
   flag_mail: ["act", "Set or clear a message's flagged and seen marks.",
     { id, flagged: z.boolean().optional(), seen: z.boolean().optional() }],
 };
-function register(tool, handlers) {
+const ATTACHMENT_LIMIT = 25 * 1024 * 1024;
+const attachmentName = part => part.name || "attachment";
+const attachmentInput = { id, blobId: z.string().min(1).max(500), name: z.string().min(1), projectId: z.string().min(1).max(255) };
+
+// attachment(source, id, matches) downloads the one attachment of a message that matches.
+function register(tool, ctx, handlers, attachment) {
   for (const [name, [access, description, inputSchema]] of Object.entries(tools)) {
     tool(name, access, description, inputSchema, handlers[name]);
   }
+  if (!ctx.saveMailAttachment) return;
+  tool("save_mail_attachment", "confirm", "Save one attachment, up to 25 MiB, as an independent copy in this Space. Use projectId from list_spaces. " +
+    "Copy id, blobId and name from read_mail. Use \"attachment\" when the name is null.", attachmentInput,
+  async (source, { id, blobId, name }) => {
+    const { type, bytes } = await attachment(source, id,
+      item => item.blobId === blobId && attachmentName(item) === name);
+    return ctx.saveMailAttachment({ id, blobId, name, type, bytes });
+  });
 }
 
 // A role names a special mailbox. Otherwise the name or full path must match exactly one mailbox.
@@ -167,6 +180,10 @@ function screen(list) {
 function read(email, ctx) {
   if (!email) return { message: null, withheld: 0 };
   const data = message(email, true);
+  if (ctx.savedAttachment) for (const part of data.attachments) {
+    const saved = ctx.savedAttachment(email.id, part.blobId, attachmentName(part));
+    if (saved) part.fileRef = saved;
+  }
   if (ctx.card && data.draftVersion && !data.withheld?.includes("incomplete message")) {
     const { from, to, cc, bcc, subject, attachments = [] } = email;
     const html = email.htmlBody?.map(part => email.bodyValues?.[part.partId]?.value).join("\n\n");
@@ -212,7 +229,7 @@ function jmapServer(config, ctx) {
     return { email, state };
   }
 
-  register(tool, {
+  register(tool, ctx, {
     async search_mail(call, { text, offset }) {
       const { ids, total } = await call("Email/query", { filter: text ? { text } : {},
         sort: [{ property: "receivedAt", isAscending: false }], position: offset, limit: 10, calculateTotal: true });
@@ -305,6 +322,13 @@ function jmapServer(config, ctx) {
       if (!Object.hasOwn(result.updated ?? {}, id)) throw new JmapError("Could not flag the message.");
       return { id, ...flags };
     },
+  }, async (call, id, matches) => {
+    const { list } = await call("Email/get", { ids: [id], properties: ["id", "attachments"] });
+    const found = list.find(email => email.id === id)?.attachments?.find(matches);
+    if (!found) throw new JmapError("Attachment not found. Read the message again.");
+    if (!Number.isSafeInteger(found.size) || found.size < 0) throw new JmapError("The attachment has no known size.");
+    if (found.size > ATTACHMENT_LIMIT) throw new JmapError("The attachment is too large.");
+    return { type: found.type, bytes: await call.download(found.blobId, found.size) };
   });
   feed("Email", async (call, ids) => {
     return screen((await get(call, ids)).list.filter(email => !email.keywords?.$draft));
@@ -329,7 +353,7 @@ function imapServer(config, ctx, libs) {
     return email;
   }
 
-  register(tool, {
+  register(tool, ctx, {
     async search_mail(mail, { text, offset }) {
       const { emails, total } = await mail.page(text ? { text } : { all: true }, offset);
       const { items, withheld } = screen(emails);
@@ -415,7 +439,7 @@ function imapServer(config, ctx, libs) {
         .map(([name, on]) => [name === "flagged" ? "\\Flagged" : "\\Seen", on])));
       return { id, ...flags };
     },
-  });
+  }, (mail, id, matches) => mail.attachment(id, matches, ATTACHMENT_LIMIT));
   feed(emails => {
     return screen(emails.filter(email => !email.keywords?.$draft));
   });

@@ -138,7 +138,7 @@ export function createFileHistory(db, { lib }) {
   }
 
   function add(spaceId, { name, mime, size, sha256, stored, ...rest }, operationId, uploadId = randomBytes(32).toString("base64url")) {
-    const { id, revisionId, version, createdAt } = lib.deliver(spaceId, { ...rest, name, mime, sha256, size, version: nextVersion(rest.id), stored });
+    const { id, revisionId, version, createdAt } = lib.deliver(spaceId, { ...rest, name, mime, sha256, size, version: rest.id ? nextVersion(rest.id) : 1, stored });
     sql.run`INSERT INTO lib_deliveries(key, uploadId, digest, input, spaceId, hostId, rootId, state, itemId, revisionId, version, createdAt)
       VALUES (${JSON.stringify(["", operationId])}, ${uploadId}, '', ${JSON.stringify({ name, mime, size, sha256 })}, ${spaceId}, ${stored.hostId}, ${stored.rootId},
         'confirmed', ${id}, ${revisionId}, ${version}, ${createdAt})`;
@@ -203,5 +203,5 @@ export function createFileHistory(db, { lib }) {
     };
   }
 
-  return { list, separate, merge, choose, restore, undo, nextVersion, addCopy, copied };
+  return { list, separate, merge, choose, restore, undo, nextVersion, add, addCopy, copied };
 }

@@ -7,7 +7,7 @@ import { createFileCopies } from "./file-copies.mjs";
 import { createFileHistory } from "./file-history.mjs";
 import { EMPTY_SHA256 } from "./library-files.mjs";
 import { createLibraryTrash } from "./library-trash.mjs";
-import { MAX_INLINE_READ_BYTES } from "./space-files.mjs";
+import { MAX_INLINE_READ_BYTES, sanitizeFileName } from "./space-files.mjs";
 
 const MAX_CHUNK_BYTES = 4 * 1024 * 1024;
 // The name an earlier Seszat gave every page whose title its version index did not have.
@@ -365,9 +365,72 @@ export function createDeliveries(db, { rootId, lib, storage, resolve, rootOf = (
     }
   }
 
+  function project(spaceId, projectId) {
+    const row = lib.space(projectId);
+    if (row.archived || row.parentId !== spaceId) fail(403, "Choose an active project in this Space.");
+    return row;
+  }
+
+  // A saved copy has its own rights. Keep an opaque match to the authorized source,
+  // never a mailbox address, subject, message body or a reusable download link.
+  async function saveMail({ spaceId, projectId, source, check, name, type, bytes }) {
+    const sha256 = createHash("sha256").update(bytes).digest("hex");
+    const operationId = "mail-" + createHash("sha256").update(JSON.stringify([spaceId, source, sha256])).digest("hex");
+    const key = JSON.stringify(["", operationId]);
+    const { storageHostId: hostId } = lib.spaceFiles.effectiveBinding(lib.space(spaceId));
+    const uploadId = randomBytes(32).toString("base64url");
+    const size = bytes.length;
+    const clean = sanitizeFileName(name);
+    const mime = /^[\w.+-]+\/[\w.+-]+$/.test(type) ? type : "application/octet-stream";
+    function link(row) {
+      check();
+      project(spaceId, projectId);
+      const entry = lib.item(spaceId, row.itemId, row.revisionId);
+      if (entry.spaceId !== spaceId) fail(403, "The saved file moved.");
+      lib.addProjectItem(projectId, entry.id, operationId);
+      return { name: entry.name, ...lib.reference(entry), projectId };
+    }
+    const previous = find(key);
+    if (previous) {
+      const result = lib.atomic(() => link(previous));
+      changed?.();
+      return result;
+    }
+    let keep = false;
+    try {
+      check();
+      await onStorage(hostId, client => client.libraryExpect({ rootId, uploadId, sha256, size }));
+      for (let offset = 0; offset < size; offset += MAX_CHUNK_BYTES) {
+        check();
+        await onStorage(hostId, client => client.libraryChunk(uploadId, offset, bytes.subarray(offset, offset + MAX_CHUNK_BYTES)));
+      }
+      check();
+      if (!(await onStorage(hostId, client => client.libraryStore(uploadId))).stored) fail(503, "Incomplete upload.");
+      const result = lib.atomic(() => {
+        if (!find(key)) {
+          history.add(spaceId, { name: clean, mime, size, sha256,
+            stored: { hostId, rootId }, saveKey: "mail:" + source }, operationId, uploadId);
+        }
+        return link(find(key));
+      });
+      keep = find(key).uploadId === uploadId;
+      changed?.();
+      return result;
+    } finally {
+      if (!keep) {
+        await onStorage(hostId, client => client.libraryForget(uploadId)).catch(() => {});
+        await trash.removeUnused(hostId, rootId, sha256).catch(() => {});
+      }
+    }
+  }
+
   const operations = { reuse, begin, chunk, commit, describe, cancel, read, readChunk };
   return {
-    bytes, savedChunk, trash, history, copies,
+    bytes, savedChunk, trash, history, copies, mailFiles: { project, save: saveMail,
+      saved(spaceId, source) {
+        const row = sql.get`SELECT id, revisionId FROM lib_revisions WHERE spaceId=${spaceId} AND saveKey=${"mail:" + source}`;
+        if (row) return lib.reference(lib.item(spaceId, row.id, row.revisionId)).fileRef;
+      } },
     sweep: () => Promise.all([sweep(), trash.sweep()]),
     // Refresh a worker receipt after Tet cached its report while the upload was still pending.
     receipt(worker, spaceId, file) {

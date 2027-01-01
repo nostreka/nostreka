@@ -171,7 +171,9 @@ ntsk --project <project> meta set <ref> nostreka.now --json-value \
   differently, or one that is hard to reverse or departs from their words,
   record it with the reason in `nostreka.decisions` so it stays visible in
   the daily report even if `nostreka.now` changes later the same day.
-  Preserve existing entries when adding another:
+  Technical choices, such as how something is built, tested, stored,
+  retried or limited, stay in a comment. So does a detail that follows from
+  what the person asked for. Preserve existing entries when adding another:
 
   ```sh
   ntsk --project <project> meta set <ref> nostreka.decisions --json-value \
@@ -327,8 +329,9 @@ person. Change them only when they ask for it.
   person handed it over and trusts you to handle it without them. The nearest
   `trust` or `together` counts, and a `decide` on a part below `trust` keeps
   the questions of that part. See the work through as well as you can, decide
-  yourself what you would otherwise ask, and record choices the person might
-  want to change, with the reason, in `nostreka.decisions`.
+  yourself what you would otherwise ask. Record a choice they will notice
+  within a week and might want otherwise, with the reason, in
+  `nostreka.decisions`. Technical choices stay in a comment.
   Check the result and close the ticket yourself, unless its own
   `nostreka.involve` is `accept`. It is no order to close the ticket
   unfinished, and no consent to spend money, delete the only copy of data,

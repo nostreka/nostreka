@@ -26,6 +26,7 @@ import {
   moveThread,
   projectFor,
   ensureClient,
+  finishReturn,
   startHost,
   protectLocal,
   readLocal,
@@ -132,8 +133,8 @@ function remember(tab, view) {
   if (!Object.hasOwn(view, "account")) view.account = hostFor(view.environmentId)?.account;
   if (view.sealedDocument && (!view.fileTab || [...windows].some(win =>
     tabs(win).some(other => other !== tab && viewFor(other)?.fileTab === view.fileTab)))) view.fileTab = uuid();
-  if (view.threadId) ownerOf(view)?.returnedThreads?.delete(view.threadId);
   views.set(tab, view);
+  if (view.threadId) finishReturn(ownerOf(view), view.threadId);
   tab.setAttribute("nostreka-view", "true");
   tab.toggleAttribute("nostreka-tet", view.mode === "tet");
   if (view.screen) hideScreen(tab);
@@ -2750,7 +2751,7 @@ function showWork(owner, thread) {
         restore(tab, owner);
       }
       if (ownerOf(view) === owner && (view.threadId === thread.id || view.sending === thread.id)) {
-        owner.returnedThreads?.delete(thread.id);
+        finishReturn(owner, thread.id);
         return;
       }
     }

@@ -48,8 +48,9 @@ function sidebar(restored = new Promise(() => {})) {
   const host = { ...context, setTimeout, clearTimeout, remotes, managed: false, documents: () => ({}), notify() {},
     callbacks: { signedOut: () => !!context.signedOut, keptOperators: () => context.sync.keptOperators, ...api, connected: layout, refreshAvailability: layout, catalog() { context.hostRoutes = host.hostRoutes; layout(); } },
     loaded: true, usingConnect: false, verified: null, selectedHome: null, broker() {} };
-  const { receive, connectRoutes } = runInNewContext(chrome("Host").match(/^async function connectRoutes\([\s\S]*?^function receive\([\s\S]*?^}/m)[0] +
-    "\n({ receive, connectRoutes })", host);
+  const { receive, connectRoutes, finishReturn } = runInNewContext(chrome("Host").match(/^async function connectRoutes\([\s\S]*?^function receive\([\s\S]*?^}/m)[0] +
+    "\n({ receive, connectRoutes, finishReturn })", host);
+  context.finishReturn = finishReturn;
   const { threadRows, updateOffline } = runInNewContext(chrome("Conversations") + "\n({ threadRows, updateOffline })", { groupOpenThreads });
   const tabs = [];
   const win = { gZenWorkspaces: { allStoredTabs: tabs }, gBrowser: { _setTabLabel(tab, label) { tab.label = label; },
@@ -829,8 +830,11 @@ test("a helper never creates a browser tab while the work host is confirming its
   assert.deepEqual(opened.map(tab => api.viewFor(tab).threadId), []);
 });
 
-function scheduledThread() {
-  const { owner, parent, catalog, receive, add, context, callbacks, api, event } = sidebar();
+// Passing the preferences of an earlier run restarts the browser without its tabs.
+function scheduledThread(saved = [], account = "user") {
+  const { owner, parent, catalog, receive, add, context, prefs, callbacks, api, event } = sidebar();
+  for (const [name, value] of saved) prefs.set(name, value);
+  owner.account = account;
   Object.assign(context, { updateBrowserAccess() {}, endBrowserAccess() {}, browserConnected() {}, retryPromptLinks() {} });
   Object.assign(owner, { files: [], byFile: new Map(), byVersion: new Map() });
   callbacks.connected = api.connected;
@@ -843,7 +847,7 @@ function scheduledThread() {
   const place = () => { catalog.threadSpaces[JSON.stringify([owner.environmentId, "check"])] = "personal"; };
   const send = (event, row) => receive({ event, environmentId: owner.environmentId, projects: [],
     removed: row ? [] : ["check"], threads: row ? [{ id: "check", title: "Check", ...row }] : [] });
-  return { api, add, context, event, opened, place, send };
+  return { api, add, context, event, opened, place, prefs, send };
 }
 
 test("a scheduled thread opens when its agent brings it back even at the end of a run", () => {
@@ -907,6 +911,88 @@ test("a pending return expires when the job ends, disappears or goes back into t
     send("delta", { scheduledInBackground: false });
     send("delta", row);
     send("snapshot", {});
+    place();
+    api.refreshWork();
+    assert.equal(opened.length, 0);
+  }
+});
+
+for (const [name, saved] of [["missing", undefined], ["settled", { scheduledInBackground: false, settledAt: 1 }]]) {
+  test(`a return missed while the saved job was ${name} opens once, also after a restart`, () => {
+    const returned = { scheduledInBackground: false, backgroundReturnId: "first" };
+    const { api, event, opened, place, prefs, send } = scheduledThread();
+    event("disconnected");
+    send("saved", saved);
+    send("snapshot", returned);
+    assert.equal(opened.length, 0);
+    // Nothing was shown yet, so a restart before the placement keeps the return.
+    const early = scheduledThread(prefs);
+    early.place();
+    early.send("snapshot", returned);
+    assert.equal(early.opened.length, 1);
+
+    place();
+    api.refreshWork();
+    assert.deepEqual(opened.map(tab => api.viewFor(tab).threadId), ["check"]);
+    opened[0].closing = true;
+    event("disconnected");
+    send("snapshot", returned);
+    send("delta", { ...returned, title: "Renamed" });
+    assert.equal(opened.length, 1);
+
+    const restarted = scheduledThread(prefs);
+    restarted.place();
+    restarted.event("disconnected");
+    restarted.send("saved", saved);
+    restarted.send("snapshot", returned);
+    restarted.api.refreshWork();
+    assert.equal(restarted.opened.length, 0);
+    restarted.send("snapshot", { ...returned, backgroundReturnId: "second" });
+    assert.equal(restarted.opened.length, 1);
+
+    const other = scheduledThread(prefs, "other");
+    other.place();
+    other.send("snapshot", returned);
+    assert.equal(other.opened.length, 1);
+  });
+}
+
+test("an ordinary, settled or background job without a return stays closed in a new snapshot", () => {
+  for (const row of [{ scheduledInBackground: false }, { scheduledInBackground: false, settledAt: 1 },
+    { scheduledInBackground: false, archivedAt: 1 }, { scheduledInBackground: true }]) {
+    const { opened, place, send } = scheduledThread();
+    place();
+    send("snapshot", row);
+    assert.equal(opened.length, 0);
+  }
+});
+
+test("a tab that is already open handles the return for later restarts", () => {
+  const returned = { scheduledInBackground: false, backgroundReturnId: "first" };
+  const { add, opened, place, prefs, send } = scheduledThread();
+  place();
+  add({ threadId: "check" });
+  send("snapshot", returned);
+  assert.equal(opened.length, 0);
+  const restarted = scheduledThread(prefs);
+  restarted.place();
+  restarted.send("snapshot", returned);
+  assert.equal(restarted.opened.length, 0);
+});
+
+test("a later live return opens again, and settling or removal drops one that was never shown", () => {
+  const { opened, place, send } = scheduledThread();
+  place();
+  for (const [index, backgroundReturnId] of ["first", "second"].entries()) {
+    send("delta", { scheduledInBackground: true });
+    send("delta", { scheduledInBackground: false, backgroundReturnId });
+    assert.equal(opened.length, index + 1);
+    opened[index].closing = true;
+  }
+  for (const row of [{ settledAt: 1 }, { archivedAt: 1 }, undefined, { scheduledInBackground: true }, { scheduledInBackground: false }]) {
+    const { api, opened, place, send } = scheduledThread();
+    send("snapshot", { scheduledInBackground: false, backgroundReturnId: "first" });
+    send("delta", row);
     place();
     api.refreshWork();
     assert.equal(opened.length, 0);

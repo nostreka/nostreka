@@ -147,6 +147,7 @@ export function summary(thread, host, workState) {
     (thread.status === "failed" && time(thread.latestRunCompletedAt) > time(personal?.snoozedAt));
   return { id, title, createdBy, updatedAt, createdAt, projectId, worktreePath, latestRunId, activeRunId,
     scheduledInBackground: thread.background === true,
+    backgroundReturnId: thread.backgroundReturnId,
     workspaceRoot: thread.workspaceRoot, branch: thread.branch,
     pullRequests: !viewer(host) && !thread.ownerSubject && !thread.applicationAgent
       ? linkedRequests(thread, host.threads.get(id)?.pullRequests) : undefined,

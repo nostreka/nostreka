@@ -374,6 +374,8 @@ export async function removeHost(owner) {
   await saveRemotes(Array.from(remotes.values()).filter((h) => h !== owner));
   if (owner === defaultHost()) Services.prefs.clearUserPref(defaultKey);
   await forget(owner);
+  // Pairing the same host again also goes through forget(), and must not reopen its handled returns.
+  Services.prefs.deleteBranch(returnPrefs(owner));
   notify();
 }
 
@@ -630,13 +632,32 @@ export function switchAddon(routeId, name, enabled) {
   return manageHost(routeId, panel => panel.request("addons.set", { name, enabled }));
 }
 
+const returnPrefs = ({ account, environmentId }) =>
+  "nostreka.handledReturn." + encodeURIComponent(JSON.stringify([account, environmentId])) + ":";
+
 // A return can outlive the run and arrive before Tet knows the thread's Space.
+// An older host sends no return ID, so there only a change seen live counts.
 function trackReturn(owner, thread) {
+  const returned = owner.returnedThreads ??= new Map();
+  const id = thread.backgroundReturnId;
   if (thread.scheduledInBackground || thread.settledAt || thread.archivedAt) {
-    owner.returnedThreads?.delete(thread.id);
+    returned.delete(thread.id);
+  } else if (id) {
+    const handled = Services.prefs.getStringPref(returnPrefs(owner) + encodeURIComponent(thread.id), "");
+    if (handled === id) returned.delete(thread.id);
+    else returned.set(thread.id, id);
   } else if (thread.scheduledInBackground === false && owner.threads.get(thread.id)?.scheduledInBackground) {
-    (owner.returnedThreads ??= new Set()).add(thread.id);
+    returned.set(thread.id, undefined);
+  } else if (returned.get(thread.id)) {
+    returned.delete(thread.id);
   }
+}
+
+// The thread has a tab. Closing that tab must not bring the same return back, even after a restart.
+export function finishReturn(owner, threadId) {
+  const id = owner?.returnedThreads?.get(threadId);
+  if (id) Services.prefs.setStringPref(returnPrefs(owner) + encodeURIComponent(threadId), id);
+  owner?.returnedThreads?.delete(threadId);
 }
 
 function replaceThreads(owner, rows) {
@@ -645,7 +666,7 @@ function replaceThreads(owner, rows) {
     trackReturn(owner, thread);
     threads.set(thread.id, thread);
   }
-  for (const id of owner.returnedThreads ?? []) if (!threads.has(id)) owner.returnedThreads.delete(id);
+  for (const id of owner.returnedThreads?.keys() ?? []) if (!threads.has(id)) owner.returnedThreads.delete(id);
   owner.threads = threads;
 }
 

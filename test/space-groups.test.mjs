@@ -102,6 +102,13 @@ test("counts what waits in each Space", () => {
   { studio: 3, old: 1 });
 });
 
+test("a finished schedule carries its return through the first desktop snapshot", () => {
+  const host = { environmentId: "h", projects: [], threads: new Map() };
+  const thread = { id: "job", title: "Morning check", status: "completed", background: false };
+  assert.equal(summary(thread, host).backgroundReturnId, undefined);
+  assert.equal(summary({ ...thread, backgroundReturnId: "return-1" }, host).backgroundReturnId, "return-1");
+});
+
 test("a background schedule stays searchable without appearing in thread or project lists until it returns", () => {
   const host = { environmentId: "h", projects: [], threads: new Map() };
   const spaces = [{ id: "s" }, { id: "p", parentId: "s" }];

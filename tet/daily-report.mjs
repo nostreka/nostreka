@@ -151,7 +151,9 @@ Ask of each record: what could the person do about this now, or what might they 
 - An agent chose something the person or the people they live with will notice within a week in daily use and might want otherwise. An entry in \`decisions\` is only a claim of that, so judge what it says.
 - Something cannot be undone, or departs from what the person said.
 - Work waits for the person (\`decide\`, \`accept\`), or keeps missing what it waits for, and the person could move it. A planned next check does not make that better. This includes waiting for someone close to them whom they could remind, help or warn about something unexpected on that person's computer.
-- A serious risk to their data, access, money or home is still there in what they use. Look for it in the results of finished work too, where it is easily passed over as a known limit, such as an action that still deletes files for good while the protection is switched off.
+- A serious risk to their data, access, money or home is still there in what they use.
+
+Read every result to its end for one thing first, also when the work is closed and checked: does it say that what the person uses today still loses or deletes their data, or leaves it open to others? That passes even when it is written as a known limit, works "as before", or ends once something is switched on later.
 
 These never pass:
 - Finished work by itself, also when it changed access, settings or a service, or was rolled back and repaired.

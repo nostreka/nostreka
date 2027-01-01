@@ -301,7 +301,7 @@ export function serveStorage(channel, store, {
     // Never allow a duplicate active request ID to overwrite or fail an in-flight entry.
     if (active.has(id)) return;
     if (active.size >= MAX_CONCURRENT_REQUESTS) {
-      await sendJson({ id, ...safeError(fail(429, "Too many concurrent storage requests.")) });
+      await sendJson({ id, status: 429, error: "Too many concurrent storage requests." });
       return;
     }
 

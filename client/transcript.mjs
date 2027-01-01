@@ -14,7 +14,7 @@ import { pageBack, pageLost, pageReply } from "./view/integration.js";
 
 const validId = Schema.is(ChatAttachmentId);
 const validUpload = Schema.is(AgentAttachmentCreateUploadUrlInput);
-const iso = date => typeof date === "string" ? date : date.toJSON();
+export const iso = date => typeof date === "string" ? date : date.toJSON();
 const isMessage = item => item.type === "user_message" || item.type === "assistant_message";
 
 function visibleTool(item) {

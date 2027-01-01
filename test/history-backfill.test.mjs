@@ -35,6 +35,7 @@ registerHooks({
 const { serveStorage, storageClient } = await import("../build/seszat/shared/storage-protocol.mjs");
 const { createStorageStore } = await import("../build/seszat/storage/store.mjs");
 const { createConversations } = await import("../build/seszat/tet/conversations.mjs");
+const { eventTimes } = await import("../build/seszat/tet/backup-read.mjs");
 const { createDeliveries } = await import("../build/seszat/tet/deliveries.mjs");
 const { createHistoryBackfill } = await import("../build/seszat/tet/history-backfill.mjs");
 const { createFileSearch } = await import("../build/seszat/tet/file-search.mjs");
@@ -166,6 +167,7 @@ function world(t, { remoteNas = false, batchSize = 2 } = {}) {
       storage,
       batchSize,
       retryMs: 60_000,
+      eventTimes: async threadId => w.eventTimes?.(threadId),
     });
     const search = createFileSearch(db, { lib: w.lib, storage, deliveries: w.deliveries, readers: new Map() });
     w.search = (query, thread) => search(() => ({ reader: "personal", spaces: [w.lib.space("personal")], visible: () => true }),
@@ -336,6 +338,26 @@ test("excludes backup sources, preserves explicit HTML chains, no name guessing,
   assert.equal(continued.length, 2);
   assert.equal(continued[1].revisionId, revisionId);
   assert.equal(String(await w.deliveries.bytes(continued[0])), "<h1>v3</h1>");
+});
+
+test("imported files have the day of their message, also those imported before, and keep their identity", async t => {
+  const w = world(t);
+  w.lib.importConversation({ source: "chatgpt", environmentId: "export", threadId: "days", title: "Days", messages: [3, 1].map(day => ({
+    id: "m" + day, role: "user", author: "You", createdAt: `2026-10-0${day}T10:00:00Z`, text: "",
+    files: [{ id: "f" + day, name: `day-${day}.pdf`, mime: "application/pdf", base64: b64("day " + day) }],
+  })) });
+  const listed = async () => (await w.search("")).items.map(row => [row.name, row.updatedAt]);
+  const expected = [["day-3.pdf", "2026-10-03T10:00:00.000Z"], ["day-1.pdf", "2026-10-01T10:00:00.000Z"]];
+  await w.backfill.runOnce();
+  assert.deepEqual(await listed(), expected);
+
+  // What the earlier import left: the day it ran.
+  const before = w.deliveredItems();
+  w.db.exec("UPDATE lib_revisions SET data=json_set(data, '$.createdAt', '2027-01-01T11:20:00.000Z')");
+  w.open();
+  await w.backfill.runOnce();
+  assert.deepEqual(await listed(), expected);
+  assert.deepEqual(w.deliveredItems(), before);
 });
 
 test("archive deliveries find the exact message even when file IDs repeat and forget deleted sources", async t => {
@@ -646,6 +668,81 @@ test("deleting, restoring and purging an imported file applies to its archived m
   await trash.sweep();
   w.open();
   shows(false, true);
+});
+
+test("an older notice image gets the time of its message after a repeated import", async t => {
+  const w = world(t);
+  for (const n of [1, 2]) {
+    w.conversations.storeNotice("personal", "contact-1", "integration/n" + n);
+    w.conversations.storeFile("contact-1", "integration/n" + n, { id: "image-1", name: `cam-${n}.png`, mime: "image/png", base64: b64("img-" + n) });
+  }
+  // The conversation cannot be read yet, as in an import by an earlier version.
+  await w.backfill.runOnce();
+  const before = w.deliveredItems();
+  assert.ok(before.every(row => row.createdAt > "2026-12-31"));
+  const day = "2026-10-03T08:00:00.000Z";
+  let reads = 0;
+  w.eventTimes = threadId => {
+    assert.equal(threadId, "contact-1");
+    reads++;
+    return new Map([["integration/n1", day]]);
+  };
+  w.open();
+  for (let i = 0; i < 2; i++) await w.backfill.runOnce();
+  const after = w.deliveredItems();
+  assert.deepEqual(after, before.map(row => row.name === "cam-1.png" ? { ...row, createdAt: day } : row));
+  assert.equal(reads, 1);
+  w.open();
+  await w.backfill.runOnce();
+  assert.deepEqual(w.deliveredItems(), after);
+
+  // A conversation that stays unreadable is not asked forever.
+  w.eventTimes = () => { reads++; throw new Error("gone"); };
+  w.open();
+  reads = 0;
+  for (let i = 0; i < 5; i++) await w.backfill.runOnce();
+  assert.equal(reads, 3);
+});
+
+test("a job result imported earlier gets the time its run was published", async t => {
+  const w = world(t);
+  const ref = { source: "seszat", environmentId: "laptop", threadId: "worker" };
+  w.lib.assign(ref, "personal");
+  const day = "2026-10-03T08:00:00.000Z";
+  w.db.prepare("INSERT INTO tet_matters(id, spaceId, kind, origin, data, status) VALUES ('m1','personal','job','{}',?,'delivered')")
+    .run(JSON.stringify({ work: { ref }, runs: [{ runId: "run0", delivered: true }, { runId: "run1", delivered: true, publishedAt: Date.parse(day) }] }));
+  for (const run of ["run0", "run1"]) w.conversations.storeFile("contact-1", "matter/m1/" + run, {
+    id: `worker-11111111-2222-3333-4444-55555555555${run.at(-1)}-html`, name: run + ".html", mime: "text/html", publishedHeight: 300, version: 1, base64: b64(run),
+  }, ref);
+  w.eventTimes = () => assert.fail("Only notices need the conversation.");
+  await w.backfill.runOnce();
+  const imported = "2027-01-01T11:20:00.000Z";
+  w.db.prepare("UPDATE lib_revisions SET data=json_set(data, '$.createdAt', ?)").run(imported);
+  const before = w.deliveredItems();
+  assert.equal(before.length, 2);
+  for (let i = 0; i < 2; i++) {
+    w.open();
+    await w.backfill.runOnce();
+    assert.deepEqual(w.deliveredItems(), before.map(row => row.name === "run1.html" ? { ...row, createdAt: day } : row));
+  }
+});
+
+test("the time of a notice is found on an older page of Tet's own conversation only", async t => {
+  const notice = (eventId, createdAt, agentId = "tet") => ({ id: eventId, role: "system", text: "Camera", createdAt, attachments: [], applicationEvent: { agentId, eventId } });
+  const thread = { id: "tet" };
+  const host = { environmentId: "home", ready: true, client: {
+    getState: () => ({ phase: "connected", environmentId: "home", generation: 1 }),
+    getSessionState: () => ({ authenticated: true, scopes: ["orchestration:read"] }), getDescriptor: () => ({ environmentId: "home" }),
+    threads: {
+      getSnapshot: () => ({ projection: { thread, turnItems: [], visibleTurnItems: [], runs: [], messages: [notice("integration/new", "2026-12-02T08:00:00.000Z")] },
+        historyCursor: "older", hasMoreHistory: true }),
+      getHistoryPage: () => ({ items: [], hasMoreHistory: false,
+        messages: [notice("integration/old", new Date("2026-10-03T08:00:00.000Z")), notice("integration/other", "2026-10-01T08:00:00.000Z", "other")] }),
+    } } };
+  assert.deepEqual([...await eventTimes(host, "tet", t.signal)].sort(),
+    [["integration/new", "2026-12-02T08:00:00.000Z"], ["integration/old", "2026-10-03T08:00:00.000Z"]]);
+  thread.ownerSubject = "someone-else";
+  await assert.rejects(eventTimes(host, "tet", t.signal), { status: 403 });
 });
 
 test("deleting, restoring and purging one notice image leaves another notice with the same ID", async t => {

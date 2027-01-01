@@ -106,6 +106,15 @@ export function createDeliveryOutbox({ dir, home, storage, firstRetryMs = FIRST_
     return about({ ...record, result: await home({ op: "commit", threadId, parentThreadId, messageId: record.caller.messageId, historyId: record.caller.historyId, operationId: record.operationId }, signal) });
   }
 
+  // Tells the home when a file from history was sent and what its page is called, once its version is confirmed.
+  async function describe(id, { name, createdAt }, caller, signal) {
+    const record = await find(id, caller);
+    if (record.result?.state !== "confirmed") return about(record);
+    const { threadId = null, parentThreadId = null } = caller ?? {};
+    return about({ ...record, result: await home({ op: "describe", threadId, parentThreadId, messageId: record.caller.messageId,
+      historyId: record.caller.historyId, operationId: record.operationId, name, createdAt }, signal) });
+  }
+
   // Only the conversation that handed a file over sees or steers its delivery.
   const owns = (record, caller) => record.caller.threadId === (caller?.threadId ?? null);
 
@@ -338,7 +347,7 @@ export function createDeliveryOutbox({ dir, home, storage, firstRetryMs = FIRST_
   }
 
   return {
-    support, capture, keep, status, retry, cancel, wake,
+    support, capture, keep, status, describe, retry, cancel, wake,
     // Attachments that the person deleted from the library since, under the IDs they have on this computer.
     async removed(signal) {
       if (!await support(signal)) return [];

@@ -97,7 +97,7 @@ export function createCatalog(lib, hosts, readers = hosts, matterSpace = () => n
     return lib.items(spaceId).map(row => ({
       ...saved(row), ...(projects.has(row.id) && { projectIds: projects.get(row.id) }), versions: history.get(row.id).map(({ revisionId, name, createdAt, version }) =>
         ({ id: revisionId, name, createdAt, ...(version && { version }) })),
-    }));
+    })).sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
   }
 
   async function saveFile(spaceId, { ref, statement, id, baseRevisionId }) {

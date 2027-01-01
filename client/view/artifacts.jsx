@@ -493,7 +493,7 @@ function Canvas({ file, marking, point, mark, cancel, close, links, position, lo
 }
 
 // Which version this is, where it came from and whether it is stored.
-function Facts({ file, files, change, source, lost }) {
+function Facts({ file, files, change, source, lost, about }) {
   const older = olderVersion(file);
   const current = currentVersion(file, files);
   const delivery = lost ? t("This version is no longer available.", "Ta wersja nie jest już dostępna.") : { pending: file.delivery?.reason ? fileNote(file) : t("Saving to Files. Not confirmed yet.", "Zapisywanie w Plikach. Jeszcze bez potwierdzenia."),
@@ -501,8 +501,9 @@ function Facts({ file, files, change, source, lost }) {
     confirmed: t("Saved in Files.", "Zapisano w Plikach.") }[file.fileRef?.delivery];
   const version = older ? t("Older version. There is a newer one.", "Starsza wersja. Jest nowsza.") :
     !lost && versionsOf(file, files).length > 1 && t("Current version.", "Aktualna wersja.");
-  if (!version && !delivery && !source) return;
+  if (!version && !delivery && !source && !about) return;
   return <div className="file-facts row wrap">
+    {about}
     {(version || delivery) && <span role="status">
       {version && <span className={older ? "warning" : ""}>{version}</span>}{version && delivery && " "}
       {delivery && <span className={lost || file.fileRef.delivery === "failed" ? "warning" : ""}>{delivery}</span>}</span>}
@@ -519,7 +520,7 @@ function Facts({ file, files, change, source, lost }) {
 
 // The reader of one exact version. A list of files can use it too, with its own `load` and without the marking props.
 export function Preview({ file, files = [file], change, point, mark, marking = false, setMarking, close, readOnly, links = {}, position,
-  source, load = previewFile, separate = () => openSeparately(file), before, after, inFiles = false,
+  source, load = previewFile, separate = () => openSeparately(file), before, after, about, inFiles = false,
   save = () => downloadVersion(file, load) }) {
   const key = fileKey(file.ref);
   const download = !file.fullSizeBytes || inLibrary(file);
@@ -548,7 +549,7 @@ export function Preview({ file, files = [file], change, point, mark, marking = f
         request("openSpace", { spaceId: file.fileRef.spaceId, show: { tab: "files", file: { id: file.fileRef.itemId, versionId: file.fileRef.revisionId } } })} />}
       {after}
     </div>
-    <Facts file={file} files={files} change={change} source={source} lost={lost} />
+    <Facts file={file} files={files} change={change} source={source} lost={lost} about={about} />
     {position && links.canRead?.(file.ref) &&
       <Versions host={links.host} path={position.path} current={() => links.openCurrent(position, key)} />}
     <div className="stage">

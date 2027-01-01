@@ -20,6 +20,13 @@ creates a new current version. Check the current base first. For conversation
 results follow the host's publication tools. Use `write_document` for a
 folder document, never to duplicate an attachment.
 
+Assigning a conversation to a project only groups its files. A copy that the
+person saved in a folder is a separate file. Changing it leaves the original
+and its messages as they were, and the other way round. When both turn up,
+say which one you read and change only the one the person means. To refer to
+a file, use its internal link. Create a public link only when the person asks
+to share it outside.
+
 ## Choose the folder
 
 For a project's plans, research and decisions, pass the **exact Tasks

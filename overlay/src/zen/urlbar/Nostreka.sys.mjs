@@ -1552,7 +1552,7 @@ async function handle(entry, method, params, current = () => valid(entry)) {
       view.taskSource = task?.source;
       return task;
     }
-    if (method.startsWith("spaceFiles") || ["library", "previewSaved", "savedChunk", "fileSearch", "messageFiles", "fileHistory", "separateFile", "mergeFiles", "chooseFileVersion", "restoreFileVersion", "undoFileCorrection", "deletedFiles", "deleteFile", "restoreFile", "purgeFile", "spaceTasks", "spaceDocuments", "spaceTopics", "editSpaceTopics", "spaceDecisions", "documentDecisions", "projectTasks", "projectDocuments", "resolveTaskProposal", "documentLinks", "citedSource", "taskBoard", "createTask", "changeTasks", "answerTask", "caretaker", "delivery", "frictionReports"].includes(method))
+    if (method.startsWith("spaceFiles") || ["library", "previewSaved", "savedChunk", "fileSearch", "messageFiles", "fileHistory", "separateFile", "mergeFiles", "chooseFileVersion", "restoreFileVersion", "undoFileCorrection", "deletedFiles", "deleteFile", "restoreFile", "purgeFile", "copyFile", "fileCopies", "useFileCopy", "spaceTasks", "spaceDocuments", "spaceTopics", "editSpaceTopics", "spaceDecisions", "documentDecisions", "projectTasks", "projectDocuments", "resolveTaskProposal", "documentLinks", "citedSource", "taskBoard", "createTask", "changeTasks", "answerTask", "caretaker", "delivery", "frictionReports"].includes(method))
       return call(method, params);
     if (method === "openFileSource" && view.mode === "space") {
       const { ref } = params, contact = ref?.source === "tet" || isContactThread(ref, ref?.threadId);

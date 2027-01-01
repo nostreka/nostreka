@@ -16,9 +16,9 @@ export const spaceFileMethods = [...spaceFileReads, "spaceFilesWrite", "spaceFil
   "spaceFilesRemove", "spaceFilesTrash", "spaceFilesDeletePreview", "spaceFilesDeletePermanently",
   "spaceFilesUndoRestore", "spaceFilesUploadStart", "spaceFilesUploadStatus",
   "spaceFilesUploadChunk", "spaceFilesUploadCommit", "spaceFilesUploadAbort"];
-// The history and the trash of files kept from conversations.
+// The history, the trash and the copies of files kept from conversations.
 export const deliveredFileMethods = ["fileHistory", "separateFile", "mergeFiles", "chooseFileVersion", "restoreFileVersion", "undoFileCorrection",
-  "deletedFiles", "deleteFile", "restoreFile", "purgeFile"];
+  "deletedFiles", "deleteFile", "restoreFile", "purgeFile", "copyFile", "fileCopies", "useFileCopy"];
 
 // Only these two operations leave /call. Construct the authenticated route here,
 // never from a caller-supplied URL, and bound each transfer independently.

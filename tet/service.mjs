@@ -2195,7 +2195,7 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
             ...(closed && { closed }), ...(accept && { accept }) }];
         };
         return changedParts({ owner, homeEnvironmentId: contactId, tetOnly: contactOnly, postCheckpoints: true, tetQuestions: true, continuationsFollow: true, fileRefVersion, fileSearchVersion: 1,
-          ...(deliveries && { fileDeliveryVersion: 1, savedChunkVersion: 1 }), ...(projectsEnabled && { projectsVersion: 1 }), spaces, handoffs, assignments, history, files,
+          ...(deliveries && { fileDeliveryVersion: 1, savedChunkVersion: 1, fileCopiesVersion: 1 }), ...(projectsEnabled && { projectsVersion: 1 }), spaces, handoffs, assignments, history, files,
           defaultStorageHostId: lib.spaceFiles?.getDefaultBinding().storageHostId,
           canManageStorage: ownerRequest, guidanceSync: ownerRequest && work.syncOptions()
             ? { ...work.syncOptions(), synced: assistant.hostSyncs() } : undefined,
@@ -2280,6 +2280,12 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
         const op = { separateFile: "separate", mergeFiles: "merge", chooseFileVersion: "choose",
           restoreFileVersion: "restore", undoFileCorrection: "undo" }[method];
         return modified(deliveries.history[op](s, p));
+      }
+      case "copyFile": case "fileCopies": case "useFileCopy": {
+        if (!ownerRequest) fail(403, "Use your own Tet home.");
+        if (!deliveries) fail(503, "Files from conversations are not kept here yet.");
+        if (method === "fileCopies") return deliveries.copies.list(s);
+        return modified(await deliveries.copies[method === "copyFile" ? "copy" : "use"](s, p));
       }
       case "library": return catalog.library(s);
       case "openFile": return catalog.file(s, p.ref);

@@ -12,6 +12,10 @@ const entriesOf = view => view.groups.flatMap(group => group.entries);
 // What a person would expect to go in: everything Tet was sure of.
 export const suggested = view => view.state === "proposed" ? entriesOf(view).filter(row => open(row) && !row.uncertain).map(row => row.key) : [];
 
+// A project made for a review in which everything failed is still there to take back.
+export const canUndo = view => view.state === "done" &&
+  (entriesOf(view).some(row => row.state === "added") || (view.project.isNew && !!view.project.id && !view.project.archived));
+
 export function tally(rows) {
   const threads = rows.filter(row => row.kind === "thread"), files = rows.filter(row => row.kind === "file").length;
   const along = threads.reduce((sum, row) => sum + (row.files ?? 0), 0);
@@ -90,7 +94,14 @@ export function CollectionCard({ id, text, revision, disabled, status }) {
       setFailed(false);
     } catch (error) { if (error.name !== "AbortError") setFailed(true); }
   }
-  useEffect(() => { if (!disabled && (!held.current || (revision && held.current.revision < revision))) void load(); }, [id, revision, disabled]);
+  useEffect(() => {
+    if (disabled) return;
+    if (!held.current || (revision && held.current.revision < revision)) void load();
+    // What Tet may reach can change without a new revision, so coming back to the window reads the card again.
+    const back = () => void load();
+    addEventListener("focus", back);
+    return () => removeEventListener("focus", back);
+  }, [id, revision, disabled]);
   async function act(action, keys) {
     setBusy(true);
     try { show(await request("collection", { id, action, ...(keys && { keys }) })); } finally { setBusy(false); }
@@ -112,7 +123,8 @@ export function CollectionCard({ id, text, revision, disabled, status }) {
       <button className="accent" onClick={e => run(e.currentTarget, load)}>{t("Retry", "Spróbuj ponownie")}</button></div>}
     {done && <p>{of("added").length ? t("In the project now: ", "W projekcie są teraz: ") + tally(of("added")) + "." : t("Nothing was added.", "Nic nie zostało dodane.")}
       {of("failed").length > 0 && " " + t(`Didn’t go in: ${items(of("failed").length)}.`, `Nie weszło: ${items(of("failed").length)}.`)}</p>}
-    {view?.state === "undone" && <p>{t(`Taken back: ${items(of("undone").length)}.`, `Cofnięto: ${items(of("undone").length)}.`)}
+    {view?.state === "undone" && <p>{of("undone").length > 0 ? t(`Taken back: ${items(of("undone").length)}.`, `Cofnięto: ${items(of("undone").length)}.`) :
+      !of("kept").length && t("Nothing was added.", "Nic nie zostało dodane.")}
       {of("kept").length > 0 && " " + t(`Left as they are because they changed since: ${items(of("kept").length)}.`, `Zostało, bo zmieniło się w międzyczasie: ${items(of("kept").length)}.`)}
       {view.project.archived && view.project.isNew && " " + t("The empty project is in the archive.", "Pusty projekt jest w archiwum.")}</p>}
     {view && !closed && view.groups.map((group, index) => <Group key={index} {...{ group, chosen, locked }} unfolded={rows.length <= 6}
@@ -130,7 +142,7 @@ export function CollectionCard({ id, text, revision, disabled, status }) {
     {done && <div className="row wrap">
       {view.project.id && <button className="secondary" disabled={disabled} onClick={e => run(e.currentTarget, () => request("openSpace", { spaceId: view.project.id }))}>{t("Open project", "Otwórz projekt")}</button>}
       {picked.length > 0 && <button className="accent" disabled={locked} onClick={e => run(e.currentTarget, () => act("apply", picked.map(row => row.key)))}>{t("Add ", "Dodaj ") + items(picked.length)}</button>}
-      {of("added").length > 0 && <button className="accent" disabled={locked} onClick={e => run(e.currentTarget, () => act("undo"))}>{t("Undo", "Cofnij")}</button>}
+      {canUndo(view) && <button className="accent" disabled={locked} onClick={e => run(e.currentTarget, () => act("undo"))}>{t("Undo", "Cofnij")}</button>}
     </div>}
     {status}
   </section>;

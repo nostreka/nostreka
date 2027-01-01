@@ -120,6 +120,16 @@ test("a part that changed after the review fails alone, can be repeated, and sin
   assert.deepEqual([less.state, states(less)["szkic.pdf"], states(less)["Oferty na drewno"]], ["done", "undone", "added"]);
 });
 
+test("a new project in which everything failed can still be taken back", async t => {
+  const { lib, files, made, garden, collections, saved, propose } = await shelter(t);
+  const { id } = await propose([{ title: "Szkic", files: [saved(files.sketch, "szkic.pdf")] }]);
+  lib.move(files.sketch.itemId, garden.id, { commit: true });
+  const failed = await collections.apply(id, undefined, signal);
+  assert.deepEqual([states(failed), failed.project.isNew, failed.project.id, failed.project.archived], [{ "szkic.pdf": "failed" }, true, made[0], false]);
+  const back = await collections.undo(id, undefined, signal);
+  assert.deepEqual([back.state, back.project.archived, lib.space(made[0]).archived], ["undone", true, true]);
+});
+
 test("a hidden Space and a conversation Tet leaves alone stay out without a name, and another Space is only named", async t => {
   const { lib, files, hidden, collections, saved, propose } = await shelter(t);
   const review = await propose([{ title: "Wiata", threads: [thread("secret"), thread("quiet"), thread("garden"), thread("missing"), thread("offers"), thread("tet")].map(pick),

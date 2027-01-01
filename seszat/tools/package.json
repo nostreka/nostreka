@@ -2,16 +2,19 @@
   "name": "nostreka-host-tools",
   "private": true,
   "dependencies": {
-    "effect": "4.2.0",
     "@1password/sdk": "0.6.0",
     "@breezystack/lamejs": "1.2.7",
     "@huggingface/tokenizers": "0.2.0",
     "@modelcontextprotocol/client": "2.4.0",
     "@modelcontextprotocol/sdk": "1.32.2",
+    "@napi-rs/canvas": "1.2.1",
+    "@tesseract.js-data/pol": "1.0.0",
     "@xmldom/xmldom": "0.9.12",
     "adm-zip": "0.6.1",
+    "effect": "4.2.0",
     "ffi-rs": "1.3.2",
     "ical.js": "2.2.1",
+    "image-size": "2.4.0",
     "imapflow": "2.12.2",
     "katex": "0.18.10",
     "koffi": "3.3.6",
@@ -21,6 +24,7 @@
     "playwright-core": "1.64.1",
     "quickjs-emscripten": "0.32.0",
     "speech-rule-engine": "4.1.5",
+    "tesseract.js-core": "6.1.2",
     "transcribe-cpp": "0.6.0",
     "tsdav": "2.5.2",
     "undici": "8.12.4",
@@ -29,10 +33,10 @@
     "zod": "4.6.7"
   },
   "optionalDependencies": {
-    "node-bin-darwin-arm64": "26.14.0",
-    "node-linux-x64": "26.14.0",
     "@ff-labs/fff-bin-darwin-arm64": "0.11.0",
-    "@ff-labs/fff-bin-linux-x64-gnu": "0.11.0"
+    "@ff-labs/fff-bin-linux-x64-gnu": "0.11.0",
+    "node-bin-darwin-arm64": "26.14.0",
+    "node-linux-x64": "26.14.0"
   },
   "overrides": {
     "sax": "1.6.1"

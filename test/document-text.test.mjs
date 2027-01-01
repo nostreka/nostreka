@@ -157,7 +157,7 @@ for (const remote of [false, true]) test(`files in a folder on ${remote ? "anoth
   fs.truncateSync(join(w.folder, "wielki.pdf"), 21 * 1024 * 1024);
   const page = await w.settled("krokwie 7x14");
   assert.deepEqual(matches(page), [["oferta.pdf", "content", 2]]);
-  assert.deepEqual(page.content, { files: 6, searched: 2, withoutText: 1, unreadable: 1, cloudOnly: 1, tooLarge: 1 });
+  assert.deepEqual(page.content, { files: 6, searched: 2, withoutText: 1, blankPages: 2, unreadable: 1, cloudOnly: 1, tooLarge: 1 });
   assert.deepEqual([page.incomplete, page.gaps], [true, [{ spaceId: "personal", source: "content" }]]);
   assert.deepEqual(matches(await w.find("strony kary")), []);
   assert.deepEqual(matches(await w.find("procent dziesiec")), [["umowa.docx", "content", "Kary umowne"]]);

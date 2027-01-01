@@ -234,12 +234,13 @@ export function createFileSearch(db, { lib, readers, storage, contact, deliverie
     const content = text && { files: 0, searched: 0 }, unsearched = new Set();
     // Returns where the text of this very version matches and counts what could not be searched.
     function inText(spaceId, key, revisionId, file) {
-      if (!text || !["pdf", "docx"].includes(kindOf(file))) return;
-      const { state, blankPages, at } = file.dataless ? { state: "cloudOnly" } : text.find(key, revisionId, file.size);
+      if (!text || !["pdf", "docx", "image"].includes(kindOf(file))) return;
+      const { state, blankPages, ocrPages, at } = file.dataless ? { state: "cloudOnly" } : text.find(key, revisionId, file.size);
       content.files++;
       content[state] = (content[state] ?? 0) + 1;
       if (blankPages) content.blankPages = (content.blankPages ?? 0) + blankPages;
-      if (state !== "searched") unsearched.add(spaceId);
+      if (ocrPages) content.ocrPages = (content.ocrPages ?? 0) + ocrPages;
+      if (blankPages || state !== "searched") unsearched.add(spaceId);
       return at && { kind: "content", at };
     }
     for (const { spaceId, entries, docs, add, reason } of collections) {

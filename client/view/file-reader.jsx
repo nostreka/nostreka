@@ -29,9 +29,9 @@ const types = { md: "text/markdown", markdown: "text/markdown", html: "text/html
   css: "text/plain", log: "text/plain", yaml: "text/plain", yml: "text/plain", toml: "text/plain", ics: "text/plain", eml: "text/plain" };
 const mimeOf = name => types[/\.(\w+)$/.exec(name)?.[1].toLowerCase()] ?? "application/octet-stream";
 
-async function readFolderFile({ kind, spaceId, path, entry }) {
+async function readFolderFile({ kind, spaceId, path, entry }, revisionId) {
   if (entry?.dataless || entry?.size > maxPreview) return { separate: true };
-  const data = await (kind === "project" ? request("projectDocuments", { project: spaceId, name: path }) : request("spaceFilesRead", { path }));
+  const data = await (kind === "project" ? request("projectDocuments", { project: spaceId, name: path }) : request("spaceFilesRead", { path, revisionId }));
   const file = { name: path, mime: entry?.mime && !plain.test(entry.mime) ? entry.mime : mimeOf(path) };
   if (data.text === undefined) return { ...file, base64: data.base64 };
   const text = file.mime === "text/html" && kind === "folder" ? await htmlPreview(data.text, path) : data.text;
@@ -47,7 +47,7 @@ function Reader({ file, version, passage, change, close, openPage, more, save, l
   return <Preview file={shown} files={files} readOnly links={links} inFiles
     position={passage} passage={passage && reason({ kind: "content", text: passage.quote, ...passage })}
     change={key => change(files.find(row => fileKey(row.ref) === key).ref.messageId)} close={close} separate={null}
-    load={saved ? row => request("previewSaved", { id: row.ref.threadId, versionId: row.ref.messageId }) : () => readFolderFile(file)}
+    load={saved ? row => request("previewSaved", { id: row.ref.threadId, versionId: row.ref.messageId }) : () => readFolderFile(file, passage?.ocr ? passage.revisionId : undefined)}
     save={saved ? undefined : save}
     before={<button className="tool reader-close" aria-label={t("Close preview", "Zamknij podgląd")} title={t("Close preview", "Zamknij podgląd")} onClick={close}>
       <ChevronLeft className="narrow" /><X className="wide" /></button>}

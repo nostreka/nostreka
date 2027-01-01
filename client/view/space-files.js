@@ -352,7 +352,8 @@ export function spaceFiles(container, space, { folder: initial, fileList, pane, 
       reveal(target);
     } else if (opened) {
       const now = files().find(file => file.key === opened.key);
-      // A file that moved out of sight stays open. One that changed shows its new content.
+      // A refreshed list must not leave the original and a scan quotation on screen after access is lost.
+      if (passage?.ocr && !now) return close();
       if (now && now.revisionId !== opened.revisionId) open(now, { version: version === opened.revisionId ? undefined : version });
     }
   }
@@ -1313,7 +1314,7 @@ export function spaceFiles(container, space, { folder: initial, fileList, pane, 
 
   function openPage(file, at = passageOf(file, found?.query)) {
     if (file.kind !== "folder") return request("openSpace", { spaceId: file.spaceId, show: { tab: "files", file: { path: file.path, passage: at } } });
-    return request("openSpace", { spaceId: space.id, document: { name: file.path, ...at, revisionId: undefined, fileList: place() } });
+    return request("openSpace", { spaceId: space.id, document: { name: file.path, ...at, revisionId: undefined, ...(at?.ocr && { scanRevision: at.revisionId }), fileList: place() } });
   }
 
   async function open(file, { version: chosenVersion, passage: at = passageOf(file, found?.query) } = {}) {

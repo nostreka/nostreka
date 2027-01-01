@@ -2,7 +2,7 @@
 import { isMainThread, parentPort, Worker, workerData } from "node:worker_threads";
 import { fail } from "../shared/seszat.mjs";
 
-// The text of a PDF, Word or plain text file, read in a separate thread with a memory and time limit,
+// The text of a PDF, image, Word or plain text file, read in a separate thread with a memory and time limit,
 // so an odd or hostile file can neither stop the home nor grow without bound.
 const maxBytes = 25 * 1024 * 1024;
 const maxText = 40_000;
@@ -11,6 +11,7 @@ const word = "application/vnd.openxmlformats-officedocument.wordprocessingml.doc
 export function kindOf({ name = "", mime = "" }) {
   if (mime === "application/pdf" || /\.pdf$/i.test(name)) return "pdf";
   if (mime === word || /\.docx$/i.test(name)) return "docx";
+  if (/^image\/(?:png|jpeg|webp)$/i.test(mime) || /\.(?:png|jpe?g|webp)$/i.test(name)) return "image";
   if (/^text\/|^application\/(?:json|xml|csv)\b/.test(mime) || /\.(?:txt|md|csv|json|xml|html?|ics|eml)$/i.test(name)) return "text";
 }
 
@@ -18,45 +19,53 @@ export function kindOf({ name = "", mime = "" }) {
 // left out, so `pages` and `blank` tell how many a PDF has.
 export async function documentParts({ name, mime, base64 }, { signal } = {}) {
   const kind = kindOf({ name, mime });
-  if (!kind) fail(400, "Only PDF, Word (.docx) and text files can be read here. Start a matter for " + name + ".");
+  if (!kind) fail(400, "Only PDF, PNG, JPEG, WebP, Word (.docx) and text files can be read here. Start a matter for " + name + ".");
   if (base64.length * 0.75 > maxBytes) fail(413, name + " is too large to read here. Start a matter for it.");
   signal?.throwIfAborted();
   const worker = new Worker(new URL(import.meta.url), { workerData: { kind, bytes: Buffer.from(base64, "base64") },
     resourceLimits: { maxOldGenerationSizeMb: 512 }, stdout: true, stderr: true });
-  const stop = AbortSignal.any([AbortSignal.timeout(30_000), ...(signal ? [signal] : [])]);
-  let pages;
+  const stop = AbortSignal.any([AbortSignal.timeout(kind === "pdf" || kind === "image" ? 90_000 : 30_000), ...(signal ? [signal] : [])]);
+  let pages, original;
   try {
     pages = await new Promise((resolve, reject) => {
-      worker.once("message", resolve);
+      worker.on("message", message => {
+        if (message.original) original = message.original;
+        else resolve(message);
+      });
       worker.once("error", reject);
       worker.once("exit", () => reject(new Error("The reader stopped.")));
       stop.addEventListener("abort", () => reject(stop.reason), { once: true });
     });
   } catch {
     signal?.throwIfAborted();
-    fail(400, name + " could not be read. It may be damaged or protected with a password.");
-  } finally { void worker.terminate(); }
-  const parts = pages.flatMap(({ text, section }, i) => !text.trim() ? [] : split(text).map((text, n) =>
-    ({ text, ...(kind === "pdf" && { page: i + 1 }), ...(section && { section }), ...(n && { continued: true }) })));
-  return { kind, pages: pages.length, blank: kind === "pdf" ? pages.filter(page => !page.text.trim()).length : 0, parts };
+    if (original) pages = original;
+    else fail(400, name + " could not be read. It may be damaged or protected with a password.");
+  } finally { await worker.terminate(); }
+  const paged = kind === "pdf" || kind === "image";
+  const parts = pages.flatMap(({ text, section, ocr }, i) => !text.trim() ? [] : split(text).map((text, n) =>
+    ({ text, ...(paged && { page: i + 1 }), ...(ocr && { ocr }), ...(section && { section }), ...(n && { continued: true }) })));
+  return { kind, pages: pages.length, blank: paged ? pages.filter(page => !page.text.trim()).length : 0, parts };
 }
 
 // Returns consecutive parts from `from`. The labels show the page or section of each.
 export async function fileText(file, { from = 1, signal } = {}) {
   const { name } = file;
-  const { kind, pages, parts: found } = await documentParts(file, { signal });
+  const { kind, pages, blank, parts: found } = await documentParts(file, { signal });
+  const coverage = kind === "pdf" || kind === "image" ? { pages, ...(blank && { blankPages: blank }) } : {};
   if (!found.length) {
-    return { name, ...(kind === "pdf" && { pages }), text: "",
-      note: "This file holds no text. It is probably a scan or photos. Start a matter to read it." };
+    return { name, ...coverage, text: "",
+      note: "No readable text. Check the original scan or photo." };
   }
-  const parts = found.map(({ text, page, section, continued }) => {
+  const parts = found.map(({ text, page, section, continued, ocr }) => {
     const label = page ? "page " + page : section && "section: " + section;
-    return (label ? `[${label}${continued ? ", continued" : ""}]\n` : "") + text;
+    const source = ocr ? ", OCR " + ocr : "";
+    return (label ? `[${label}${source}${continued ? ", continued" : ""}]\n` : "") + text;
   });
   if (from > parts.length) fail(400, name + " has " + parts.length + " parts.");
   let size = 0, next = from;
   while (next <= parts.length && (size += parts[next - 1].length + 1) <= maxText) next++;
-  return { name, ...(kind === "pdf" && { pages }), parts: parts.length, from, to: next - 1,
+  const note = found.some(part => part.ocr) ? "OCR may be wrong. Check dates against the original. Never infer a legal deadline from OCR alone." : undefined;
+  return { name, ...coverage, ...(note && { note }), parts: parts.length, from, to: next - 1,
     ...(next <= parts.length && { next }), text: parts.slice(from - 1, next - 1).join(kind === "pdf" ? "\n" : "") };
 }
 
@@ -73,6 +82,7 @@ function split(text) {
 }
 
 async function read({ kind, bytes }) {
+  if (kind === "image") return [{ text: "" }];
   if (kind === "pdf") {
     const { extractText, getDocumentProxy } = await import("unpdf");
     const { text } = await extractText(await getDocumentProxy(new Uint8Array(bytes)), { mergePages: false });
@@ -133,4 +143,14 @@ async function read({ kind, bytes }) {
   return [...sections, { text: out.join(""), section }];
 }
 
-if (!isMainThread && workerData?.kind) parentPort.postMessage(await read(workerData));
+if (!isMainThread && workerData?.kind) {
+  const { kind, bytes } = workerData;
+  const pages = await read(workerData);
+  if ((kind === "pdf" || kind === "image") && pages.some(page => !page.text.trim())) {
+    // A failed or timed out scan must not hide the searchable pages of a mixed PDF.
+    if (kind === "pdf") parentPort.postMessage({ original: pages });
+    const { recognizePages } = await import("./file-ocr.mjs");
+    await recognizePages(bytes, pages, kind);
+  }
+  parentPort.postMessage(pages);
+}

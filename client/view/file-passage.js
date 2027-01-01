@@ -3,8 +3,8 @@
 
 // The passage belongs to the version that was searched. Another one can say it elsewhere or not at all.
 export function passageOf({ hit }, query) {
-  const { kind, page, section, text } = hit?.match ?? {};
-  if (kind === "content") return { revisionId: hit.revisionId, page, section, quote: text, query };
+  const { kind, page, section, text, ocr } = hit?.match ?? {};
+  if (kind === "content") return { revisionId: hit.revisionId, page, section, quote: text, query, ...(ocr && { ocr }) };
 }
 
 // The search reads a document without its layout, so the quotation is found again without any white space.
@@ -26,8 +26,9 @@ export function passageLine(text, { quote, query = "", section = "" }) {
 }
 
 // The PDF viewers of Chrome and Firefox open this page and mark the words on it.
-export function pdfPosition({ page, quote = "", query = "" } = {}) {
+export function pdfPosition({ page, ocr, quote = "", query = "" } = {}) {
   if (!page) return "";
+  if (ocr) return "page=" + page + "&";
   const phrase = squeeze(quote).includes(squeeze(query));
   return "page=" + page + "&" + (query ? "search=" + encodeURIComponent(query) + "&phrase=" + phrase + "&" : "");
 }

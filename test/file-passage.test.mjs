@@ -21,5 +21,8 @@ test("only a match in the text has a place, and it names its version", () => {
   assert.equal(passage.revisionId, "v1");
   assert.equal(pdfPosition(passage), "page=3&search=sawmill%20offer&phrase=false&");
   assert.equal(pdfPosition({ ...passage, query: "Offer of" }), "page=3&search=Offer%20of&phrase=true&");
+  const scan = passageOf(hit({ kind: "content", text: "date", page: 2, ocr: "uncertain" }), "date");
+  assert.equal(scan.ocr, "uncertain");
+  assert.equal(pdfPosition(scan), "page=2&");
   assert.equal(pdfPosition(), "");
 });

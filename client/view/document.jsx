@@ -7,6 +7,7 @@ import { linksPanel } from "./document-links.js";
 import { decode, DocumentText, Page, Pdf } from "./artifacts.jsx";
 import { documentImage, parentPath } from "./space-path.js";
 import { editable, LargeText, SpaceEditor } from "./space-editor.jsx";
+import { reason } from "./file-finder.js";
 import { download } from "./space-files.js";
 import { imageSource, Markdown } from "./markdown.jsx";
 import { Tool } from "./controls.jsx";
@@ -256,13 +257,13 @@ function ProjectDocument({ state }) {
       if (document.hidden || hold.current) return;
       const id = ++loadId.current;
       loadDocument(name, revisionId).then(
-        data => { if (id === loadId.current && !hold.current) setFile(data); },
+        data => { if (id === loadId.current && !hold.current) setFile(position.scanRevision && data.revisionId !== position.scanRevision ? null : data); },
         () => { if (id === loadId.current && !hold.current) setFile(null); });
     };
     load();
     document.addEventListener("visibilitychange", load);
     return () => { loadId.current++; document.removeEventListener("visibilitychange", load); };
-  }, [available, name, revisionId, attempt]);
+  }, [available, name, revisionId, position.scanRevision, attempt]);
   const writable = available && file && !revisionId && !state.readOnly && !space.readOnly;
   const canEdit = writable && editable(file);
   function onUpdated(next) {
@@ -356,6 +357,8 @@ function ProjectDocument({ state }) {
     grant={state.fileDraftGrant} />;
   return <>
     {heading()}
+    {available && file && position.ocr && file.revisionId === position.scanRevision &&
+      <p className="file-facts file-passage">{reason({ kind: "content", text: position.quote, ...position })}</p>}
     {writable && file.renameRequired && typeof file.text === "string" && <p className="draft-bar">
       {t("Rename this file to edit", "Zmień nazwę pliku, żeby go edytować")}
     </p>}

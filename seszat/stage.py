@@ -73,7 +73,7 @@ if client:
 shutil.copy2(Path(__file__).with_name('launcher'), stage / 'seszat')
 
 # npm treats the native libraries as optional. A finished host needs each one.
-for package in (f'@ff-labs/fff-bin-{abi}', f'@koromix/koffi-{key}', f'@yuuang/ffi-rs-{abi}',
+for package in (f'@napi-rs/canvas-{abi}', f'@ff-labs/fff-bin-{abi}', f'@koromix/koffi-{key}', f'@yuuang/ffi-rs-{abi}',
                 '@transcribe-cpp/darwin-arm64-metal' if mac else '@transcribe-cpp/linux-x64-cpu-vulkan'):
     if not (modules / package / 'package.json').is_file():
         raise SystemExit(f'Missing native package {package}')

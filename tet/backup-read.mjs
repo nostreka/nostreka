@@ -2,7 +2,7 @@
 import { hash } from "node:crypto";
 import { mergeOlderHistoryIntoProjection } from "@seszat/sdk";
 import { viewer } from "../client/hosts.mjs";
-import { expandTranscript, readAttachment, transcript } from "../client/transcript.mjs";
+import { expandTranscript, iso, readAttachment, transcript } from "../client/transcript.mjs";
 import { fail, liveRef } from "../shared/seszat.mjs";
 import { verifyAccess } from "./jobs.mjs";
 import { listed, listThreads, ownsThread } from "./lineage.mjs";
@@ -41,6 +41,19 @@ async function fullHistory(client, { projection, historyCursor, hasMoreHistory }
     historyCursor = page.nextCursor;
   }
   return { ...mergeOlderHistoryIntoProjection(projection, older), messages: [...messages.values()] };
+}
+
+// When Tet posted each of its own messages, by event. Search and message context leave notices out, so read the history.
+export async function eventTimes(host, threadId, signal) {
+  const generation = await verifyAccess(host, undefined, signal);
+  if (generation == null) fail(503, "Reconnect to the work host.");
+  const snapshot = await host.client.threads.getSnapshot(threadId, { bounded: true });
+  const { thread } = snapshot.projection;
+  if (thread.id !== threadId || thread.deletedAt || !ownsThread(host, thread)) fail(403, "Conversation unavailable.");
+  const { messages } = await fullHistory(host.client, snapshot, signal);
+  if (await verifyAccess(host, generation, signal) == null) fail(503, "Work access changed.");
+  return new Map(messages.filter(message => message.applicationEvent?.agentId === "tet")
+    .map(message => [message.applicationEvent.eventId, iso(message.createdAt)]));
 }
 
 // Run these checks on the machine holding the thread, including for Connect callers.

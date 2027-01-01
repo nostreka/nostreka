@@ -6,6 +6,7 @@ import { ChevronLeft, MoreHorizontal, SquareArrowOutUpRight, X } from "lucide-re
 import { fileKey, Preview } from "./artifacts.jsx";
 import { Tool } from "./controls.jsx";
 import { htmlPreview } from "./document.jsx";
+import { reason } from "./file-finder.js";
 import { date, request, t } from "./ui.js";
 
 const maxPreview = 16 * 1024 * 1024;
@@ -37,13 +38,14 @@ async function readFolderFile({ kind, spaceId, path, entry }) {
   return { ...file, bytes: new TextEncoder().encode(text) };
 }
 
-function Reader({ file, copy, version, change, close, openPage, more, save, links }) {
+function Reader({ file, copy, version, passage, change, close, openPage, more, save, links }) {
   const saved = file.kind === "saved";
   const mime = file.entry?.mime;
   const files = saved ? savedVersions(file) : [{ name: file.name, mime: mime && !plain.test(mime) ? mime : mimeOf(file.name),
     ref: { source: "space", threadId: file.spaceId, messageId: file.revisionId, fileId: file.path } }];
   const shown = files.find(row => row.ref.messageId === version) ?? files.find(row => row.ref.messageId === file.revisionId) ?? files[0];
   return <Preview file={shown} files={files} readOnly links={links} inFiles
+    position={passage} passage={passage && reason({ kind: "content", text: passage.quote, ...passage })}
     change={key => change(files.find(row => fileKey(row.ref) === key).ref.messageId)} close={close} separate={null}
     load={saved ? row => request("previewSaved", { id: row.ref.threadId, versionId: row.ref.messageId }) : () => readFolderFile(file)}
     save={saved ? undefined : save}

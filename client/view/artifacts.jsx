@@ -11,6 +11,7 @@ import { ReplySelection } from "./replies.jsx";
 import { canSave, currentVersion, fileBytes, fileType, inLibrary, isLost, olderVersion, readFile, readImage, sameBytes, versionsOf, watchLost } from "./file-links.js";
 import { fileLabel, fileNote, hostFile, previewFile, savedVersion, saveVersion } from "./content.js";
 import { sizeLabel } from "./size-label.js";
+import { passageLine, pdfPosition } from "./file-passage.js";
 
 export const imageType = mime => /^image\/(?:png|jpeg|gif|webp|avif|bmp)(?:;|$)/i.test(mime);
 const vector = mime => /^image\/svg\+xml(?:;|$)/i.test(mime);
@@ -249,7 +250,8 @@ export function InlinePage({ file, links, save, writable }) {
 
 export function DocumentText({ file, text, truncated, position, links, comment }) {
   const article = useRef(null);
-  const { line, endLine, anchor } = position || {};
+  const { endLine, anchor } = position || {};
+  const line = position?.line ?? (position?.quote && word(file) ? passageLine(text, position) : undefined);
   const lines = line ? text.split("\n") : null;
   const highlight = lines && line <= lines.length;
   useLayoutEffect(() => {
@@ -274,9 +276,9 @@ export function DocumentText({ file, text, truncated, position, links, comment }
   </>;
 }
 
-export function Pdf({ src, name }) {
+export function Pdf({ src, name, position }) {
   // Start without the page list, which takes half of a side panel. Firefox reads pagemode, Chrome navpanes.
-  return navigator.pdfViewerEnabled ? src && <iframe className="pdf" src={src + "#pagemode=none&navpanes=0"} title={name} /> :
+  return navigator.pdfViewerEnabled ? src && <iframe className="pdf" src={src + "#" + pdfPosition(position) + "pagemode=none&navpanes=0"} title={name} /> :
     <p className="empty"><a href={src} download={name}>{t("Download PDF", "Pobierz PDF")}</a></p>;
 }
 
@@ -332,7 +334,7 @@ function Archive({ entries, bytes }) {
 
 // Decoded bytes in a reader. The caller handles files without a preview.
 function Opened({ data, file, position, links, broken }) {
-  return data.pdf ? <Pdf src={data.url} name={file.name} /> :
+  return data.pdf ? <Pdf src={data.url} name={file.name} position={position} /> :
     data.entries ? <Archive {...data} /> :
     data.url ? <div className="image-canvas"><img src={data.url} alt={file.name} onError={broken} /></div> :
     <DocumentText file={file} text={data.text} position={position} links={links} />;
@@ -520,7 +522,7 @@ function Facts({ file, files, change, source, lost, about }) {
 
 // The reader of one exact version. A list of files can use it too, with its own `load` and without the marking props.
 export function Preview({ file, files = [file], change, point, mark, marking = false, setMarking, close, readOnly, links = {}, position,
-  source, load = previewFile, separate = () => openSeparately(file), before, after, about, inFiles = false,
+  source, load = previewFile, separate = () => openSeparately(file), before, after, about, passage, inFiles = false,
   save = () => downloadVersion(file, load) }) {
   const key = fileKey(file.ref);
   const download = !file.fullSizeBytes || inLibrary(file);
@@ -550,6 +552,7 @@ export function Preview({ file, files = [file], change, point, mark, marking = f
       {after}
     </div>
     <Facts file={file} files={files} change={change} source={source} lost={lost} about={about} />
+    {passage && !lost && <p className="file-facts file-passage">{passage}</p>}
     {position && links.canRead?.(file.ref) &&
       <Versions host={links.host} path={position.path} current={() => links.openCurrent(position, key)} />}
     <div className="stage">

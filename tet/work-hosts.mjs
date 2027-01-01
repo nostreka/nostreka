@@ -126,6 +126,13 @@ export function workHosts(file, home, changed, tet, people, onImportGrants, onSt
     const current = { environmentId, routeId, name, seen, observeHandoffs, connect: true, ready: false, config: null, target: null,
       // A host unseen for 30 days counts as revoked, so the index deletes its vectors on its next sync.
       get denied() { return !current.ready && current.seen < Date.now() - expiry; },
+      scheduleFailures(restore, signal) {
+        if (!current.target?.scheduleFailures) {
+          if (restore) fail(503, "Reconnect to the work host.");
+          return [];
+        }
+        return invoke(current.target, "scheduleFailures", { restore }, signal);
+      },
       client: { threads: {
         list: () => call("historyThreads", {}),
         search: ({ query, threadIds, includeQuestionAnswers }) => call("historySearch", {
@@ -264,7 +271,7 @@ export function workHosts(file, home, changed, tet, people, onImportGrants, onSt
       const target = targets.get(route.id);
       if (current() && target?.request === request) jobSettled?.(space, liveRef(target.environmentId, threadId));
     });
-    const { environmentId, name, result, adopt, prepare, guidanceSync, gitSources, modelRouting, modelChoices, history, threadStates, settle, fileDeliveryRetryVersion, machine, pullActions, releaseJobs: offered, deliveryTool } = await request("hello");
+    const { environmentId, name, result, adopt, prepare, guidanceSync, gitSources, modelRouting, modelChoices, history, scheduleFailures, threadStates, settle, fileDeliveryRetryVersion, machine, pullActions, releaseJobs: offered, deliveryTool } = await request("hello");
     // An older computer names nothing it can do on a pull request.
     const actions = Array.isArray(pullActions) ? pullActions.filter(action => typeof action === "string") : [];
     const jobs = Array.isArray(offered) ? offered.filter(job => typeof job === "string") : [];
@@ -289,7 +296,7 @@ export function workHosts(file, home, changed, tet, people, onImportGrants, onSt
       target.delivery?.join() !== actions.join() || target.releaseJobs?.join() !== jobs.join() || JSON.stringify(target.tool) !== JSON.stringify(own);
     Object.assign(target, { name, machine, request, ready: true, lazy: route.mode === "control", result: result >= 3, adopt: adopt === true, prepare,
       modelRouting: modelRouting === true, modelChoices: modelChoices === true, guidanceSync: guidanceSync === true, gitSources: gitSources === true,
-      fileDeliveryRetry: fileDeliveryRetryVersion === 1, history: history === 1, threadStates: threadStates === true, settle: settle === true, delivery: actions, releaseJobs: jobs, tool: own });
+      fileDeliveryRetry: fileDeliveryRetryVersion === 1, history: history === 1, scheduleFailures: scheduleFailures === true, threadStates: threadStates === true, settle: settle === true, delivery: actions, releaseJobs: jobs, tool: own });
     connectReader(target, route.id);
     if (reconnect && target.modelRouting && home.ready) {
       void pushRouting(target).catch(() => {}).then(() => {

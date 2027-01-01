@@ -7,6 +7,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { balanced, createAutonomy, limits, offers, questions, standards, why } from "../build/seszat/tet/autonomy.mjs";
 import { brief, createCaretaker, planWork, threadActivity } from "../build/seszat/tet/caretaker.mjs";
+import { serveWork, workClient } from "../build/seszat/connect/work.mjs";
 import { createFrictionReports } from "../build/seszat/tet/friction-reports.mjs";
 import { caseWrite } from "../build/seszat/tet/task-board.mjs";
 import { createKata } from "../build/seszat/tet/kata.mjs";
@@ -50,7 +51,10 @@ async function openSpace(t, titles) {
       const board = await kata.board(...args);
       return { ...board, tasks: board.tasks.filter(task => !world.elsewhere?.includes(task.ref)) };
     } }, spaces: () => world.archived ? [] : [space], projectsIn: (_, all) => world.folded && !all ? [] : [studio], changed() {}, now: () => clock.now, every: 1e9,
-    readers: new Map([["host", { ready: true, environmentId: "host", client: { threads: { list: async () => { if (world.restarting) throw Object.assign(new Error("Restarting"), { status: 503 }); return [...threads.values()].map(row => ({ ...row.shell })); } } } }],
+    spaceOf: () => space.id,
+    readers: new Map([["host", { ready: true, environmentId: "host", connect: true,
+      scheduleFailures: (restore, signal) => world.scheduled?.("scheduleFailures", { restore }, signal) ?? [],
+      client: { threads: { list: async () => { if (world.restarting) throw Object.assign(new Error("Restarting"), { status: 503 }); return [...threads.values()].map(row => ({ ...row.shell })); } } } }],
       ...(world.unreachable ? [["laptop", { ready: false }]] : [])]),
     taskHost: () => { if (world.away) throw Object.assign(new Error("Away"), { status: 503 }); return "host"; },
     async start(s, { title, text, commandId }) {
@@ -2520,4 +2524,63 @@ test("other small repairs wait for ten finished ones since the last that was und
   await end((await taskOf(tenth)).ref);
   assert.equal(await alone(), 1);
   assert.ok(await taskOf(other));
+});
+
+// A successful turn can still leave one suite unrun. The schedule hands that work over explicitly.
+test("a successful schedule can hand off the missing suite without waiting for another night", async t => {
+  const { sent, mode, pass, kata, studio, join } = await openSpace(t, []);
+  await mode("care");
+  const ref = await kata.create(studio, { title: "Run the missing suite", body: "Only the last suite timed out.",
+    metadata: { "nostreka.go": true } }, t.signal);
+  await join(ref, "nightly", { status: "completed" });
+  await pass(minute);
+  assert.equal(sent.length, 1);
+  assert.match(sent[0].text, /Run the missing suite/);
+});
+
+// Real task creation, dispatch and receipts. The work host replays the same snapshot on every read.
+test("background failures go to the right caretaker once, or bring back their own thread", async t => {
+  const { mode, sent, world, restart, pass, kata, studio, clock } = await openSpace(t, []);
+  const at = new Date(clock.now).toISOString();
+  const restored = [];
+  const task = { id: "nightly", title: "Nocne próby", threadId: "bound", enabled: true, background: true,
+    prompt: "Check each suite.\nProjekt naprawy: studio", failures: [{ at, threadId: null, kind: "missed" }] };
+  const tasks = [task, { ...task, id: "unrelated", prompt: "Ordinary schedule" }, { ...task, id: "disabled", enabled: false },
+    { ...task, id: "foreign-task", ownerSubject: "other" },
+    { ...task, id: "foreign", threadId: "other", failures: [...task.failures] }, { ...task, id: "success", failures: [] }];
+  const server = { onclose() {}, async send(data) { peer.onmessage(data); } };
+  const peer = { async send(data) { server.onmessage(data); } };
+  serveWork(server, ":memory:", "grant", { ready: true, personal: true, environmentId: "host", client: {
+    getConfig: async () => ({ environment: { capabilities: {} } }),
+    getState: async () => ({ phase: "connected", environmentId: "host", generation: 1 }),
+    getDescriptor: async () => ({ environmentId: "host" }),
+    getSessionState: async () => ({ authenticated: true, scopes: ["orchestration:read"] }),
+    async *subscribe(method, options) {
+      if (method === "scheduledTasks.subscribe" && options.includeFailures) yield { tasks };
+    },
+    threads: { list: async () => [{ id: "bound" }, { id: "other", ownerSubject: "other" }],
+      unsettle: async id => { restored.push(id); } },
+  } });
+  t.after(() => server.onclose());
+  world.scheduled = workClient(peer);
+  assert.equal((await world.scheduled("hello")).scheduleFailures, true);
+  const [failure] = await world.scheduled("scheduleFailures");
+  assert.equal(failure.kind, "missed");
+  assert.equal("prompt" in failure, false);
+  await assert.rejects(world.scheduled("scheduleFailures", { restore: "unknown" }));
+  await mode("care");
+  assert.equal(sent.length, 1);
+  assert.match(sent[0].text, /Dokończ: Nocne próby/);
+  await restart();
+  await pass(minute);
+  assert.equal((await kata.board([studio], t.signal)).tasks.length, 1);
+  task.failures.push({ at: new Date(clock.now).toISOString(), threadId: "bound", kind: "failed" });
+  await pass(minute);
+  assert.equal(sent.length, 2);
+  await mode("off");
+  task.failures.push({ at: new Date(clock.now).toISOString(), threadId: null, kind: "dispatch" });
+  await pass(minute);
+  await pass(minute);
+  assert.deepEqual(restored, ["bound"]);
+  assert.equal(sent.length, 2);
 });

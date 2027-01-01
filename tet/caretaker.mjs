@@ -4,6 +4,7 @@
 import { randomUUID } from "node:crypto";
 import { busy, fail } from "../shared/seszat.mjs";
 import { always, balanced, limits, questions, recording } from "./autonomy.mjs";
+import { scheduleRecovery } from "./scheduled-failures.mjs";
 import { listThreads } from "./lineage.mjs";
 import { isPullLink, pullLink, settled } from "./pull-reviews.mjs";
 import { consultation, trusted } from "./task-board.mjs";
@@ -294,7 +295,7 @@ const faulty = pull => `The review of ${pull.url} at commit ${pull.review.head} 
 // A message that goes back to the author of a pull request, whatever the mode of the caretaker.
 const returned = id => /^(faults|stuck|back):/.test(id);
 
-export function createCaretaker(db, { kata, handovers, problems = async () => [], heard = () => {}, callbacks = async () => [], acknowledge = async () => {}, reports = async () => ({ reports: [] }), repairs = async () => 0, spaces, projectsIn, readers, taskHost, start, adopt, result, write, settle, changed, autonomy = () => balanced, reported = () => false, now = Date.now, every = minute }) {
+export function createCaretaker(db, { kata, handovers, problems = async () => [], heard = () => {}, callbacks = async () => [], acknowledge = async () => {}, reports = async () => ({ reports: [] }), repairs = async () => 0, spaces, projectsIn, readers, spaceOf, taskHost, start, adopt, result, write, settle, changed, autonomy = () => balanced, reported = () => false, now = Date.now, every = minute }) {
   db.exec(`CREATE TABLE IF NOT EXISTS tet_care (spaceId TEXT PRIMARY KEY, mode TEXT NOT NULL, rest INTEGER NOT NULL DEFAULT 0);
     CREATE TABLE IF NOT EXISTS tet_care_starts (uid TEXT PRIMARY KEY, starts INTEGER NOT NULL, answer TEXT);
     CREATE TABLE IF NOT EXISTS tet_care_stalls (uid TEXT PRIMARY KEY, tries INTEGER NOT NULL, at TEXT NOT NULL, seen INTEGER NOT NULL DEFAULT 0);
@@ -1147,6 +1148,7 @@ export function createCaretaker(db, { kata, handovers, problems = async () => []
     for (const item of assignments) if (!item.helper && hidden.has(item.ref.environmentId + "/" + item.ref.threadId)) item.hiddenHelper = "caretaker";
   }
 
+  const recover = spaceOf && scheduleRecovery(db, { readers, spaceOf, projectsIn, off, kata, changed, now });
   let timer, running, queued = false;
   function check() {
     clearTimeout(timer);
@@ -1162,6 +1164,7 @@ export function createCaretaker(db, { kata, handovers, problems = async () => []
         const failed = error => { if (!signal.aborted) console.warn("The caretaker's round failed:", error.status ?? error.name); };
         try {
           looked = undefined;
+          if (recover && spaces().length) await recover(AbortSignal.any([signal, AbortSignal.timeout(10_000)]));
           const handed = await handovers.handed(signal);
           // Keep the receipt while this version can still return faults, even after the ordinary job history expires.
           const stuck = await problems(signal);

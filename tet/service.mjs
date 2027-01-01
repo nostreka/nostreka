@@ -779,7 +779,7 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
     callbacks: signal => delivery.callbacks(signal), acknowledge: id => delivery.acknowledge(id),
     reports: (space, signal) => frictionReports.nextBatch(space, signal),
     repairs: (space, signal) => frictionReports.repairAlone(space, signal),
-    kata: assistant.kata, readers, projectsIn, changed, result: (s, job, signal) => assistant.jobResult(s, job, signal, { inputsOnly: true }), taskHost: () => work.taskHost(), now: config.now,
+    kata: assistant.kata, readers, projectsIn, spaceOf: lib.spaceOf, changed, result: (s, job, signal) => assistant.jobResult(s, job, signal, { inputsOnly: true }), taskHost: () => work.taskHost(), now: config.now,
     spaces: () => granted(home) ? lib.spaces().filter(row => !row.archived && !row.kataProject) : [],
     autonomy: assistant.autonomy.inSpace, reported,
     start: (s, { environmentId, title, text, commandId, onReserved }, signal) =>

@@ -78,6 +78,22 @@ test("a pending storage request fails when its channel closes", async () => {
 });
 
 // A broken backup transfer must never replace a good snapshot or expose staging through a Space.
+// The refusal was thrown outside the request's own error handling, which ended the whole storage host.
+test("a storage host refuses requests over its limit and keeps serving", async () => {
+  const replies = [], load = Promise.withResolvers();
+  const channel = { active: true, send: async message => { replies.push(message); } };
+  serveStorage(channel, { enabled: true }, { hostId: "nas", readHostLoad: () => load.promise });
+  for (let id = 1; id <= 17; id++) channel.onmessage({ id, action: "hostLoad" });
+  await setImmediate();
+  assert.deepEqual(replies, [{ id: 17, status: 429, error: "Too many concurrent storage requests." }]);
+  load.reject(new Error("unavailable"));
+  await setImmediate();
+  assert.equal(replies.length, 17);
+  channel.onmessage({ id: 18, action: "unknown" });
+  await setImmediate();
+  assert.deepEqual(replies.at(-1), { id: 18, status: 400, error: "Unsupported storage action." });
+});
+
 test("only a home can atomically replace a backup over Connect", async t => {
   const dir = makeTempDir();
   const root = join(dir, "Backup"), stagingDir = join(dir, "staging");

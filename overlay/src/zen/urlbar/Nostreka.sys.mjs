@@ -132,6 +132,7 @@ function remember(tab, view) {
   if (!Object.hasOwn(view, "account")) view.account = hostFor(view.environmentId)?.account;
   if (view.sealedDocument && (!view.fileTab || [...windows].some(win =>
     tabs(win).some(other => other !== tab && viewFor(other)?.fileTab === view.fileTab)))) view.fileTab = uuid();
+  if (view.threadId) ownerOf(view)?.returnedThreads?.delete(view.threadId);
   views.set(tab, view);
   tab.setAttribute("nostreka-view", "true");
   tab.toggleAttribute("nostreka-tet", view.mode === "tet");
@@ -2538,7 +2539,7 @@ function connected(owner) {
     const browser = panels.get(win)?.browser;
     if (browser && !panelViews.has(browser)) mountTet(win, browser);
   }
-  for (const thread of owner.threads.values()) if (hasWork(thread)) showWork(owner, thread);
+  showPendingWork(owner);
   if (owner.standingBrowserTabs) offerAgentTabs(owner);
   retryPromptLinks();
 }
@@ -2667,7 +2668,7 @@ function refreshAvailability() {
   catalogChanged();
 }
 
-function changed(owner, threads, returned) {
+function changed(owner, threads) {
   catalogChanged();
   cancelBrowserPrompts();
   let refresh = false;
@@ -2675,7 +2676,7 @@ function changed(owner, threads, returned) {
     updateBrowserAccess(thread.id, owner);
     if (thread.settledAt || thread.archivedAt) closeSettled(owner, thread);
     // The agent can bring the thread back just as its run ends.
-    else if (hasWork(thread) || returned.has(thread.id)) showWork(owner, thread);
+    else if (hasWork(thread) || owner.returnedThreads?.has(thread.id)) showWork(owner, thread);
     else if (thread.latestRunId) refresh = true;
   }
   if (owner.standingBrowserTabs) offerAgentTabs(owner, threads.values());
@@ -2695,15 +2696,19 @@ function changed(owner, threads, returned) {
   }
 }
 
+function showPendingWork(owner) {
+  for (const thread of owner.threads.values()) {
+    if (hasWork(thread) || owner.returnedThreads?.has(thread.id)) showWork(owner, thread);
+  }
+}
+
 // A worker snapshot can precede Tet's placement. Recheck active work when it
 // arrives, including a finished helper just added from Tet without an open tab.
 function refreshWork(previous) {
   if (!catalog || catalogPending) return;
   for (const owner of allHosts()) {
     if (!owner.ready || owner.denied) continue;
-    for (const thread of owner.threads.values()) {
-      if (hasWork(thread)) showWork(owner, thread);
-    }
+    showPendingWork(owner);
   }
   if (!previous?.hiddenHelpers || previous.account !== catalog.account) return;
   for (const { ref, helper } of catalog.assignments) {
@@ -2744,7 +2749,10 @@ function showWork(owner, thread) {
       if (view?.shared && view.environmentId === owner.environmentId && view.threadId === thread.id) {
         restore(tab, owner);
       }
-      if (ownerOf(view) === owner && (view.threadId === thread.id || view.sending === thread.id)) return;
+      if (ownerOf(view) === owner && (view.threadId === thread.id || view.sending === thread.id)) {
+        owner.returnedThreads?.delete(thread.id);
+        return;
+      }
     }
   }
   if (!canAutoOpenThread({ environmentId: owner.environmentId, threadId: thread.id })) return;

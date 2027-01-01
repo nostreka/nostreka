@@ -9,6 +9,7 @@ import { releaseOf, stateOf, targetsOf } from "./delivery-tool.mjs";
 import { wireRef } from "../shared/file-ref.mjs";
 import { receiveFiles, sendFile } from "../shared/remote.mjs";
 import { busy, fail, granted, liveRef, modelChoices, routingTiers, send } from "../shared/seszat.mjs";
+import { scheduledFailures } from "../tet/scheduled-failures.mjs";
 import { readBackup } from "../tet/backup-read.mjs";
 import { listed, listThreads, ownsThread } from "../tet/lineage.mjs";
 import { followed } from "../shared/followed.mjs";
@@ -319,7 +320,7 @@ export function serveWork(channel, path, grant, host) {
       const config = await client.getConfig().catch(() => null);
       return { name, environmentId, result: 3, adopt: true, prepare: true, guidanceSync: true,
       ...(config?.environment.capabilities?.fileDeliveryRetryVersion === 1 && { fileDeliveryRetryVersion: 1 }),
-      modelRouting: routing, modelChoices: routing, gitSources: typeof host.gitSources === "function", history: 1, threadStates: true, settle: true,
+      modelRouting: routing, modelChoices: routing, gitSources: typeof host.gitSources === "function", history: 1, scheduleFailures: true, threadStates: true, settle: true,
       // Homes that read these from `delivery` offered a consent they could not act on.
       ...(routing && pullAction && { pullActions: deliveryActions(config) }),
       ...(routing && releaseJob && { releaseJobs: host.releaseJobs.names(), ...(host.deliveryTool && { deliveryTool: host.deliveryTool.offers() }) }),
@@ -366,6 +367,7 @@ export function serveWork(channel, path, grant, host) {
       const value = await readBackup(host, action, { threadId, messageId, fileId }, signal);
       return action === "backupFile" && value !== null ? sendFile(channel, id, value, signal) : value;
     }
+    if (action === "scheduleFailures") return scheduledFailures(host, signal, rest.restore);
     if (HISTORY_ACTIONS.has(action)) return readHistory(host, action, { threadId, messageId, after, ...rest }, signal);
     // What add-ons show about this computer. The home waits here for the next change.
     if (action === "threadStates") {

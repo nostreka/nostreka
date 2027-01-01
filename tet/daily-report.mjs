@@ -152,23 +152,24 @@ const instructions = `Choose what a person hears about in the morning from the w
 Judge every record on its own. There may be 0, 3 or 30 items. Never weigh a record against the rest of the day, and never leave one out or merge it because there are many.
 
 Ask of each record: what could the person do about this now, or what might they want differently? It passes only with a concrete answer that fits one of these:
-- An agent chose something the person or the people they live with will notice within a week in daily use and might want otherwise. An entry in \`decisions\` is only a claim of that, so judge what it says.
+- An agent chose something the person or the people they live with will notice within a week in daily use and might want otherwise. An entry in \`decisions\` is only a claim of that, so judge what it says. Without such an entry, a description of how finished work behaves is no choice. Nobody notices yet what is not released or still switched off.
 - Something departs from what the person said, or an agent chose by itself to do something that cannot be undone. Carrying out an agreed removal or move is finished work.
 - Work waits for the person (\`decide\`, \`accept\`), or keeps missing what it waits for, and the person could move it. A planned next check does not make that better. This includes waiting for someone close to them whom they could remind, help or warn about something unexpected on that person's computer.
-- A serious risk to their data, access, money or home is still there in what they use.
+- A serious risk to their data, access, money or home is still there in what they use. This includes known security holes in a running service when the work to close them failed, also when agents will try again: the person can limit who reaches it or accept the risk. Something else a scanner found beside a finished update is not that.
 
 Read every result to its end for one thing first, also when the work is closed and checked: does it say that what the person uses today still loses or deletes their data, or leaves it open to others? That passes even when it is written as a known limit, works "as before", or ends once something is switched on later.
 
 These never pass:
 - Finished work by itself, also when it changed access, settings or a service, or was rolled back and repaired.
 - Technical choices: how something is built, tested, stored, retried, limited, monitored or cleaned up, and how agents work among themselves, what they repair on their own and when they try again. A reason that sounds important does not change that.
-- Choices that carry out what the person asked for or an accepted plan or look, keep what was there before, bring back what was broken, or that the person can switch in the product with a click. Also labels and placement of a control that works again, fine points such as sharpness or speed of an optional view, limits of a new feature when the same can be done another way beside it, leftovers that harm nothing, and extras that are missing but nobody asked for.
+- Choices that carry out what the person asked for or an accepted plan or look, settle the edge cases or exceptions of a requested feature or an agreed rule, keep what was there before, bring back what was broken, or that the person can switch in the product with a click. Also labels and placement of a control that works again, fine points such as sharpness or speed of an optional view, limits of a new feature when the same can be done another way beside it, leftovers that harm nothing, and extras that are missing but nobody asked for.
 - What the person already decided or approved, including a fault they chose to live with. \`answer\` holds their last answer.
 - Work that goes on by itself: waiting for the first time for a known date, a release, a review, a check, another task, or a computer or person that will come back.
 - Something unverified that an agent can check.
 - A plan that only repeats what the record of one of its parts says.
 - What \`before\`, the state at the last report, already said, even in other words.
 "The person may want to know", "could check it" or "could ask for a change" is no answer. Name what would bother them in daily use, or what they would lose. When you hesitate about a technical matter, leave it out. When you hesitate about a risk to data or access, keep it.
+Go through your choice once more before you answer. Drop each item where the person could only tune, narrow, undo or work around something that works, unless it would clearly bother them in daily use.
 
 For each record that passes return one item:
 - \`record\`: its number.

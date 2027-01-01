@@ -356,8 +356,28 @@ export function spaceFiles(container, space, { folder: initial, fileList, pane, 
       reveal(target);
     } else if (opened) {
       const now = files().find(file => file.key === opened.key);
-      // A file that moved out of sight stays open. One that changed shows its new content.
+      // Search can reach another Space or a deeper folder than the current listing.
+      if (passage?.ocr && !now) {
+        const file = opened, revision = version;
+        const visible = await scanVisible(file, revision);
+        if (!visible && current === generation && opened === file && version === revision) close();
+        return;
+      }
       if (now && now.revisionId !== opened.revisionId) open(now, { version: version === opened.revisionId ? undefined : version });
+    }
+  }
+
+  async function scanVisible(file, revision) {
+    try {
+      if (file.kind === "saved") {
+        const { items } = await request("fileSearch", { everywhere: true, revisionIds: [revision] });
+        return items.some(item => item.itemId === file.item.id && item.spaceId === file.spaceId && item.revisionId === revision);
+      }
+      const entry = file.kind === "project" ? await request("projectDocuments", { project: file.spaceId, name: file.path }) :
+        await request("spaceFilesStat", { path: file.path });
+      return entry.revisionId === revision;
+    } catch (error) {
+      return ![401, 403, 404, 410].includes(error.status);
     }
   }
 
@@ -1379,7 +1399,7 @@ export function spaceFiles(container, space, { folder: initial, fileList, pane, 
 
   function openPage(file, at = passageOf(file, found?.query)) {
     if (file.kind !== "folder") return request("openSpace", { spaceId: file.spaceId, show: { tab: "files", file: { path: file.path, passage: at } } });
-    return request("openSpace", { spaceId: space.id, document: { name: file.path, ...at, revisionId: undefined, fileList: place() } });
+    return request("openSpace", { spaceId: space.id, document: { name: file.path, ...at, revisionId: undefined, ...(at?.ocr && { scanRevision: at.revisionId }), fileList: place() } });
   }
 
   async function open(file, { version: chosenVersion, passage: at = passageOf(file, found?.query) } = {}) {

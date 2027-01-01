@@ -44,7 +44,7 @@ export async function findFiles({ query, scope, offset = 0 }, { limit = pageSize
   }
   // Without the thread itself the home knows only the messages that were on screen.
   const early = scope.kind === "thread" && scope.more && !lists[0].items.length;
-  return { items, nextOffset: lists[0].nextOffset ?? null, gaps: lists.flatMap(list => list.gaps ?? []), missed: lists[2].missed ?? [],
+  return { items, content: lists[0].content, nextOffset: lists[0].nextOffset ?? null, gaps: lists.flatMap(list => list.gaps ?? []), missed: lists[2].missed ?? [],
     early, ...reach(scope.kind === "all" ? unseen : [], early || lists.some(list => list.incomplete || list.partial)) };
 }
 
@@ -88,16 +88,23 @@ export function reason(match) {
     message: t("In a message: ", "W wiadomości: ") }[match.kind];
   if (label) return label + (match.kind === "previousName" ? text : "“" + text + "”");
   const where = match.page ? t("Page " + match.page, "Strona " + match.page) : match.section?.title ?? (typeof match.section === "string" ? match.section : undefined);
-  return [where ?? t("In the text", "W treści"), text && "“" + text + "”"].filter(Boolean).join(": ");
+  const source = match.ocr === "uncertain" ? t("Uncertain OCR · Check dates in the original", "Niepewny OCR · Sprawdź daty w oryginale") :
+    match.ocr && t("OCR · Check the original", "OCR · Sprawdź oryginał");
+  return [where ?? t("In the text", "W treści"), source, text && "“" + text + "”"].filter(Boolean).join(": ");
 }
 
 const sources = { folder: t("folders", "foldery"), messages: t("messages", "wiadomości"), library: t("changed files", "zmienione pliki"),
   content: t("the text of some documents", "treść części dokumentów") };
 // Says what stayed unsearched, by name.
-export function gapText({ gaps, missed, early, unseen = [], retry }, spaceName) {
+export function gapText({ gaps, content, missed, early, unseen = [], retry }, spaceName) {
   const hidden = unseen.length ? t("Not searched, because they can’t be seen from here: " + unseen.join(", ") + ". Open such a Space to search it.",
     "Nie przeszukano, bo stąd ich nie widać: " + unseen.join(", ") + ". Otwórz taki Space, żeby w nim szukać.") : "";
-  if (!retry) return hidden;
+  const coverage = [
+    content?.ocrPages && t("Pages read with OCR: ", "Strony odczytane przez OCR: ") + content.ocrPages + ".",
+    content?.blankPages && t("Pages without readable text: ", "Strony bez czytelnego tekstu: ") + content.blankPages + ".",
+  ].filter(Boolean).join(" ");
+  const summary = [coverage, hidden].filter(Boolean).join(" ");
+  if (!retry) return summary;
   const places = [...Map.groupBy(gaps, gap => gap.source)].map(([source, rows]) => {
     const names = [...new Set(rows.map(row => spaceName(row.spaceId)).filter(Boolean))];
     return sources[source] + (names.length ? " (" + names.slice(0, 3).join(", ") + (names.length > 3 ? "…" : "") + ")" : "");
@@ -105,7 +112,7 @@ export function gapText({ gaps, missed, early, unseen = [], retry }, spaceName) 
   if (missed.length) places.push(t("messages on ", "wiadomości na: ") + missed.join(", "));
   if (early) places.push(t("earlier messages of this conversation", "wcześniejsze wiadomości tej rozmowy"));
   return t("Not everything could be searched", "Nie wszystko udało się przeszukać") + (places.length ? ": " + places.join(", ") : "") +
-    t(". Something can be missing.", ". Czegoś może brakować.") + (hidden && " " + hidden);
+    t(". Something can be missing.", ". Czegoś może brakować.") + (summary && " " + summary);
 }
 
 export const scopeKey = scope => JSON.stringify([scope.kind, scope.id, scope.path, scope.threadId]);

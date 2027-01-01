@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-// The text of PDF and Word documents by exact version, so that a search can name the page or section. It lives in a
+// The text of PDF, image and Word documents by exact version, so that a search can name the page or section. It lives in a
 // file of its own that can be built again at any time and that no backup carries. A search asks only about versions
 // it has just listed and may show, so text of a changed, deleted or hidden document never answers.
 import { rmSync } from "node:fs";
@@ -9,7 +9,7 @@ import { readFolderFile, searchFolders } from "./file-search-folders.mjs";
 import { MAX_INLINE_READ_BYTES } from "./space-files.mjs";
 
 // Raise it when unchanged documents have to be read again.
-const FORMAT = 1;
+const FORMAT = 3;
 // Parts of one document have consecutive row IDs, so they can be found and removed without an index of their own.
 const SPAN = 1_000_000;
 const RETRY_MS = 10 * 60_000;
@@ -18,7 +18,7 @@ const RETRY_MS = 10 * 60_000;
 const flat = text => text.normalize("NFKC").replaceAll("\u00AD", "").replace(/\s+/g, " ").trim();
 const quote = text => `"${text.replaceAll('"', '""')}"`;
 const long = text => [...text].length >= 3;
-const readable = file => ["pdf", "docx"].includes(kindOf(file));
+const readable = file => ["pdf", "docx", "image"].includes(kindOf(file));
 
 // The item ID survives a rename. Before a file has one, its path stands for it.
 export const folderKey = (spaceId, { itemId, path }) => JSON.stringify([spaceId, itemId ?? path]);
@@ -34,8 +34,8 @@ function open(path) {
     if (index.prepare("PRAGMA user_version").get().user_version !== FORMAT) index.exec(`BEGIN;
       DROP TABLE IF EXISTS documents; DROP TABLE IF EXISTS parts;
       CREATE TABLE documents (id INTEGER PRIMARY KEY, key TEXT UNIQUE NOT NULL, spaceId TEXT, revisionId TEXT NOT NULL,
-        state TEXT NOT NULL, blankPages INTEGER NOT NULL);
-      CREATE VIRTUAL TABLE parts USING fts5(text, page UNINDEXED, section UNINDEXED, tokenize='trigram');
+        state TEXT NOT NULL, blankPages INTEGER NOT NULL, ocrPages INTEGER NOT NULL);
+      CREATE VIRTUAL TABLE parts USING fts5(text, page UNINDEXED, section UNINDEXED, ocr UNINDEXED, tokenize='trigram');
       PRAGMA user_version=${FORMAT}; COMMIT`);
     return index;
   } catch (error) { index.close(); throw error; }
@@ -68,10 +68,10 @@ export function createDocumentText(path, db, { lib, storage, openItem, delayMs =
     atomic(() => {
       const old = text.get`SELECT id FROM documents WHERE key=${key}`;
       if (old) drop(old);
-      const { lastInsertRowid } = text.run`INSERT INTO documents(key, spaceId, revisionId, state, blankPages)
-        VALUES (${key}, ${spaceId}, ${revisionId}, ${state}, ${parts.length ? blank : 0})`;
-      parts.forEach((part, i) => text.run`INSERT INTO parts(rowid, text, page, section)
-        VALUES (${Number(lastInsertRowid) * SPAN + i + 1}, ${flat(part.text)}, ${part.page ?? null}, ${part.section ?? null})`);
+      const { lastInsertRowid } = text.run`INSERT INTO documents(key, spaceId, revisionId, state, blankPages, ocrPages)
+        VALUES (${key}, ${spaceId}, ${revisionId}, ${state}, ${blank}, ${new Set(parts.filter(part => part.ocr).map(part => part.page)).size})`;
+      parts.forEach((part, i) => text.run`INSERT INTO parts(rowid, text, page, section, ocr)
+        VALUES (${Number(lastInsertRowid) * SPAN + i + 1}, ${flat(part.text)}, ${part.page ?? null}, ${part.section ?? null}, ${part.ocr ?? null})`);
     });
   }
 
@@ -90,7 +90,8 @@ export function createDocumentText(path, db, { lib, storage, openItem, delayMs =
     if (document.spaceId && file.itemId) document.key = folderKey(document.spaceId, file);
     try {
       const found = await documentParts(file, { signal });
-      save(document, found.parts.length ? "searched" : "withoutText", found);
+      const state = found.parts.length ? (found.unread ? "partial" : "searched") : (found.unread ? "unreadable" : "withoutText");
+      save(document, state, found);
     } catch (error) {
       signal.throwIfAborted();
       if (![400, 413].includes(error.status)) throw error;
@@ -173,16 +174,17 @@ export function createDocumentText(path, db, { lib, storage, openItem, delayMs =
     }
     return {
       find(key, revisionId, size) {
-        const row = text.get`SELECT id, state, blankPages FROM documents WHERE key=${key} AND revisionId=${revisionId}`;
+        const row = text.get`SELECT id, state, blankPages, ocrPages FROM documents WHERE key=${key} AND revisionId=${revisionId}`;
         if (!row) return { state: size > MAX_INLINE_READ_BYTES ? "tooLarge" : "pending" };
-        if (row.state === "searched" && !long(phrase)) return { state: "queryTooShort" };
-        return { state: row.state, blankPages: row.blankPages, at: hits.get(row.id) };
+        const partial = row.state === "partial";
+        if ((row.state === "searched" || partial) && !long(phrase)) return { state: "queryTooShort" };
+        return { state: partial ? "searched" : row.state, partial, blankPages: row.blankPages, ocrPages: row.ocrPages, at: hits.get(row.id) };
       },
       show(at) {
-        const { text: body, page, section } = text.get`SELECT text, page, section FROM parts WHERE rowid=${at}`;
+        const { text: body, page, section, ocr } = text.get`SELECT text, page, section, ocr FROM parts WHERE rowid=${at}`;
         const lower = body.toLowerCase(), exact = lower.indexOf(phrase);
         const start = Math.max(0, (exact < 0 ? lower.indexOf(terms[0]) : exact) - 60);
-        return { kind: "content", text: body.slice(start, start + phrase.length + 140), ...(page && { page }), ...(section && { section }), from: at % SPAN };
+        return { kind: "content", text: body.slice(start, start + phrase.length + 140), ...(page && { page }), ...(ocr && { ocr }), ...(section && { section }), from: at % SPAN };
       },
     };
   }

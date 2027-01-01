@@ -1604,7 +1604,11 @@ async function handle(entry, method, params, current = () => valid(entry)) {
       if (!listedSpace(listed?.spaceId) || (!view.all && holder(listed.spaceId) !== spaceId) || !target) throw new Error("Thread unavailable");
       return listedThread(win, target, threadId, listed.spaceId, method, params);
     }
-    if (method === "createProject" && view.mode === "space") return call(method, params);
+    if (method === "createProject" && view.mode === "space") {
+      const created = await call(method, params);
+      await spaceListed(created.id);
+      return created;
+    }
     if (!["openLink", "openTask", "openSource"].includes(method)) throw new Error("Unavailable in project view");
   }
   if (view.attachmentId) throw new Error("Inactive file view");
@@ -2798,6 +2802,20 @@ const spaceAddress = id => "nostreka://space/" + id;
 // A host that just dropped keeps its last known state for a moment. See deferOffline.
 const away = owner => !owner?.ready && !owner?.offlineTimer;
 const listedSpace = id => catalog?.spaces.find(s => s.id === id);
+// The page opens a project right after creating it, but the list with it comes separately.
+function spaceListed(id) {
+  if (listedSpace(id)) return;
+  return new Promise(resolve => {
+    const done = () => {
+      clearTimeout(timer);
+      Services.obs.removeObserver(check, catalogTopic);
+      resolve();
+    };
+    const check = () => { if (listedSpace(id)) done(); };
+    const timer = setTimeout(done, 10_000);
+    Services.obs.addObserver(check, catalogTopic);
+  });
+}
 const spaceName = ({ all, spaceId }) => all ? t("All Spaces", "Wszystkie Spaces") : listedSpace(spaceId)?.name ?? "Space";
 // Threads belong to Spaces, so one started from a project goes to the Space that holds it.
 const holder = id => listedSpace(id)?.parentId ?? id;

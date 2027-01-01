@@ -837,10 +837,10 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
       const [, title, ref] = typeof name === "string" && /^([^#\s]+)#([0-9a-z]{4,26})$/i.exec(name.trim()) || [];
       if (!title) fail(400, "Name the task as project#ref.");
       const project = findAgentSpace(caller, title, row => row.kataProject);
-      const { lead, ...task } = await assistant.kata.newsTask(project, ref.toLowerCase(), signal);
-      const own = [...origin.tasksOf(from.environmentId, from.threadId).all];
-      // Whoever closes the last part also tells that the whole works.
-      const works = own.includes(task.uid) || (await Promise.all(own.map(uid => assistant.kata.parentOf(uid, signal).catch(() => undefined)))).includes(task.uid);
+      const { lead, parts, ...task } = await assistant.kata.newsTask(project, ref.toLowerCase(), signal);
+      // Whoever finished the task can tell that it works, and whoever closed the last part that the whole does.
+      const own = new Set([...origin.tasksOf(from.environmentId, from.threadId).all, ...origin.closed(from.environmentId, from.threadId)]);
+      const works = [task.uid, ...parts].some(uid => own.has(uid));
       return { ...task, name: `${project.kataProject}#${task.ref}`, projectId: project.id, works, ...(lead && { lead: { ...lead, open: await leads(lead) } }) };
     },
     async sendBack(row, text, signal) {
@@ -1494,7 +1494,7 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
             if (assistant.kata && !projectSync.signal.aborted) void discoverProjects();
           },
           beforeWrite: write => checkTaskWrite({ ...write, environmentId: p.environmentId }, signal),
-          onOwnership: (uid, threadId) => origin.record(p.environmentId, uid, threadId),
+          onOwnership: (uid, threadId, closedBy) => origin.record(p.environmentId, uid, threadId, closedBy),
         });
       }
       if (method === "agentLookupContext" || method === "agentContextAccess") {
@@ -2699,7 +2699,7 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
     },
     questionReasons,
     checkTaskWrite: (write, signal) => checkTaskWrite({ ...write, environmentId: taskHostOf(write.headers["x-seszat-thread-id"]) }, signal),
-    onOwnership: (uid, threadId) => origin.record(taskHostOf(threadId), uid, threadId),
+    onOwnership: (uid, threadId, closedBy) => origin.record(taskHostOf(threadId ?? closedBy), uid, threadId, closedBy),
     refreshProjects() {
       if (assistant.kata && !projectSync.signal.aborted) void discoverProjects();
     },

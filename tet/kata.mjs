@@ -170,6 +170,7 @@ export function createKata(tasks, questionReasons = () => undefined) {
       labels,
       child_counts: { open: children.filter(child => child.status === "open").length, total: children.length },
       parent: links.find(link => link.type === "parent" && link.from?.uid === issue.uid)?.to,
+      parts: children.map(child => child.uid).filter(Boolean),
       ...await blocking(issue, signal, { links }),
       comments: comments.slice(-5),
       links: links.map(link => normalizeLink(issue.uid, link)).filter(Boolean),
@@ -686,11 +687,7 @@ export function createKata(tasks, questionReasons = () => undefined) {
         lead ??= caseOwner(data.issue.metadata);
         uid = data.links?.find(link => link.type === "parent" && link.from?.uid === data.issue.uid)?.to?.uid;
       }
-      return { uid: issue.uid, ref: issue.ref, title: issue.title, matter: matter ?? issue.title, lead };
-    },
-    async parentOf(uid, signal) {
-      const { data } = await tasks.request("GET", `/api/v1/issues/${encodeURIComponent(uid)}`, { signal });
-      return data?.links?.find(link => link.type === "parent" && link.from?.uid === uid)?.to?.uid;
+      return { uid: issue.uid, ref: issue.ref, title: issue.title, matter: matter ?? issue.title, lead, parts: issue.parts };
     },
     // Writes what `change` makes of the pull requests and the state of a task. Somebody else may write at the same moment, so
     // it builds on the revision it has read and starts again when there is a newer one. Nothing is written without a patch.

@@ -4,11 +4,15 @@ import { scheduledTurn } from "./jobs.mjs";
 
 export function taskOrigin(db, { tasks, snapshot, assigned }) {
   db.exec(`CREATE TABLE IF NOT EXISTS tet_task_claims (uid TEXT PRIMARY KEY, environmentId TEXT, threadId TEXT);
-    CREATE INDEX IF NOT EXISTS tet_task_claimants ON tet_task_claims(environmentId, threadId)`);
+    CREATE INDEX IF NOT EXISTS tet_task_claimants ON tet_task_claims(environmentId, threadId);
+    CREATE TABLE IF NOT EXISTS tet_task_closes (uid TEXT, environmentId TEXT, threadId TEXT, PRIMARY KEY(uid, environmentId, threadId))`);
   const sql = db.createTagStore();
 
-  function record(environmentId, uid, threadId) {
+  // A closed task is nobody's current work, so who closed it is kept apart, until somebody takes the task up again.
+  function record(environmentId, uid, threadId, closedBy) {
+    if (environmentId && closedBy) sql.run`INSERT OR IGNORE INTO tet_task_closes VALUES (${uid},${environmentId},${closedBy})`;
     if (environmentId && threadId) {
+      sql.run`DELETE FROM tet_task_closes WHERE uid=${uid}`;
       sql.run`INSERT OR REPLACE INTO tet_task_claims VALUES (${uid},${environmentId},${threadId})`;
     } else sql.run`DELETE FROM tet_task_claims WHERE uid=${uid}`;
   }
@@ -19,6 +23,9 @@ export function taskOrigin(db, { tasks, snapshot, assigned }) {
     const claims = sql.all`SELECT uid FROM tet_task_claims WHERE environmentId=${environmentId} AND threadId=${threadId}`;
     return { given, all: new Set([...given, ...claims.map(row => row.uid)]) };
   }
+
+  const closed = (environmentId, threadId) => sql.all`SELECT uid FROM tet_task_closes
+    WHERE environmentId=${environmentId} AND threadId=${threadId}`.map(row => row.uid);
 
   async function parentFor(environmentId, threadId, project, signal) {
     const { given, all: candidates } = tasksOf(environmentId, threadId);
@@ -68,5 +75,5 @@ export function taskOrigin(db, { tasks, snapshot, assigned }) {
       signal?.throwIfAborted();
     }
   }
-  return { record, apply, tasksOf };
+  return { record, apply, tasksOf, closed };
 }

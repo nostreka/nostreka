@@ -224,14 +224,16 @@ async function checkedWrite(beforeWrite, write, signal) {
   }
 }
 
-// Only a successful claim identifies the thread doing the work. Comments also add thread links.
+// Only a successful claim identifies the thread doing the work, and a successful close the one that finished it.
+// Comments also add thread links.
 function ownership(record, method, path, headers, status, raw) {
   if (!record || method !== "POST" || status < 200 || status >= 300) return;
   const action = /\/actions\/(claim|unassign|assign|close|delete)$/.exec(path)?.[1];
   if (!action) return;
   let issue;
   try { issue = JSON.parse(raw).issue; } catch { return; }
-  if (issue?.uid) record(issue.uid, action === "claim" ? headers?.["x-seszat-thread-id"] : undefined);
+  const threadId = headers?.["x-seszat-thread-id"];
+  if (issue?.uid) record(issue.uid, action === "claim" ? threadId : undefined, action === "close" ? threadId : undefined);
 }
 
 export async function proxyTasksRequest(request, response, tasks, {

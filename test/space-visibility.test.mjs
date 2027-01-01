@@ -285,6 +285,20 @@ test("local and paired conversations start cases without launching work", { time
     await post(connect(other), `${path}/${part.short_id}/actions/claim`, {});
     assert.equal((await news(connect(other), piece)).status, "returned");
     assert.equal((await news(connect(other), { withdraw: told.id })).error, "No such news from this conversation.");
+    // Closing ends the claim. The thread that closed the task, or a part of the whole, still tells that it works.
+    const { threadId: stranger } = await call("reserve", { environmentId }, space.id);
+    threads[environmentId].push({ id: stranger, title: "Stranger" });
+    list();
+    const closed = await post(connect(other), `${path}/${part.short_id}/actions/close`, { reason: "done", message: "Everything works and was checked on production.",
+      evidence: [{ type: "external", account: "Checked by hand on production." }] });
+    assert.equal(closed.issue?.status, "closed", JSON.stringify(closed));
+    for (const task of [`plans#${part.short_id}`, `plans#${old.short_id}`]) {
+      assert.equal((await news(connect(other), { ...piece, task, works: "All of it works." })).status, "returned");
+      assert.match((await news(connect(stranger), { ...piece, task })).error, /Claim the task/);
+    }
+    await post(connect(stranger), `${path}/${part.short_id}/actions/reopen`, {});
+    await post(connect(stranger), `${path}/${part.short_id}/actions/claim`, {});
+    assert.match((await news(connect(other), { ...piece, works: "Once more." })).error, /Claim the task/);
     delete threads[environmentId].find(row => row.id === threadId).settledAt;
     list();
     const details = JSON.parse((await from("GET", `/tasks/api/v1/projects${path}/${part.short_id}`)).text);

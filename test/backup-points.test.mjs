@@ -87,13 +87,18 @@ function world(t, { library = true, local = false, isDataless } = {}) {
   w.say = (id, text, ...files) => w.threads.set(id, { id, title: id, updatedAt: at(),
     messages: [{ id: id + "-1", role: "user", author: "Me", text, createdAt: at(), files: files.map((bytes, i) => ({ id: `${id}-file-${i}`, name: `${id}-${i}.pdf`, bytes })) }] });
   w.setting = { storageHostId: "nas", rootId: "backup", ...(library && { libraryRootId: "library" }) };
+  // Files on disk carry the real time. Give new ones the time of this world, like the points.
+  const dated = new Set();
+  const date = () => { for (const name of walk(synced)) if (!dated.has(name)) fs.utimesSync(join(synced, name), new Date(), new Date()), dated.add(name); };
   // A new instance each time, as after a restart.
   w.run = async (cloud = true) => {
+    date();
     const backup = createBackup(tet, w.setting, { hosts: new Map(), work, lib, changed() {},
       ...(cloud && { cloud: async folder => [...w.cloud].filter(([path]) => dirname(path) === folder)
         .map(([path, bytes]) => ({ name: basename(path), size: bytes.length, hash: xorOf(bytes) })) }) });
     await backup.start();
     await backup.close();
+    date();
     return backup.status();
   };
   w.pass = (ms = day + 1) => t.mock.timers.tick(ms);
@@ -1127,6 +1132,26 @@ test("a sync client that touches files it has sent neither stops a point nor exp
   // A file that really changed still counts as missing.
   fs.writeFileSync(join(w.synced, "Library/files", point.files[0]), "damaged");
   assert.deepEqual((await w.nas.points.read({ rootId: "backup", libraryRootId: "library" }, "state")).files, []);
+});
+
+// A sync client gives a file the time it sent it, and can send a point after conversations saved since.
+test("what was exported after a point survives cleanup when the point is sent last", async t => {
+  const w = world(t), ids = { rootId: "backup", libraryRootId: "library" };
+  w.say("kept", "Shelter");
+  assert.equal((await w.run()).error, null);
+  const before = walk(w.synced);
+  w.pass(15 * 60_000);
+  w.say("kept", "Shelter foundations", randomBytes(3000));
+  assert.equal((await w.run()).error, null);
+  const added = walk(w.synced).filter(name => !before.includes(name)), at = name => added.find(path => path.startsWith(name));
+  const [point] = before.filter(name => name.startsWith("Backup/points/"));
+  assert.equal(added.length, 2);
+  [at("Library/files/"), at("Backup/conversations/"), point].forEach((name, i) => {
+    const sent = Date.now() / 1000 + 60 * (i + 1);
+    fs.utimesSync(join(w.synced, name), sent, sent);
+  });
+  await w.nas.points.prune(ids, [basename(point)]);
+  for (const name of added) assert.ok(walk(w.synced).includes(name), name);
 });
 
 // Catches a home that asks the wrong OneDrive folder, misses later pages or calls an unread one complete.

@@ -169,7 +169,11 @@ export function createBackupPoints(db, { backupRoots, libraryRoots, verify, lock
 
   async function pointsOf(at) {
     const held = (await verified(await entries(at, ["points"]))).sort((a, b) => a.name < b.name ? -1 : 1);
-    return Promise.all(held.map(async ({ name, writtenAt }) => ({ name, writtenAt, ...await manifest(at, name) })));
+    // A sync client moves a file's time to when it sent it. Only the time in the manifest says when the point was made.
+    return Promise.all(held.map(async ({ name }) => {
+      const point = await manifest(at, name);
+      return { name, madeAt: Date.parse(point.value.createdAt), ...point };
+    }));
   }
 
   // The next point does not exist yet, but conversations exported since the newest one already rely on their files.
@@ -177,7 +181,7 @@ export function createBackupPoints(db, { backupRoots, libraryRoots, verify, lock
   async function filesSince(at, newest) {
     const files = new Set();
     for (const { path, writtenAt } of await entries(at, ["conversations"])) {
-      if (newest && (writtenAt < newest.writtenAt || newest.needs.has("conversations/" + basename(path)))) continue;
+      if (newest && (writtenAt < newest.madeAt || newest.needs.has("conversations/" + basename(path)))) continue;
       const { messages } = JSON.parse(await fs.promises.readFile(path, "utf8"));
       for (const file of messages.flatMap(message => message.files)) if (file.sha256) files.add(file.sha256);
     }
@@ -294,7 +298,7 @@ export function createBackupPoints(db, { backupRoots, libraryRoots, verify, lock
       // Anything newer can belong to the next point.
       for (const { kind, name, writtenAt } of await entries(at, ["databases", "conversations", "files"])) {
         if (removed.length >= MAX_REMOVED) break;
-        if (needed.has(kind + "/" + name) || writtenAt >= newest.writtenAt) continue;
+        if (needed.has(kind + "/" + name) || writtenAt >= newest.madeAt) continue;
         if (kind === "files") {
           const { libraryRootId } = ids;
           if (!sql.get`SELECT 1 FROM lib_backup_content WHERE rootId=${libraryRootId} AND sha256=${name}`) continue;

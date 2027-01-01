@@ -535,8 +535,8 @@ export function spaceFiles(container, space, { folder: initial, fileList, pane, 
 
   function useCopy(file, { source }) {
     confirm(t("Add this copy as a new version?", "Dodać tę kopię jako nową wersję?"), [
-      el("p", "", t(`What “${file.name}” holds now becomes the current version of “${source.name}”. You can undo it.`,
-        `Obecna treść „${file.name}” stanie się bieżącą wersją pliku „${source.name}”. Możesz to cofnąć.`)),
+      el("p", "", t(`What the copy holds now becomes the current version of “${source.name}”. You can undo it.`,
+        `Obecna treść kopii stanie się bieżącą wersją pliku „${source.name}”. Możesz to cofnąć.`)),
       source.revisionId !== source.currentRevisionId && el("p", "warning", t("The original has a newer version than the one this copy was made from. It stays in the history.",
         "Oryginał ma nowszą wersję niż ta, z której powstała kopia. Zostanie w historii.")),
       el("p", "muted", t("Messages keep opening the version they were sent with. The copy stays in its folder.",

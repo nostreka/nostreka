@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
-import { createHash, hash } from "node:crypto";
+import { createHash, hash, randomBytes } from "node:crypto";
 import { chmodSync, closeSync, copyFileSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { CONTENT_KEYS, neededBy } from "./backup-points.mjs";
 import { createLibrary } from "./library.mjs";
 import { putRevision } from "./file-history.mjs";
+import { writePrivateJsonAtomic } from "./private-json.mjs";
 
 function readFile(files, sha256) {
   if (!/^[a-f0-9]{64}$/.test(sha256) || !lstatSync(files).isDirectory())
@@ -60,6 +61,20 @@ function importRecord(db, lib, record) {
   lib.importConversation({ ...record, source: "backup" }, { spaceId: space.id });
 }
 
+// A home merged with a work engine opens only with both IDs in its configuration, and the backup holds no configuration.
+function restoreIdentity(db, dir) {
+  const table = name => db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(name);
+  const identity = table("tet_owner") && db.prepare("SELECT owner, home FROM tet_owner").get();
+  if (!identity) return;
+  const engine = table("tet_merged_engine") && db.prepare("SELECT environmentId FROM tet_merged_engine").get()?.environmentId;
+  const config = join(dir, "config.json");
+  if (engine && !existsSync(config)) {
+    writePrivateJsonAtomic(config, { owner: identity.owner, homeEnvironmentId: identity.home, mergedEngineId: engine, tetOnly: false,
+      devices: [randomBytes(32).toString("base64url")] });
+  }
+  console.log(`Environment ID for this home: ${engine || identity.home}`);
+}
+
 function restoreExport(root, dir) {
   const database = join(dir, "tet.sqlite");
   if (!lstatSync(database).isFile()) throw new Error("Place the home snapshot first.");
@@ -68,6 +83,7 @@ function restoreExport(root, dir) {
   using db = new DatabaseSync(database);
   db.exec("PRAGMA foreign_keys=ON");
   const lib = createLibrary(db);
+  restoreIdentity(db, dir);
   const threads = join(root, "threads");
   const files = join(root, "files");
   // A home without exported conversations has no thread folder.
@@ -240,6 +256,7 @@ function restorePoint(root, dir, points, storageHost, chosen) {
   using db = new DatabaseSync(database);
   db.exec("PRAGMA foreign_keys=ON");
   const lib = createLibrary(db);
+  restoreIdentity(db, dir);
   const files = join(dirname(root), library, "files");
   const host = storageHost ?? point.storageHostId;
   db.exec("BEGIN");

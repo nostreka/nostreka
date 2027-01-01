@@ -97,29 +97,39 @@ export function createBackupPoints(db, { backupRoots, libraryRoots, verify, lock
     return found;
   }
 
-  // Only content that was read back since its last change counts. A damaged file counts as absent.
-  function intact(entry) {
-    const row = sql.get`SELECT stamp, sha256, quickXor FROM lib_backup_checked WHERE path=${entry.path}`;
-    return row?.stamp === entry.stamp && row.sha256.startsWith(entry.sha) ? row : null;
+  async function measure({ path, stamp }) {
+    const file = await fs.promises.open(path, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0)).catch(missing);
+    if (!file) return;
+    try {
+      const sha = createHash("sha256"), xor = quickXor();
+      for await (const bytes of file.createReadStream({ autoClose: false })) {
+        sha.update(bytes);
+        xor.update(bytes);
+      }
+      await file.sync();
+      sql.run`INSERT OR REPLACE INTO lib_backup_checked VALUES (${path}, ${stamp}, ${sha.digest("hex")}, ${xor.digest()})`;
+    } finally { await file.close(); }
+  }
+
+  // Only content that was read back since its last change counts. A damaged file counts as absent. A sync client sets
+  // a file's times again once it has sent it, so a file changed since its reading is read again at once.
+  async function verified(found) {
+    const held = [];
+    for (const entry of found) {
+      const read = () => sql.get`SELECT stamp, sha256, quickXor FROM lib_backup_checked WHERE path=${entry.path}`;
+      if ((read()?.stamp ?? entry.stamp) !== entry.stamp) await measure(entry);
+      const checked = read();
+      if (checked?.stamp === entry.stamp && checked.sha256.startsWith(entry.sha)) held.push({ ...entry, checked });
+    }
+    return held;
   }
 
   async function readBack(at, job) {
     const all = await entries(at);
     const open = all.filter(({ path, stamp }) => sql.get`SELECT stamp FROM lib_backup_checked WHERE path=${path}`?.stamp !== stamp);
     job.left = open.length;
-    for (const { path, stamp } of open) {
-      const file = await fs.promises.open(path, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0)).catch(missing);
-      if (file) {
-        try {
-          const sha = createHash("sha256"), xor = quickXor();
-          for await (const bytes of file.createReadStream({ autoClose: false })) {
-            sha.update(bytes);
-            xor.update(bytes);
-          }
-          await file.sync();
-          sql.run`INSERT OR REPLACE INTO lib_backup_checked VALUES (${path}, ${stamp}, ${sha.digest("hex")}, ${xor.digest()})`;
-        } finally { await file.close(); }
-      }
+    for (const entry of open) {
+      await measure(entry);
       job.left--;
     }
     const kept = new Set(all.map(entry => entry.path));
@@ -158,8 +168,12 @@ export function createBackupPoints(db, { backupRoots, libraryRoots, verify, lock
   }
 
   async function pointsOf(at) {
-    const held = (await entries(at, ["points"])).filter(intact).sort((a, b) => a.name < b.name ? -1 : 1);
-    return Promise.all(held.map(async ({ name, writtenAt }) => ({ name, writtenAt, ...await manifest(at, name) })));
+    const held = (await verified(await entries(at, ["points"]))).sort((a, b) => a.name < b.name ? -1 : 1);
+    // A sync client moves a file's time to when it sent it. Only the time in the manifest says when the point was made.
+    return Promise.all(held.map(async ({ name }) => {
+      const point = await manifest(at, name);
+      return { name, madeAt: Date.parse(point.value.createdAt), ...point };
+    }));
   }
 
   // The next point does not exist yet, but conversations exported since the newest one already rely on their files.
@@ -167,7 +181,7 @@ export function createBackupPoints(db, { backupRoots, libraryRoots, verify, lock
   async function filesSince(at, newest) {
     const files = new Set();
     for (const { path, writtenAt } of await entries(at, ["conversations"])) {
-      if (newest && (writtenAt < newest.writtenAt || newest.needs.has("conversations/" + basename(path)))) continue;
+      if (newest && (writtenAt < newest.madeAt || newest.needs.has("conversations/" + basename(path)))) continue;
       const { messages } = JSON.parse(await fs.promises.readFile(path, "utf8"));
       for (const file of messages.flatMap(message => message.files)) if (file.sha256) files.add(file.sha256);
     }
@@ -188,7 +202,7 @@ export function createBackupPoints(db, { backupRoots, libraryRoots, verify, lock
       return files;
     }
     if (what === "point") return (await manifest(at, name)).value;
-    const held = (await entries(at)).map(entry => ({ ...entry, checked: intact(entry) })).filter(entry => entry.checked);
+    const held = await verified(await entries(at));
     check(what === "state" || what === "hashes", 400, "Unknown backup reading.");
     const present = new Map(held.map(entry => [entry.kind + "/" + entry.name, entry]));
     const points = what === "hashes" ? [{ name, ...await manifest(at, name) }] : await pointsOf(at);
@@ -227,7 +241,7 @@ export function createBackupPoints(db, { backupRoots, libraryRoots, verify, lock
       const at = folders(ids, true);
       const value = JSON.parse(await fs.promises.readFile(staged, "utf8"));
       check(value?.version === 1 && Array.isArray(value.missing) && value.library === basename(at.library.realPath), 400, "Invalid backup point.");
-      const held = new Set((await entries(at, ["databases", "conversations", "files"])).filter(intact).map(entry => entry.kind + "/" + entry.name));
+      const held = new Set((await verified(await entries(at, ["databases", "conversations", "files"]))).map(entry => entry.kind + "/" + entry.name));
       const known = new Set(value.missing);
       const absent = neededBy(value).filter(path => !held.has(path) && !known.has(path));
       if (absent.length) return { missing: absent.length };
@@ -284,7 +298,7 @@ export function createBackupPoints(db, { backupRoots, libraryRoots, verify, lock
       // Anything newer can belong to the next point.
       for (const { kind, name, writtenAt } of await entries(at, ["databases", "conversations", "files"])) {
         if (removed.length >= MAX_REMOVED) break;
-        if (needed.has(kind + "/" + name) || writtenAt >= newest.writtenAt) continue;
+        if (needed.has(kind + "/" + name) || writtenAt >= newest.madeAt) continue;
         if (kind === "files") {
           const { libraryRootId } = ids;
           if (!sql.get`SELECT 1 FROM lib_backup_content WHERE rootId=${libraryRootId} AND sha256=${name}`) continue;

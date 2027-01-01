@@ -935,7 +935,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       threadTasks: Array.isArray(v.section?.threads) ? threadTasks(spaceId, v.section.threads) : undefined,
       all: v.all, show: v.show, environmentId: v.environmentId, spaceId, spaces: catalog?.spaces ?? [], activeProjects: activeProjects(),
       accessRevision, offline: !catalog || homeOffline, readOnly: readOnly(v), messages: [],
-      keepsDeliveries: catalog?.fileDeliveryVersion === 1 || undefined, searchesFiles: catalog?.fileSearchVersion === 1 || undefined,
+      keepsDeliveries: catalog?.fileDeliveryVersion === 1 || undefined, copiesFiles: catalog?.fileCopiesVersion === 1 || undefined, searchesFiles: catalog?.fileSearchVersion === 1 || undefined,
       canManageStorage: canManageStorage(v), storageTransport: homeOffline ? home?.transport() : undefined,
       localFiles: !!homeConfig?.socket && localOwner(hosts.get(catalog?.homeEnvironmentId), true) &&
         (catalog?.spaces.find(s => s.id === spaceId)?.storageHostId ?? catalog?.defaultStorageHostId ?? catalog?.homeEnvironmentId) === catalog?.homeEnvironmentId,
@@ -2914,7 +2914,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     if (method === "fileSearch") return library(method, spaceId, params, v.cancel.signal);
     if (method === "messageFiles") return ownMessageFiles(params, v.cancel.signal);
     if (deliveredFileMethods.includes(method)) {
-      if (readOnly(v) && !["fileHistory", "deletedFiles"].includes(method)) fail(403, "Read-only Space.");
+      if (readOnly(v) && !["fileHistory", "deletedFiles", "fileCopies"].includes(method)) fail(403, "Read-only Space.");
       const value = await library(method, spaceId, params, v.cancel.signal);
       if (method !== "deletedFiles") return value;
       const held = new Set([spaceId, ...catalog.spaces.filter(s => s.parentId === spaceId).map(s => s.id)]);

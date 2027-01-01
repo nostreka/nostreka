@@ -1,17 +1,17 @@
 // SPDX-License-Identifier: MPL-2.0
-// Where to move files: the folders of a Space, one level at a time.
+// Where to put files: the folders of a Space, one level at a time.
 import { button, dialog, el, field, report, request, t } from "./ui.js";
 import { childPath } from "./space-path.js";
 
 // `useless(path)` tells where nothing would change and `hidden(path)` which folders are no choice. Answers with a path, or nothing.
-export function chooseFolder({ title, subject, root, start = "", useless = () => false, hidden = () => false }) {
+export function chooseFolder({ title, subject, note, label = t("Move here", "Przenieś tutaj"), root, start = "", useless = () => false, hidden = () => false }) {
   let folder = start, current = 0;
   const crumbs = el("nav", "row wrap file-path");
   crumbs.ariaLabel = t("Folder", "Folder");
   const list = el("div", "folder-choices");
   const create = el("div", "row folder-new");
-  const accept = button(t("Move here", "Przenieś tutaj"), () => box.close("move"), "primary");
-  const box = dialog(title, el("small", "", subject), crumbs, list, create,
+  const accept = button(label, () => box.close("chosen"), "primary");
+  const box = dialog(title, el("small", "", subject), note && el("p", "", note), crumbs, list, create,
     el("div", "row wrap end", button(t("Cancel", "Anuluj"), () => box.close()), accept));
   box.classList.add("folder-chooser");
   const alert = box.querySelector("[role=alert]");
@@ -61,5 +61,5 @@ export function chooseFolder({ title, subject, root, start = "", useless = () =>
     }
   }
   void browse(start);
-  return new Promise(resolve => box.addEventListener("close", () => resolve(box.returnValue === "move" ? folder : undefined)));
+  return new Promise(resolve => box.addEventListener("close", () => resolve(box.returnValue === "chosen" ? folder : undefined)));
 }

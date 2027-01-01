@@ -132,14 +132,27 @@ export function createFileHistory(db, { lib }) {
     return correct(reader, "restore", p, [id, revisionId, baseRevisionId], () => {
       const versions = reviewed(reader, id, baseRevisionId), { name, mime, size, sha256, stored, spaceId } = pick(versions, revisionId);
       if (sha256 === versions[0].sha256) return;
-      const key = JSON.stringify(["", p.operationId]);
-      const added = lib.deliver(spaceId, { id, baseRevisionId, saveKey: "restore:" + p.operationId, name, mime, sha256, size, version: nextVersion(id), stored });
-      sql.run`INSERT INTO lib_deliveries(key, uploadId, digest, input, spaceId, hostId, rootId, state, itemId, revisionId, version, createdAt)
-        VALUES (${key}, ${randomBytes(32).toString("base64url")}, '', ${JSON.stringify({ name, mime, size, sha256 })}, ${spaceId}, ${stored.hostId}, ${stored.rootId},
-          'confirmed', ${id}, ${added.revisionId}, ${added.version}, ${added.createdAt})`;
-      return { items: [id], added: added.revisionId };
+      return add(spaceId, { id, baseRevisionId, saveKey: "restore:" + p.operationId, name, mime, sha256, size, stored }, p.operationId);
     });
   }
+
+  function add(spaceId, { name, mime, size, sha256, stored, ...rest }, operationId, uploadId = randomBytes(32).toString("base64url")) {
+    const { id, revisionId, version, createdAt } = lib.deliver(spaceId, { ...rest, name, mime, sha256, size, version: nextVersion(rest.id), stored });
+    sql.run`INSERT INTO lib_deliveries(key, uploadId, digest, input, spaceId, hostId, rootId, state, itemId, revisionId, version, createdAt)
+      VALUES (${JSON.stringify(["", operationId])}, ${uploadId}, '', ${JSON.stringify({ name, mime, size, sha256 })}, ${spaceId}, ${stored.hostId}, ${stored.rootId},
+        'confirmed', ${id}, ${revisionId}, ${version}, ${createdAt})`;
+    return { items: [id], added: revisionId };
+  }
+
+  // A changed copy from a folder becomes the newest version. `content` names what storage has by now, and has no
+  // `stored` when it is what the document holds already.
+  const copyInput = ({ id, itemId, revisionId, baseRevisionId }) => [id, itemId, revisionId, baseRevisionId];
+  const addCopy = (reader, p, { uploadId, ...content }) => correct(reader, "copy", p, copyInput(p), () => {
+    const [{ spaceId }] = reviewed(reader, p.id, p.baseRevisionId);
+    if (content.stored) return add(spaceId, { id: p.id, baseRevisionId: p.baseRevisionId, saveKey: "copy:" + p.operationId, ...content }, p.operationId, uploadId);
+  });
+  // The answer to the same request made before.
+  const copied = (reader, p) => find(p.operationId) && correct(reader, "copy", p, copyInput(p));
 
   // Only the last correction of these documents, and only while they are as it left them. Below that there can be versions
   // that an undone restoration added.
@@ -189,5 +202,5 @@ export function createFileHistory(db, { lib }) {
     };
   }
 
-  return { list, separate, merge, choose, restore, undo, nextVersion };
+  return { list, separate, merge, choose, restore, undo, nextVersion, addCopy, copied };
 }

@@ -3,6 +3,7 @@
 // answer here is `confirmed`. Everything before that is `pending`, whatever has already arrived in storage.
 import { createHash, randomBytes } from "node:crypto";
 import { fail } from "../shared/seszat.mjs";
+import { createFileCopies } from "./file-copies.mjs";
 import { createFileHistory } from "./file-history.mjs";
 import { EMPTY_SHA256 } from "./library-files.mjs";
 import { createLibraryTrash } from "./library-trash.mjs";
@@ -38,11 +39,13 @@ export function createDeliveries(db, { rootId, lib, storage, resolve, rootOf = (
     if (!local(hostId)) return storage.call(hostId, run);
     if (!library) fail(503, "The files library is not configured on this computer.");
     return run({ libraryExpect: library.expect, libraryStore: library.store, libraryForget: library.forget, libraryRemove: library.remove, libraryTicket: library.ticket,
+      libraryChunk: (uploadId, offset, bytes) => library.append(uploadId, offset, [bytes]),
       libraryRead: (ticket, range) => library.open(ticket, range) });
   }
 
   const trash = createLibraryTrash(db, { lib, onStorage });
   const history = createFileHistory(db, { lib });
+  const copies = createFileCopies(db, { lib, storage, onStorage, history, rootId });
 
   // A storage host that needs an update or lost the upload is an outage. The computer keeps its copy and asks again.
   // A full disk is an answer, because the way back to the computer carries no error codes.
@@ -364,7 +367,7 @@ export function createDeliveries(db, { rootId, lib, storage, resolve, rootOf = (
 
   const operations = { reuse, begin, chunk, commit, describe, cancel, read, readChunk };
   return {
-    bytes, savedChunk, trash, history,
+    bytes, savedChunk, trash, history, copies,
     sweep: () => Promise.all([sweep(), trash.sweep()]),
     // Refresh a worker receipt after Tet cached its report while the upload was still pending.
     receipt(worker, spaceId, file) {

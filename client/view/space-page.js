@@ -890,7 +890,7 @@ export function spacePage(main) {
     const created = isFiles && !files;
     if (created) files = spaceFiles(fileArea, space, { folder: state.folder, fileList: state.fileList, pane, refreshStorage: storage.refresh, moved: drawPath,
       projects: () => state.spaces.filter(s => s.parentId === space.id && (space.archived || !s.archived)),
-      all: all && (() => state.spaces.filter(s => !s.archived)), about: () => storage.about(), keepsDeliveries: state.keepsDeliveries, searches: state.searchesFiles,
+      all: all && (() => state.spaces.filter(s => !s.archived)), about: () => storage.about(), keepsDeliveries: state.keepsDeliveries, copiesFiles: state.copiesFiles, searches: state.searchesFiles,
       parent: space.parentId && state.spaces.find(s => s.id === space.parentId), thread: () => fromThread, access: revision,
       holder: id => state.spaces.find(s => s.id === id)?.parentId ?? id,
       unseen: () => unseenSpaces(all ? "personal" : space.id, state.spaces) });

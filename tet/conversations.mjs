@@ -101,12 +101,13 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
     if (sql.run`INSERT OR IGNORE INTO tet_contact_messages(threadId,eventId) VALUES (${threadId},${eventId})`.changes) changed();
   }
   function unreadMessages() {
-    return sql.all`SELECT eventId FROM tet_contact_messages JOIN tet_contact USING(threadId) WHERE unread=1`
+    return sql.all`SELECT eventId FROM tet_contact_messages m JOIN tet_contact USING(threadId) WHERE unread=1 ORDER BY m.rowid`
       .map(({ eventId }) => ({ id: "message:" + eventId, spaceId: "personal", eventId, message: true }));
   }
   function readMessage(eventId) {
-    if (sql.run`UPDATE tet_contact_messages SET unread=0 WHERE unread=1 AND eventId=${eventId}
-      AND threadId=(SELECT threadId FROM tet_contact)`.changes) changed();
+    // The latest message on screen also covers older pages, never a delivery racing this request.
+    if (sql.run`UPDATE tet_contact_messages SET unread=0 WHERE unread=1 AND threadId=(SELECT threadId FROM tet_contact)
+      AND rowid <= (SELECT m.rowid FROM tet_contact_messages m JOIN tet_contact USING(threadId) WHERE eventId=${eventId})`.changes) changed();
     return true;
   }
   function personPost(ref) {

@@ -501,7 +501,7 @@ test("migrating two per-Space contacts keeps Personal and delivers pending remin
   other.readMessage(day);
   other.readMessage(day);
   await assistant.deliver("personal", day, "Yesterday", signal);
-  conversation.readMessage(notifications[0].eventId);
+  // The earlier reminder may be outside the first page when the person opens Tet.
   assert.deepEqual(conversation.unreadMessages(), [{ id: "message:" + next, spaceId: "personal", eventId: next, message: true }]);
   other.readMessage(next);
   assert.deepEqual(conversation.unreadMessages(), []);

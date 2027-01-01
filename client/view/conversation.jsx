@@ -589,10 +589,8 @@ function Conversation({ ref, state }) {
     if (!tet || !visible || offline || state.loading || state.error || preview || overlay || !latest) return;
     const node = scroll.current;
     if (document.hidden || !node?.clientHeight || node.closest("[inert], [hidden]")) return;
-    for (const event of state.unreadEvents ?? []) {
-      if (event.message && messages.some(m => m.eventId === event.eventId))
-        request("readNotification", { id: event.id }).catch(() => {});
-    }
+    const event = state.unreadEvents?.findLast(n => n.message && messages.some(m => m.eventId === n.eventId));
+    if (event) request("readNotification", { id: event.id }).catch(() => {});
   }, [tet, visible, offline, state.loading, state.error, preview, overlay, latest, state.unreadEvents, state.messages]);
 
   // Only the foreground conversation may page back to the unread boundary.

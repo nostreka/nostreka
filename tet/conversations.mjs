@@ -19,6 +19,9 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
   const sql = db.createTagStore();
   db.exec(`
     CREATE TABLE IF NOT EXISTS tet_contact (id INTEGER PRIMARY KEY CHECK(id=1), threadId TEXT UNIQUE NOT NULL);
+    CREATE TABLE IF NOT EXISTS tet_contact_messages (
+      threadId TEXT, eventId TEXT, unread INTEGER DEFAULT 1, PRIMARY KEY(threadId,eventId));
+    CREATE INDEX IF NOT EXISTS tet_contact_unread ON tet_contact_messages(threadId) WHERE unread=1;
     CREATE TABLE IF NOT EXISTS tet_job_files (
       threadId TEXT, eventId TEXT, id TEXT, name TEXT, mime TEXT, bytes BLOB, publishedHeight INTEGER, version INTEGER,
       PRIMARY KEY(threadId,eventId,id));
@@ -92,6 +95,19 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
   function contact() {
     const row = sql.get`SELECT threadId FROM tet_contact WHERE id=1`;
     return row && liveRef(home.environmentId, row.threadId);
+  }
+  // Keep the receipt after reading. Retrying a delivery with a lost acknowledgement must not light the badge again.
+  function deliveredMessage(threadId, eventId) {
+    if (sql.run`INSERT OR IGNORE INTO tet_contact_messages(threadId,eventId) VALUES (${threadId},${eventId})`.changes) changed();
+  }
+  function unreadMessages() {
+    return sql.all`SELECT eventId FROM tet_contact_messages JOIN tet_contact USING(threadId) WHERE unread=1`
+      .map(({ eventId }) => ({ id: "message:" + eventId, spaceId: "personal", eventId, message: true }));
+  }
+  function readMessage(eventId) {
+    if (sql.run`UPDATE tet_contact_messages SET unread=0 WHERE unread=1 AND eventId=${eventId}
+      AND threadId=(SELECT threadId FROM tet_contact)`.changes) changed();
+    return true;
   }
   function personPost(ref) {
     if (!isContact(ref)) return;
@@ -564,5 +580,5 @@ export function createConversations(db, { lib, catalog, hosts, home, memory, cha
     await stopWork(host, ref.threadId, current, commandId);
     changed();
   }
-  return { contact, hasPost, personPost, storeFile, storeNotice, jobFiles, jobFile, forgetFiles, isContact, history, prior, prepare, outcome, submit, answer, withdraw, deliver, adopt, job, jobs, control };
+  return { contact, deliveredMessage, unreadMessages, readMessage, hasPost, personPost, storeFile, storeNotice, jobFiles, jobFile, forgetFiles, isContact, history, prior, prepare, outcome, submit, answer, withdraw, deliver, adopt, job, jobs, control };
 }

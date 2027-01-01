@@ -18,7 +18,7 @@ const time = value => Date.parse(value?.toJSON?.() ?? value) || 0;
 // Someone who wrote to Tet within the last hour is still up.
 const awake = 60 * 60_000;
 const silentEvents = ["integration/", "integration-setup/", "entrusted/", "sent-ask:", "sent-answer:"];
-const silentEvent = id => id.startsWith(eventPrefix) || silentEvents.some(prefix => id.startsWith(prefix));
+export const silentEvent = id => id.startsWith(eventPrefix) || silentEvents.some(prefix => id.startsWith(prefix));
 const interimPhase = phase => phase === "commentary" || phase === "partial_answer";
 
 // Events from Tet's contact thread projection: the final assistant reply of each

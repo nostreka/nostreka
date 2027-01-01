@@ -146,6 +146,7 @@ test("a consultation returns to Tet after another question without posting the h
   assert.equal(conversation.recent.at(-1).text, "Co z piątkiem?");
   const text = "Wracając do serwera. Na razie bym go nie kupował. Mamy spory zapas.";
   await use("say", { text });
+  assert.deepEqual(h.conversation.unreadMessages().map(m => m.eventId), [events[0].eventId]);
   await agent.background.check(signal);
   assert.equal(card().replyPending, false);
   assert.equal(events.length, 1);
@@ -1071,6 +1072,7 @@ test("queued messages, events and choice answers rotate Spaces and only an unint
   await check();
   assert.equal(runs.length, 4);
   assert.equal(threadMessages.length, 7);
+  assert.deepEqual(h.conversation.unreadMessages().map(m => m.eventId), [runs[3].applicationEvent.eventId]);
   const idea = agent.background.ideas.read("personal", threadMessages.at(-1).applicationEvent.eventId);
   assert.equal(idea.status, "told");
   assert.match(idea.message, /Zrób karmnik/);

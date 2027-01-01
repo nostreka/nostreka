@@ -649,6 +649,28 @@ function fakeTetHome() {
   return home;
 }
 
+test("a long daily report reaches the paired phone as a Tet message for the contact", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "nostreka-report-"));
+  const home = fakeTetHome(), device = phone(), threadId = "tet-contact";
+  const sent = [];
+  const notifier = tetNotifier({ file: join(dir, "notifications.sqlite"), home, contact: () => ({ threadId }),
+    send: async message => { sent.push(message); return true; } });
+  t.after(() => { notifier.close(); rmSync(dir, { recursive: true, force: true }); });
+  notifier.register("phone", { publicKey: device.publicKey, kinds: ["tet-message"] });
+  notifier.start();
+  home.push({ thread: { id: threadId }, messages: [{
+    id: "report", threadId, role: "system", createdBy: "system", creationSource: "sdk",
+    applicationEvent: { agentId: "tet", eventId: "daily-report/2027-01-01" },
+    text: "Raport dzienny " + "Pozycja. ".repeat(1000), createdAt: new Date(Date.now() + 1000).toISOString(),
+  }] });
+  await until(() => sent.length === 1);
+  const [message] = sent;
+  const payload = openBox(device.privateKey, message.eventId, message.recipients[0].box);
+  assert.equal(payload.kind, "tet-message");
+  assert.equal(payload.threadId, threadId);
+  assert.match(payload.body, /^Raport dzienny/);
+});
+
 // Catches missing Tet kinds, wrong sender/routing fields, duplicate notifications after a restart,
 // or failed hand-offs retrying beyond the bound or after revocation.
 test("Tet notifies paired phones for messages, cards and reminders once across restarts", async t => {

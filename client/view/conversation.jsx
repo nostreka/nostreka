@@ -340,7 +340,7 @@ function Conversation({ ref, state }) {
   const queue = state.inspectable && !state.archived && !state.readOnly ? messages.filter(m => m.queuedRunId) : [];
   const unread = messages.filter(m => m.waitsForAgent);
   const remaining = [];
-  const events = new Map(state.unreadEvents?.map(n => [n.eventId, n.id]));
+  const events = new Map(state.unreadEvents?.filter(n => !n.message).map(n => [n.eventId, n.id]));
   for (const n of state.notifications ?? []) {
     if (n.readAt) continue;
     if (tet && n.eventId && messages.some(m => m.eventId === n.eventId)) events.set(n.eventId, n.id);
@@ -584,6 +584,16 @@ function Conversation({ ref, state }) {
   useLayoutEffect(() => {
     if (!visible) entering.current = following.current;
   }, [visible]);
+
+  useEffect(() => {
+    if (!tet || !visible || offline || state.loading || state.error || preview || overlay || !latest) return;
+    const node = scroll.current;
+    if (document.hidden || !node?.clientHeight || node.closest("[inert], [hidden]")) return;
+    for (const event of state.unreadEvents ?? []) {
+      if (event.message && messages.some(m => m.eventId === event.eventId))
+        request("readNotification", { id: event.id }).catch(() => {});
+    }
+  }, [tet, visible, offline, state.loading, state.error, preview, overlay, latest, state.unreadEvents, state.messages]);
 
   // Only the foreground conversation may page back to the unread boundary.
   useLayoutEffect(() => {

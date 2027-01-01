@@ -323,6 +323,7 @@ test("Tet uses one conversation across Spaces while keeping each reminder's Spac
   const catalog = createCatalog(lib, hosts);
   const conversation = createConversations(db, { lib, catalog, hosts, home, memory: {}, changed() {} });
   const starts = [];
+  const table = lib.createProject({ name: "Stół", parentId: workshop.id });
   const memory = { async history(space, terms) {
     const ref = { source: "seszat", environmentId: "home", threadId: "bench", messageId: "words" };
     return { passages: space === workshop.id && terms.includes("lathe") ?
@@ -395,10 +396,11 @@ test("Tet uses one conversation across Spaces while keeping each reminder's Spac
   home.client.threads.respondToRequest = async () => {
     messages.set(answer, { threadId, messageId: answer, runId: "choice", role: "user", text: "Zacząć?\nTak", createdAt: new Date() });
     await tool(answer, "seszat_turn_context");
-    await tool(answer, "start_matter", { environmentId: "laptop", title: "Raport", brief: "Przygotuj raport" });
+    await assert.rejects(tool(answer, "start_matter", { environmentId: "laptop", title: "Raport", brief: "Przygotuj raport", project: "Szopa" }), /No such project/);
+    await tool(answer, "start_matter", { environmentId: "laptop", title: "Raport", brief: "Przygotuj raport", project: "stół" });
   };
   await read("respondTet", { id: "personal" }, { targetThreadId: threadId, requestId, answers: { task: "Tak" } }, signal, true);
-  assert.deepEqual(starts.map(({ method, space }) => [method, space]), [["startWork", workshop.id]]);
+  assert.deepEqual(starts.map(({ method, space, params }) => [method, space, params.projectId]), [["startWork", workshop.id, table.id]]);
   assert.equal(db.prepare("SELECT kind FROM tet_runs WHERE runId='choice'").get().kind, "answer");
 
   // Filing a Space away must not silence a reminder agreed there.

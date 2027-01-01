@@ -218,6 +218,10 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
     db.exec('ALTER TABLE lib_spaces ADD COLUMN kataName TEXT');
     hasKataNameColumn = true;
   }
+  if (projectsEnabled) {
+    const cols = new Set(db.prepare('PRAGMA table_info(lib_spaces)').all().map(col => col.name));
+    for (const name of ['createdAt', 'pinnedAt', 'pinnedFiles']) if (!cols.has(name)) db.exec(`ALTER TABLE lib_spaces ADD COLUMN ${name} TEXT`);
+  }
   const isProject = id => typeof id === 'string' && (id.startsWith('kata-') ||
     Boolean(sql.get`SELECT 1 FROM lib_spaces WHERE id=${id} AND parentId IS NOT NULL`));
   // In an older release the person can also move a thread into a project itself.
@@ -284,6 +288,7 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
             sql.run`INSERT INTO lib_spaces(id,name,folderName,folderCreated,parentId,seesOthers,visibleToOthers) VALUES (${id},${name},${folderName},0,
               ${parentId},${Number(switches(parentId).seesOthers)},${Number(switches(parentId).visibleToOthers)})`;
           }
+          if (projectsEnabled) sql.run`UPDATE lib_spaces SET createdAt=${new Date().toISOString()} WHERE id=${id}`;
           insertedIds.push(id);
         }
       }
@@ -314,9 +319,10 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
   const validDescription = value => typeof value === 'string' && value.trim().length <= MAX_DESCRIPTION;
 
   function spaceInfo(row) {
-    const { folderCreated: _folderCreated, kataName: _kataName, parentId, ...rest } = row;
+    const { folderCreated: _folderCreated, kataName: _kataName, createdAt: _createdAt, pinnedAt, pinnedFiles, parentId, ...rest } = row;
     const archived = row.archived || (parentId && sql.get`SELECT archived FROM lib_spaces WHERE id=${parentId}`.archived);
-    return { ...rest, ...(parentId && { parentId }), archived: Boolean(archived), seesOthers: Boolean(row.seesOthers),
+    return { ...rest, ...(parentId && { parentId }), ...(pinnedAt && { pinned: true }),
+      ...(parentId && pinnedFiles && { pinnedFiles: JSON.parse(pinnedFiles) }), archived: Boolean(archived), seesOthers: Boolean(row.seesOthers),
       ...(projects.has(row.id) && { kataProject: projects.get(row.id) }), visibleToOthers: Boolean(row.visibleToOthers) };
   }
 
@@ -355,7 +361,14 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
       const own = Boolean(sql.get`SELECT archived FROM lib_spaces WHERE id=${id}`.archived);
       const { name = current.name, archived = own, seesOthers = current.seesOthers,
         visibleToOthers = current.visibleToOthers, description = current.description, parentId = current.parentId,
-        storageHostId = current.storageHostId, storageRootId = current.storageRootId } = changes;
+        storageHostId = current.storageHostId, storageRootId = current.storageRootId, pinned, pinnedFiles } = changes;
+      if (pinned !== undefined || pinnedFiles !== undefined) {
+        check(projectsEnabled, 503, 'Projects are not enabled here yet.');
+        check(['undefined', 'boolean'].includes(typeof pinned));
+        check(pinnedFiles === undefined || (current.parentId && Array.isArray(pinnedFiles) && pinnedFiles.length <= 20 && pinnedFiles.every(valid)), 400, 'Pin up to 20 files.');
+        if (pinned !== undefined) sql.run`UPDATE lib_spaces SET pinnedAt=${pinned ? new Date().toISOString() : null} WHERE id=${id}`;
+        if (pinnedFiles) sql.run`UPDATE lib_spaces SET pinnedFiles=${pinnedFiles.length ? json([...new Set(pinnedFiles)]) : null} WHERE id=${id}`;
+      }
       check(valid(name) && typeof archived === 'boolean' && !(id === 'personal' && archived));
       check(!current.kataProject || name === current.name);
       check(typeof seesOthers === 'boolean' && typeof visibleToOthers === 'boolean' && validDescription(description));
@@ -446,6 +459,7 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
           VALUES (${projectId},${trimmed},${description.trim()},${folderName},0,${parent.id},${parent.storageHostId ?? null},${parent.storageRootId ?? null},
             ${Number(parent.seesOthers)},${Number(parent.visibleToOthers)})`;
       }
+      if (projectsEnabled) sql.run`UPDATE lib_spaces SET createdAt=${new Date().toISOString()} WHERE id=${projectId}`;
       if (kataProject) projects.set(projectId, kataProject);
       if (spaceFiles?.enabled) {
         const sp = space(projectId);
@@ -706,6 +720,19 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
       JOIN lib_threads t ON t.key=d.root JOIN lib_spaces p ON p.id=t.projectId AND p.parentId=t.spaceId
       JOIN lib_revisions r ON r.id=d.itemId AND r.spaceId=t.spaceId WHERE d.state='confirmed'`;
     return new Map([...Map.groupBy(rows, row => row.itemId)].map(([id, group]) => [id, group.map(row => row.projectId)]));
+  }
+
+  // When each project was created or last got a file, from a conversation or in its folder. Clients add its conversations.
+  function projectActivity() {
+    if (!projectsEnabled) return new Map();
+    const has = name => sql.get`SELECT 1 FROM sqlite_schema WHERE type='table' AND name=${name}`;
+    const rows = [...sql.all`SELECT id, createdAt AS at FROM lib_spaces WHERE parentId IS NOT NULL AND createdAt IS NOT NULL`,
+      ...(spaceFiles?.enabled ? sql.all`SELECT spaceId AS id, max(updatedAt) AS at FROM lib_space_files WHERE deleted=0 GROUP BY spaceId` : []),
+      ...(has('lib_deliveries') ? sql.all`SELECT t.projectId AS id, max(d.createdAt) AS at FROM lib_deliveries d
+        JOIN lib_threads t ON t.key=d.root WHERE d.state='confirmed' AND t.projectId IS NOT NULL GROUP BY t.projectId` : [])];
+    const latest = new Map();
+    for (const { id, at } of rows) if (!latest.has(id) || at > latest.get(id)) latest.set(id, at);
+    return latest;
   }
 
   function projectThreadKeys(projectId) {
@@ -1779,7 +1806,7 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
     return { space: space(id), status: storageStatus(id, { all: true }) };
   }
 
-  return { spaces, space, allSpaces, assignments, lookupOff, setLookupOff, lookupsOff, reserveHandoff, finishHandoff, moveContinuation, handoffs, linkProjects, renameProject, createProject, createSpace, updateSpace, previewProjectMove, spaceDeletePreview, deleteSpace, move, assign, keep, unplaced, place, projectOf, setThreadProject, deliveredProjects, projectThreadKeys, spaceOf, savedSpaceOf, hideFile, showFile, fileHidden, hiddenFiles, environmentOf, canRead, canReadRestored, page,
+  return { spaces, space, allSpaces, assignments, lookupOff, setLookupOff, lookupsOff, reserveHandoff, finishHandoff, moveContinuation, handoffs, linkProjects, renameProject, createProject, createSpace, updateSpace, previewProjectMove, spaceDeletePreview, deleteSpace, move, assign, keep, unplaced, place, projectOf, setThreadProject, deliveredProjects, projectActivity, projectThreadKeys, spaceOf, savedSpaceOf, hideFile, showFile, fileHidden, hiddenFiles, environmentOf, canRead, canReadRestored, page,
     continuation, linkContinuation, importConversation, inventory, remove, threads, open, file, fileSize,
     search, readHit, items, item, itemOf, reference, documents, version, versions, versionHistory, note, save, deliver, describe, undo, atomic,
     spaceFiles, reconcileSpaceFiles, storageBindings, storageStatus, setDefaultStorage, setSpaceStorage, recreateSpaceFolder, uncreatedSpaces, markSpaceFolderCreated };

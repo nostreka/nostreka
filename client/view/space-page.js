@@ -4,6 +4,8 @@ import { place as tellPlace } from "./bridge.js";
 import { caretaker } from "./caretaker.js";
 import { allSpaces, heldSpaces, pageLost, pageNeed, pageSite, threadKey, threadLines } from "./integration.js";
 import { details } from "./project.js";
+import { projectHome } from "./project-home.js";
+import { groupProjects, nameHas, nearSpaces } from "./project-list.js";
 import { unseenSpaces } from "./file-finder.js";
 import { forgetFilePlaces, spaceFiles } from "./space-files.js";
 import { spaceTopics } from "./space-topics.js";
@@ -16,7 +18,7 @@ import { spaceQueue } from "./space-queue.js";
 import { spaceDelivery } from "./space-delivery.js";
 import { spaceLines } from "./space-lines.js";
 import { spaceReports } from "./space-reports.js";
-import { button, el, icon, locale, noConfirmation, notice, report, request, reset, run, t, tool } from "./ui.js";
+import { button, dialog, el, icon, locale, noConfirmation, notice, report, request, reset, run, t, tool } from "./ui.js";
 
 const tabs = [
   ["inProgress", t("In progress", "W pracy"), t("Nobody is working on a task right now.", "Nikt teraz nad niczym nie pracuje.")],
@@ -27,7 +29,8 @@ const statuses = {
   waiting: t("Waiting for you", "Czeka na Ciebie"), running: t("Working", "W toku"), background: t("In the background", "W tle"),
   failed: t("Failed", "Nieudane"), limit: t("Limit reached", "Limit osiągnięty"),
 };
-const plural = new Intl.PluralRules(locale);
+const plural = new Intl.PluralRules(locale), collator = new Intl.Collator(locale, { numeric: true, sensitivity: "base" });
+const dayMonth = new Intl.DateTimeFormat(locale, { day: "numeric", month: "short", year: "numeric" });
 const openCount = n => t(n + " open", n + (["one", "few"].includes(plural.select(n)) ? " otwarte" : " otwartych"));
 const updateHome = t("Update Nostreka AI on the computer with Tet to see tasks and recent documents here.",
   "Zaktualizuj Nostreka AI na komputerze z Tetem, żeby zobaczyć tu zadania i ostatnie dokumenty.");
@@ -38,6 +41,8 @@ const answerable = question => question?.kind === "question" && !question.page &
 // position and the row they left from. A reload starts fresh.
 const places = new Map();
 export function forgetSpacePages() { places.clear(); forgetFilePlaces(); clearReplyDrafts(); }
+
+const moreSpaces = "more";
 
 // A row is a button itself or holds several.
 const buttonsOf = row => row.matches("button") ? [row] : [...row.querySelectorAll("button")];
@@ -200,12 +205,42 @@ export function spacePage(main) {
   switcher.role = "group";
   switcher.ariaLabel = "Spaces";
   const go = (id, show = { tab: showing }) => request("openSpace", { ...(id === allSpaces ? { all: true } : { spaceId: id }), show });
+  // Every Space by name, for more of them than fit in a row.
+  function chooseFromAll() {
+    const search = Object.assign(el("input", "project-find"), { type: "search", autocomplete: "off" });
+    search.ariaLabel = search.placeholder = t("Find a Space", "Znajdź Space");
+    const none = el("p", "muted", t("No Space matches.", "Żaden Space nie pasuje."));
+    none.role = "status";
+    const list = el("div", "space-list");
+    const box = dialog("Spaces", search, list, none);
+    const draw = () => {
+      const rows = state.spaces.filter(s => !s.parentId && nameHas(s.name, search.value)).sort((a, b) => !!a.archived - !!b.archived || collator.compare(a.name, b.name));
+      none.hidden = rows.length > 0;
+      list.replaceChildren(...rows.map(s => {
+        const waiting = state.activity?.counts?.[s.id];
+        const choice = button(el("span", "grow", s.name), () => { box.close(); return s.id === space.id && !all ? browse("") : go(s.id); }, "space-row");
+        choice.append(el("small", "", [s.archived && t("Archived", "W archiwum"), waiting && t(waiting + " waiting for you", "czeka na Ciebie: " + waiting)].filter(Boolean).join(" · ")));
+        if (!state.projectHome || state.readOnly || s.archived) return choice;
+        const pin = tool((s.pinned ? t("Unpin ", "Odepnij ") : t("Pin ", "Przypnij ")) + s.name, "bookmark", async () => {
+          await request("editSpace", { id: s.id, pinned: !s.pinned });
+          pin.ariaPressed = String(s.pinned = !s.pinned);
+        });
+        pin.ariaPressed = String(!!s.pinned);
+        return el("div", "project-row", choice, pin);
+      }));
+    };
+    search.oninput = draw;
+    draw();
+    search.focus();
+  }
   let switched;
   function drawSwitcher() {
     const counts = state.activity?.counts ?? {}, sum = Object.values(counts).reduce((a, b) => a + b, 0);
     const open = all ? allSpaces : space.id;
-    const rows = [[allSpaces, t("All", "Wszystkie"), sum], ...state.spaces.filter(s => !s.parentId && (!s.archived || counts[s.id] || s.id === open))
-      .sort((a, b) => !!a.archived - !!b.archived).map(s => [s.id, s.name, counts[s.id] ?? 0])];
+    const every = state.spaces.filter(s => !s.parentId && (!s.archived || counts[s.id] || s.id === open)).sort((a, b) => !!a.archived - !!b.archived);
+    const near = nearSpaces(every, open), rest = every.length - near.length;
+    const rows = [[allSpaces, t("All", "Wszystkie"), sum], ...near.map(s => [s.id, s.name, counts[s.id] ?? 0]),
+      ...rest ? [[moreSpaces, t("More", "Więcej") + " (" + rest + ")", every.filter(s => !near.includes(s)).reduce((n, s) => n + (counts[s.id] ?? 0), 0)]] : []];
     switcher.hidden = !!space.parentId;
     title.classList.toggle("spoken", !switcher.hidden);
     const next = JSON.stringify([open, rows]);
@@ -213,10 +248,11 @@ export function spacePage(main) {
     switched = next;
     const at = [...switcher.children].indexOf(document.activeElement);
     switcher.replaceChildren(...rows.map(([id, name, n]) => {
-      const choice = button(name, () => id === open ? browse("") : go(id));
+      const choice = button(name, () => id === moreSpaces ? chooseFromAll() : id === open ? browse("") : go(id));
       if (n) choice.append(el("span", "space-count", n > 99 ? "99+" : String(n)));
       choice.ariaLabel = n ? name + " · " + t(n + " waiting for you", "czeka na Ciebie: " + n) : name;
-      choice.ariaPressed = String(id === open);
+      if (id === moreSpaces) choice.ariaHasPopup = "dialog";
+      else choice.ariaPressed = String(id === open);
       return choice;
     }));
     if (at >= 0) switcher.children[at]?.focus({ preventScroll: true });
@@ -297,12 +333,13 @@ export function spacePage(main) {
       .sort((a, b) => a[0].localeCompare(b[0])));
     reports.setContext({ all, spaces, mode, work, visibility });
   }
+  const home = projectHome({ keyed, section, browse });
   const summary = el("div", "space-totals");
   care.node.append(summary);
   const columns = el("div", "space-columns", care.node, across.node, delivery.summary);
-  const quickFilters = el("section", "space-filters");
+  const quickFilters = el("section", "space-filters"), reportArea = el("div", "", reports.node);
   const overview = el("div", "space-overview", el("div", "space-start", compose, ask), fieldNote,
-    queue.node, status, work.node, turn.node, columns, quickFilters, taskSection.node, update, reports.node, pair);
+    home.state, home.empty, queue.node, status, work.node, turn.node, home.decisions, home.documents, columns, quickFilters, taskSection.node, update, reportArea, pair, home.closed);
   const extraAreas = { prs: delivery.prs, releases: delivery.releases };
   let newBox, taskVersion = 0, lastTotals;
   function showTasks(criteria) {
@@ -342,9 +379,11 @@ export function spacePage(main) {
     delivery.reset();
     across.reset();
     reports.reset();
+    home.reset();
     parentCareMode = parentWork = undefined;
     summary.replaceChildren();
     lastTotals = undefined;
+    reportArea.hidden = false;
     nav.hidden = quickFilters.hidden = delivery.summary.hidden = across.node.hidden = true;
     delivery.prs.hidden = delivery.releases.hidden = true;
   }
@@ -369,6 +408,8 @@ export function spacePage(main) {
       button(el("span", "row", stageMark({ stage }), String(number(stage))), () => showTasks({ stage })))));
     if (partial) quickFilters.append(el("small", "", t("Some projects couldn’t be loaded.", "Nie udało się wczytać części projektów.")));
   }
+  // With an older home a project keeps its page of tasks and recent documents.
+  const onProjectHome = () => !!space.parentId && !!state.projectHome;
   resetOverview();
   const fileArea = el("div", "project-documents");
   const topicsArea = el("div", "space-topics-area");
@@ -479,7 +520,7 @@ export function spacePage(main) {
   }
 
   function threads() {
-    const { threads: rows = [], decisions = [], waiting = [], loading } = (!space.parentId && state.activity) || {};
+    const { threads: rows = [], decisions = [], waiting = [], loading } = ((!space.parentId || state.projectHome) && state.activity) || {};
     drawSwitcher();
     const listed = new Set(rows.map(threadKey));
     // Closed here a moment ago. The list may still name it until the computer reports back.
@@ -516,6 +557,7 @@ export function spacePage(main) {
     work.count(busy.length);
     turn.node.hidden = !items.length;
     work.node.hidden = !busy.length;
+    if (onProjectHome()) home.threads(state.activity, asked.length + items.length + busy.length);
     status.textContent = loading && !rows.length ? t("Loading threads…", "Wczytuję wątki…") : "";
     status.hidden = !status.textContent;
     // The thread that Undo brought back takes the focus that its button had.
@@ -615,6 +657,12 @@ export function spacePage(main) {
       update.textContent = taskError ?? "";
       totals(current, tasks.partial);
       delivery.update(current, rows, tasks.partial);
+      // A project may never have a task or a pull request. Then nothing on its page speaks of them.
+      if (onProjectHome() && !tasks.partial) {
+        quickFilters.hidden = reportArea.hidden = !current.length;
+        delivery.summary.hidden = !delivery.count;
+        for (const [key, link] of links) if (key === "prs" || key === "releases") link.hidden = !delivery.count && showing !== key;
+      }
       threads();
       drawProjects();
       return;
@@ -667,7 +715,50 @@ export function spacePage(main) {
   const quietLabel = el("summary", "");
   const quiet = el("details", "", quietLabel, quietRows.list);
   const newProjectButton = button(t("New project", "Nowy projekt"), () => newProjectDialog(state, space.id, created => request("openSpace", { spaceId: created.id })), "space-more", "add");
-  projects.node.append(projectRows.list, quiet, newProjectButton);
+
+  // With a home that knows when a project was last used and which ones are pinned.
+  const find = Object.assign(el("input", "project-find"), { type: "search", autocomplete: "off" });
+  find.ariaLabel = find.placeholder = t("Find a project", "Znajdź projekt");
+  find.oninput = () => drawProjects();
+  const noProject = el("p", "muted", t("No project matches.", "Żaden projekt nie pasuje."));
+  noProject.role = "status";
+  function groupedRow({ key, name, description, archived, open, pinned, at }) {
+    const entry = button(el("span", "grow", name), () => request("openSpace", { spaceId: key }), "space-row");
+    entry.append(el("small", "truncate", [archived && t("Archived", "W archiwum"), open && openCount(open), at && dayMonth.format(at)].filter(Boolean).join(" · ")));
+    if (description) entry.title = description;
+    if (state.readOnly) return entry;
+    const pin = archived ? tool(t("Restore ", "Przywróć ") + name, "history", () => request("editSpace", { id: key, archived: false })) :
+      tool((pinned ? t("Unpin ", "Odepnij ") : t("Pin ", "Przypnij ")) + name, "bookmark", () => request("editSpace", { id: key, pinned: !pinned }));
+    if (!archived) pin.ariaPressed = String(!!pinned);
+    return el("div", "project-row", entry, pin);
+  }
+  const group = (label, folded) => {
+    const rows = keyed(groupedRow), count = el("small", ""), heading = el(folded ? "summary" : "h3", "", label, count);
+    const node = el(folded ? "details" : "div", "project-group", heading, rows.list);
+    return { node, sync(items) {
+      rows.sync(items);
+      count.textContent = folded ? String(items.length) : "";
+      node.hidden = !items.length;
+    } };
+  };
+  const groups = { found: group(t("Found", "Znalezione")), pinned: group(t("Pinned", "Przypięte")), recent: group(t("Recently used", "Ostatnio używane")),
+    all: group(t("All projects", "Wszystkie projekty"), true), archived: group(t("Archive", "Archiwum"), true) };
+  const grouped = el("div", "project-groups", find, noProject, ...Object.values(groups).map(row => row.node));
+  grouped.hidden = true;
+  projects.node.append(projectRows.list, quiet, grouped, newProjectButton);
+  function drawProjectHome(inside, counts) {
+    projectRows.list.hidden = quiet.hidden = true;
+    grouped.hidden = !inside.length;
+    // A few are all in sight already.
+    find.hidden = inside.length <= 6 && !find.value;
+    const query = find.hidden ? "" : find.value;
+    const lists = groupProjects(inside, { query, talked: state.activity?.talked, archivedSpace: !!space.archived, compare: collator.compare });
+    // What the two groups above already show in full needs no second list.
+    if (lists.all?.length === lists.pinned?.length + lists.recent?.length) lists.all = [];
+    for (const [name, { sync }] of Object.entries(groups)) sync((lists[name] ?? []).map(({ id, name, description, archived, pinned, at }) =>
+      ({ key: id, name, description, archived, pinned, at, open: counts.get(id) })));
+    noProject.hidden = !lists.found || lists.found.length > 0;
+  }
   function drawProjects() {
     // On the page of all Spaces the line of each one leads to its projects.
     const inside = isProject || all ? [] : state.spaces.filter(s => s.parentId === space.id);
@@ -675,6 +766,8 @@ export function spacePage(main) {
     newProjectButton.hidden = !canCreateProject;
     projects.node.hidden = !inside.length && !canCreateProject;
     const counts = new Map(tasks?.projects.map(row => [row.id, row.open]));
+    if (onProjectHome()) home.tasks(counts.get(space.id));
+    if (state.projectHome) return drawProjectHome(inside, counts);
     const active = new Set(state.activeProjects);
     // Quiet are the ones without open tasks. Before the tasks arrive, the ones no thread or decision touches.
     const calm = p => (p.archived && !space.archived) || (counts.has(p.id) ? !counts.get(p.id) : !tasks && !active.has(p.id));
@@ -702,7 +795,8 @@ export function spacePage(main) {
     const rows = (documents ?? []).filter(row => inside.has(row.spaceId)).slice(0, 5);
     documentRows.sync(rows.map(({ spaceId, name }) => ({ key: spaceId + "/" + name, spaceId, name,
       source: isProject || spaceId === space.id ? undefined : names.get(spaceId) })));
-    recent.node.hidden = !rows.length;
+    recent.node.hidden = !rows.length || onProjectHome();
+    allFiles.hidden = onProjectHome();
   }
 
   async function readDocuments() {
@@ -757,7 +851,7 @@ export function spacePage(main) {
           updateReportsContext();
         },
       ),
-      settle(readDocuments, value => { if (value) { documents = value; drawDocuments(); } }),
+      onProjectHome() ? home.load() : settle(readDocuments, value => { if (value) { documents = value; drawDocuments(); } }),
     ]);
     if (current === generation) reports.refresh();
     if (current === generation && version === taskVersion) refreshing = false;
@@ -1023,9 +1117,11 @@ export function spacePage(main) {
           }
           entered = showing;
         }
+        if (onProjectHome()) home.update(space, !!state.readOnly);
         void load();
         if (isProject && state.issue) openTask({ ref: state.issue }, true).catch(report);
       }
+      if (onProjectHome()) home.update(space, !!state.readOnly);
       outdated.hidden = !state.allUnavailable;
       lead.textContent = all ? "" : [space.archived && t("Archived.", "W archiwum."), space.description || (space.parentId && state.projectsVersion !== 1 &&
         t("A project where agents keep the tasks and documents of this repository.", "Projekt, w którym agenci trzymają zadania i dokumenty tego repo."))].filter(Boolean).join(" ");

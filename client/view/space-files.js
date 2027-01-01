@@ -352,9 +352,28 @@ export function spaceFiles(container, space, { folder: initial, fileList, pane, 
       reveal(target);
     } else if (opened) {
       const now = files().find(file => file.key === opened.key);
-      // A refreshed list must not leave the original and a scan quotation on screen after access is lost.
-      if (passage?.ocr && !now) return close();
+      // Search can reach another Space or a deeper folder than the current listing.
+      if (passage?.ocr && !now) {
+        const file = opened, revision = version;
+        const visible = await scanVisible(file, revision);
+        if (!visible && current === generation && opened === file && version === revision) close();
+        return;
+      }
       if (now && now.revisionId !== opened.revisionId) open(now, { version: version === opened.revisionId ? undefined : version });
+    }
+  }
+
+  async function scanVisible(file, revision) {
+    try {
+      if (file.kind === "saved") {
+        const { items } = await request("fileSearch", { everywhere: true, revisionIds: [revision] });
+        return items.some(item => item.itemId === file.item.id && item.spaceId === file.spaceId && item.revisionId === revision);
+      }
+      const entry = file.kind === "project" ? await request("projectDocuments", { project: file.spaceId, name: file.path }) :
+        await request("spaceFilesStat", { path: file.path });
+      return entry.revisionId === revision;
+    } catch (error) {
+      return ![401, 403, 404, 410].includes(error.status);
     }
   }
 

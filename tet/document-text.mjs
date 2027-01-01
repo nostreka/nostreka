@@ -9,7 +9,7 @@ import { readFolderFile, searchFolders } from "./file-search-folders.mjs";
 import { MAX_INLINE_READ_BYTES } from "./space-files.mjs";
 
 // Raise it when unchanged documents have to be read again.
-const FORMAT = 2;
+const FORMAT = 3;
 // Parts of one document have consecutive row IDs, so they can be found and removed without an index of their own.
 const SPAN = 1_000_000;
 const RETRY_MS = 10 * 60_000;
@@ -90,7 +90,8 @@ export function createDocumentText(path, db, { lib, storage, openItem, delayMs =
     if (document.spaceId && file.itemId) document.key = folderKey(document.spaceId, file);
     try {
       const found = await documentParts(file, { signal });
-      save(document, found.parts.length ? "searched" : "withoutText", found);
+      const state = found.parts.length ? (found.unread ? "partial" : "searched") : (found.unread ? "unreadable" : "withoutText");
+      save(document, state, found);
     } catch (error) {
       signal.throwIfAborted();
       if (![400, 413].includes(error.status)) throw error;
@@ -175,8 +176,9 @@ export function createDocumentText(path, db, { lib, storage, openItem, delayMs =
       find(key, revisionId, size) {
         const row = text.get`SELECT id, state, blankPages, ocrPages FROM documents WHERE key=${key} AND revisionId=${revisionId}`;
         if (!row) return { state: size > MAX_INLINE_READ_BYTES ? "tooLarge" : "pending" };
-        if (row.state === "searched" && !long(phrase)) return { state: "queryTooShort" };
-        return { state: row.state, blankPages: row.blankPages, ocrPages: row.ocrPages, at: hits.get(row.id) };
+        const partial = row.state === "partial";
+        if ((row.state === "searched" || partial) && !long(phrase)) return { state: "queryTooShort" };
+        return { state: partial ? "searched" : row.state, partial, blankPages: row.blankPages, ocrPages: row.ocrPages, at: hits.get(row.id) };
       },
       show(at) {
         const { text: body, page, section, ocr } = text.get`SELECT text, page, section, ocr FROM parts WHERE rowid=${at}`;

@@ -7,7 +7,7 @@ import createCore from "tesseract.js-core/tesseract-core-simd-lstm.js";
 import { getDocumentProxy, renderPageAsImage } from "unpdf";
 
 // Bound the decoded source separately from the bitmap passed to Tesseract.
-const maxPixels = 16_000_000;
+const maxPixels = 50_000_000;
 const maxPages = 12;
 const minConfidence = 85;
 const model = new URL(import.meta.resolve("@tesseract.js-data/pol/4.0.0_best_int/pol.traineddata.gz"));
@@ -19,7 +19,7 @@ function scaleFor(width, height) {
 async function photo(bytes) {
   const { type, width, height } = imageSize(bytes);
   if (!["png", "jpg", "webp"].includes(type)) throw new Error("Unsupported image");
-  if (width * height > maxPixels) throw new Error("Image too large");
+  if (width * height > maxPixels) throw Object.assign(new Error("Image too large"), { status: 413 });
   return loadImage(bytes);
 }
 
@@ -43,7 +43,7 @@ function recognize(core, api, image, deadline) {
   if (!w || !h) return;
   const ptr = core._malloc(w * h * 4);
   if (!ptr) return;
-  let best;
+  let best, completed = 0;
   try {
     // Auto layout can read sideways lines. Try the other orientations if it struggles.
     for (const turn of [0, 2, 1, 3]) {
@@ -59,6 +59,7 @@ function recognize(core, api, image, deadline) {
       api.SetImage(ptr, width, height, 4, width * 4);
       api.SetSourceResolution(200);
       if (api.Recognize(null) !== 0) continue;
+      completed++;
       const text = api.GetUTF8Text().trim(), confidence = api.MeanTextConf();
       if (!/[\p{L}\d]/u.test(text) || confidence <= (best?.confidence ?? -1)) continue;
       best = { text, confidence };
@@ -66,6 +67,7 @@ function recognize(core, api, image, deadline) {
     }
   } finally { core._free(ptr); }
   if (best) return { text: best.text, ocr: best.confidence < minConfidence || date.test(best.text) ? "uncertain" : "recognized" };
+  if (completed === 4) return { empty: true };
 }
 
 // Runs inside file-text's disposable worker. The WASM filesystem holds the
@@ -76,7 +78,7 @@ export async function recognizePages(bytes, pages, kind) {
   const source = kind === "image" && await photo(bytes);
   let pdf, core, api;
   try {
-    if (kind === "pdf") pdf = await getDocumentProxy(new Uint8Array(bytes), { maxImageSize: maxPixels });
+    if (kind === "pdf") pdf = await getDocumentProxy(new Uint8Array(bytes), { maxImageSize: maxPixels, stopAtErrors: true });
     core = await createCore({ TesseractProgress() {
       if (performance.now() >= deadline) throw new Error("OCR time limit");
     } });

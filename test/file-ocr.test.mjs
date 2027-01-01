@@ -47,9 +47,10 @@ test("unreadable or oversized images fail before OCR and existing text stays int
   const pages = [{ text: "" }];
   await assert.rejects(recognizePages(new Uint8Array([0]), pages, "image"));
   const png = createCanvas(1, 1).toBuffer("image/png");
-  png.writeUInt32BE(5000, 16);
+  png.writeUInt32BE(10001, 16);
   png.writeUInt32BE(5000, 20);
   await assert.rejects(recognizePages(png, pages, "image"), /too large/);
+  await assert.rejects(documentParts({ name: "large.png", base64: png.toString("base64") }), { status: 413 });
   assert.deepEqual(pages, [{ text: "" }]);
   const mixed = [{ text: "Umowa" }, { text: "" }];
   await recognizePages(new Uint8Array([0]), mixed, "pdf");
@@ -76,7 +77,18 @@ test("blank pages count towards the OCR limit, text pages do not", async () => {
   }
   await recognizePages(pdf.close(), pages, "pdf");
   assert.deepEqual(pages[0], { text: "Umowa" });
-  assert.deepEqual(pages[1], { text: "" });
+  assert.deepEqual(pages[1], { text: "", empty: true });
   assert.deepEqual(pages.at(-2), { text: "Termin 15 marca", ocr: "uncertain" });
   assert.deepEqual(pages.at(-1), { text: "" });
+});
+
+test("a 24 MP phone photo is reduced for recognition", async () => {
+  const canvas = createCanvas(4284, 5712), ctx = canvas.getContext("2d");
+  ctx.fillStyle = "white";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.fillStyle = "black";
+  ctx.font = "160px sans-serif";
+  ctx.fillText("Termin rozprawy", 200, 500);
+  const { parts } = await documentParts({ name: "photo.jpg", base64: canvas.toBuffer("image/jpeg").toString("base64") });
+  assert.match(parts[0].text, /Termin rozprawy/);
 });

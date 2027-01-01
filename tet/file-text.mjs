@@ -41,17 +41,19 @@ export async function documentParts({ name, mime, base64 }, { signal } = {}) {
     if (original) pages = original;
     else fail(400, name + " could not be read. It may be damaged or protected with a password.");
   } finally { await worker.terminate(); }
+  if (pages.tooLarge) fail(413, name + " exceeds the image size limit.");
   const paged = kind === "pdf" || kind === "image";
   const parts = pages.flatMap(({ text, section, ocr }, i) => !text.trim() ? [] : split(text).map((text, n) =>
     ({ text, ...(paged && { page: i + 1 }), ...(ocr && { ocr }), ...(section && { section }), ...(n && { continued: true }) })));
-  return { kind, pages: pages.length, blank: paged ? pages.filter(page => !page.text.trim()).length : 0, parts };
+  const blank = paged ? pages.filter(page => !page.text.trim()) : [];
+  return { kind, pages: pages.length, blank: blank.length, unread: blank.filter(page => !page.empty).length, parts };
 }
 
 // Returns consecutive parts from `from`. The labels show the page or section of each.
 export async function fileText(file, { from = 1, signal } = {}) {
   const { name } = file;
-  const { kind, pages, blank, parts: found } = await documentParts(file, { signal });
-  const coverage = kind === "pdf" || kind === "image" ? { pages, ...(blank && { blankPages: blank }) } : {};
+  const { kind, pages, blank, unread, parts: found } = await documentParts(file, { signal });
+  const coverage = kind === "pdf" || kind === "image" ? { pages, ...(blank && { blankPages: blank }), ...(unread && { unreadPages: unread }) } : {};
   if (!found.length) {
     return { name, ...coverage, text: "",
       note: "No readable text. Check the original scan or photo." };
@@ -143,14 +145,19 @@ async function read({ kind, bytes }) {
   return [...sections, { text: out.join(""), section }];
 }
 
-if (!isMainThread && workerData?.kind) {
-  const { kind, bytes } = workerData;
-  const pages = await read(workerData);
+async function readPages({ kind, bytes }) {
+  const pages = await read({ kind, bytes });
   if ((kind === "pdf" || kind === "image") && pages.some(page => !page.text.trim())) {
     // A failed or timed out scan must not hide the searchable pages of a mixed PDF.
     if (kind === "pdf") parentPort.postMessage({ original: pages });
     const { recognizePages } = await import("./file-ocr.mjs");
-    await recognizePages(bytes, pages, kind);
+    try { await recognizePages(bytes, pages, kind); }
+    catch (error) {
+      if (error.status !== 413) throw error;
+      return { tooLarge: true };
+    }
   }
-  parentPort.postMessage(pages);
+  return pages;
 }
+
+if (!isMainThread && workerData?.kind) parentPort.postMessage(await readPages(workerData));

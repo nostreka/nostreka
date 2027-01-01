@@ -224,6 +224,20 @@ test("only a defect inside the 72 hours after the release is a late one", async 
   assert.deepEqual([early.late_defects, early.escaped_regression], [0, null]);
 });
 
+test("each client has its own release time, and a named computer counts as the computer", async () => {
+  const destinations = [{ place: "laptop", kind: "installed", at: at(10 * HOUR), version: "v2" }, { place: "web", kind: "deployed", at: at(HOUR), version: "v2" }];
+  const task = (...own) => ({ ...release(1, 0), returns: [{ at: at(75 * HOUR), kind: "regression", clients: ["web"] }],
+    pulls: new Map([["https://github.com/o/r/pull/1", Object.assign({ places: ["web", "laptop"], destinations, version: "v2" }, ...own)]]) });
+  const read = async own => (await series({ pulls: [pull(1, { merged_at: at(20), closed_at: at(20) })], tasks: [task(own)] })).changes[0];
+  const done = await read({ releasedAt: at(11 * HOUR) });
+  assert.deepEqual(done.clients.affected, ["computer", "web"]);
+  assert.deepEqual(done.releases.map(({ client, at }) => [client, at]), [["web", at(HOUR)], ["computer", at(10 * HOUR)]]);
+  assert.deepEqual(done.late_defect_signals.map(({ late }) => late), [false]); // After the window of the web, inside the one of the computer.
+  // The installation is still missing, so only what the release requires says that the place is a computer.
+  const partly = await read({ destinations: destinations.slice(1), publication: { required: [{ place: "laptop", kind: "installed" }] } });
+  assert.deepEqual([partly.clients.affected, partly.releases], [["computer", "web"], []]);
+});
+
 test("both copies of a fix have their own build, wait and start, and are one attempt", async () => {
   const copy = (build, build_lock, start, image, cache) => ({ build_mode: "full_package", ran_on: "user@host", stage: "finished",
     timings_sec: { build, start, cleanup: 1 }, queue_sec: { build_lock, session_slot: 0 }, cache: { image, build: cache } });

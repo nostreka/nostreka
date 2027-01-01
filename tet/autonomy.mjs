@@ -19,6 +19,8 @@ const levels = {
 };
 const known = (object, key) => typeof key === "string" && Object.hasOwn(object, key);
 
+// `nostreka.decisions` feeds the daily report, so it holds only what the person could care about.
+export const recording = "Record a choice they will notice within a week and might want otherwise, with the reason, in `nostreka.decisions`. Technical choices stay in a comment.";
 const told = "Then tell them what went wrong and what you propose next.";
 const lines = {
   configuration: {
@@ -36,7 +38,7 @@ const lines = {
   },
   details: {
     ask: "Details of look and behavior that nobody settled: ask.",
-    choose: "Details of look and behavior that nobody settled: choose yourself, and record choices they might want to change with the reason in `nostreka.decisions`.",
+    choose: "Details of look and behavior that nobody settled: choose yourself. " + recording,
   },
   acceptance: {
     all: "Finished tasks: check the result yourself, then leave every task for them to accept. Set `accept` in its `nostreka.now` and keep it open, also where another instruction says to close finished work. Duplicates and outdated tasks you still close.",

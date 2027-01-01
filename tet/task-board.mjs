@@ -3,7 +3,7 @@
 // Every setting is its own metadata key in Tasks, so the person and an agent never overwrite each other.
 import { createHash } from "node:crypto";
 import { fail } from "../shared/seszat.mjs";
-import { limits, questions } from "./autonomy.mjs";
+import { limits, questions, recording } from "./autonomy.mjs";
 
 const flags = ["watch", "deep", "paused"];
 const involvements = ["accept", "decide"];
@@ -179,7 +179,7 @@ export const handedOver = async (...args) => (await settingOf(...args)).trust !=
 export const onlyTogether = async (...args) => (await settingOf(...args)).together !== undefined;
 
 // What an agent hears about such a task: in its order, with the person's answer and when the home refuses a question.
-export const trusted = "The person trusts you to handle this without them. See it through as well as you can, decide yourself what you would otherwise ask, and record choices they might want to change, with the reason, in `nostreka.decisions`. " +
+export const trusted = "The person trusts you to handle this without them. See it through as well as you can, and decide yourself what you would otherwise ask. " + recording + " " +
   `Check the result yourself and close the task, unless its \`nostreka.involve\` is \`accept\`. This is no order to close it unfinished, and no consent to ${limits}. ` +
   "Look first for a way that needs none of that, such as a copy before you delete. " + questions(serious) + "\n\n" +
   "For `reserved` and `hands` finish everything else first, then ask once and only about that. Time that passed or a new version is no reason.";
@@ -282,7 +282,7 @@ export async function needsNoQuestion(tasks, method, pathname, body, signal, rea
   if (!labelled && reasons.includes(said.reason) && (said.reason !== "product" || (typeof said.notice === "string" && said.notice.trim()))) return;
   return refuse("needs_reason", (labelled ? "The label `needs-decision` has no place for a reason, so ask with `decide` in `nostreka.now`. " :
     said.reason === "product" ? "`product` needs `notice` beside it: one sentence on what the person would notice. If there is nothing to say there, decide yourself. " : "This question has no reason that counts here. ") +
-    "Decide it yourself. Record a choice the person might want to change, with the reason, in `nostreka.decisions`. If it changes other parts of the same matter, ask the conversation that leads it. " + questions(reasons) + advice());
+    "Decide it yourself. " + recording + " If it changes other parts of the same matter, ask the conversation that leads it. " + questions(reasons) + advice());
 }
 
 const closing = /^(\/api\/v1\/projects\/[^/]+\/issues\/[^/]+)\/actions\/close$/;

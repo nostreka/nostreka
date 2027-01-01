@@ -4,6 +4,13 @@ import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { createDailyReport } from "../tet/daily-report.mjs";
 
+// The records of a prompt, and an answer that lets those through for which `say` has a sentence.
+const recordsIn = prompt => prompt.split("\n").filter(line => line.startsWith('{"record":')).map(line => JSON.parse(line));
+const answer = (prompt, say) => ({ output: { items: recordsIn(prompt).flatMap(row => {
+  const text = say(row);
+  return text ? [{ record: row.record, could: "Change it", text }] : [];
+}) } });
+
 const at = time => Date.parse("2026-03-" + time + ":00Z");
 const closed = { issue_uid: "done", type: "issue.closed", actor: "seszat", created_at: "2026-03-28T15:00:00Z",
   payload: { reason: "done", message: "Rollback after changing access. Phone not checked." } };
@@ -32,7 +39,7 @@ function setup(t) {
     async write(prompt) {
       state.prompts.push(prompt);
       state.duringWrite?.();
-      return { output: { text: state.text ?? "The change was rolled back." } };
+      return answer(prompt, state.say ?? (() => "The change was rolled back."));
     },
     async deliver(id, text, signal, current) {
       assert.ok(current());
@@ -127,10 +134,9 @@ test("a standing question alone stays quiet, new decisions arrive without thread
   assert.deepEqual(s.prompts, []);
   s.time = at("30T06:00");
   s.events.push({ ...question, issue_uid: "second", created_at: "2026-03-29T08:30:00Z" });
-  s.text = "A or B? [Question](nostreka://task/second)";
   await report.check();
   assert.match(s.prompts.at(-1), /A or B/);
-  assert.doesNotMatch(s.prompts.at(-1), /Rollback after|private-thread/);
+  assert.doesNotMatch(s.prompts.at(-1), /Rollback after|private-thread|"uid":"question"/);
   assert.equal(s.sent.length, 1);
 });
 
@@ -138,7 +144,7 @@ test("0 items passing the test sends no message and marks the day done", async t
   const s = setup(t), report = s.open();
   s.events = [{ issue_uid: "routine", type: "issue.metadata_updated", actor: "seszat", created_at: "2026-03-28T15:00:00Z",
     payload: { title: "Routine build", diff: { "nostreka.now": { to: { state: "working", text: "Running tests." } } } } }];
-  s.text = "   ";
+  s.say = () => "   ";
   await report.check();
   assert.equal(s.prompts.length, 1);
   assert.equal(s.sent.length, 0);
@@ -190,11 +196,9 @@ test("3 items: recorded decision survives same-day state changes, stuck work and
     link: "t3-thread://v1/thread-backup-risk",
     at: "2026-03-28T19:00:00Z",
   }];
-  s.text = [
-    `- Zmieniono start kopii nocnych na 03:00, żeby ominąć restart hosta: [Zmiana harmonogramu kopii](nostreka://task/${uid1}).`,
-    `- Odnowienie certyfikatu stoi, bo dostawca DNS odrzuca token: [Odnowienie certyfikatu bramy](nostreka://task/${uid2}).`,
-    `- Poważne ryzyko: brak kopii bazy z 2 nocy z powodu błędnych uprawnień ([zgłoszenie](t3-thread://v1/thread-backup-risk)).`,
-  ].join("\n");
+  const said = { [`nostreka://task/${uid1}`]: "Kopie nocne startują o 03:00.", [`nostreka://task/${uid2}`]: "Odnowienie certyfikatu stoi.",
+    "t3-thread://v1/thread-backup-risk": "Nie ma kopii bazy z 2 nocy." };
+  s.say = row => said[row.link];
 
   await report.check();
   assert.equal(s.prompts.length, 1);
@@ -205,7 +209,11 @@ test("3 items: recorded decision survives same-day state changes, stuck work and
   assert.match(s.prompts[0], new RegExp(`nostreka://task/${uid2}`));
   assert.match(s.prompts[0], /t3-thread:\/\/v1\/thread-backup-risk/);
   assert.equal(s.sent.length, 1);
-  assert.equal(s.sent[0].text, s.text);
+  assert.equal(s.sent[0].text, [
+    "- Nie ma kopii bazy z 2 nocy. [Brak kopii bazy z 2 nocy](t3-thread://v1/thread-backup-risk)",
+    `- Kopie nocne startują o 03:00. [Zmiana harmonogramu kopii](nostreka://task/${uid1})`,
+    `- Odnowienie certyfikatu stoi. [Odnowienie certyfikatu bramy](nostreka://task/${uid2})`,
+  ].join("\n"));
 });
 
 test("30 items grouped by matter are delivered without length or line limits", async t => {
@@ -219,7 +227,6 @@ test("30 items grouped by matter are delivered without length or line limits", a
     issue_uid: parent.uid, type: "issue.created", actor: "seszat", created_at: "2026-03-20T09:00:00Z",
     payload: { title: parent.title },
   }));
-  const lines = [];
   for (let i = 0; i < 30; i++) {
     const parent = parents[i % 3];
     const uid = `01MB3NZ02F25KFP7M9Q22C${String(i + 1).padStart(4, "0")}`;
@@ -234,18 +241,8 @@ test("30 items grouped by matter are delivered without length or line limits", a
         payload: { reason: "done", message: "Gotowe." } },
     );
   }
-  for (const parent of parents) {
-    lines.push(`### ${parent.title}`);
-    for (let i = 0; i < 30; i++) {
-      if (parents[i % 3] !== parent) continue;
-      const uid = `01MB3NZ02F25KFP7M9Q22C${String(i + 1).padStart(4, "0")}`;
-      lines.push(`- Wybrano wariant B dla zadania ${i + 1}, bo to najprostsza ścieżka: [Zadanie ${i + 1}](nostreka://task/${uid}).`);
-    }
-  }
   s.eventsByProject = new Map([["one-project", events], ["two-project", []]]);
-  s.text = lines.join("\n");
-  assert.ok(s.text.length > 3000);
-  assert.ok(s.text.split("\n").length > 30);
+  s.say = row => `Wybrano wariant B: ${row.title}.`;
 
   await report.check();
   assert.equal(s.prompts.length, 1);
@@ -254,9 +251,10 @@ test("30 items grouped by matter are delivered without length or line limits", a
   for (let i = 0; i < 30; i++) {
     assert.match(s.prompts[0], new RegExp(`Wybrano wariant B dla zadania ${i + 1}`));
   }
-  assert.doesNotMatch(s.prompts[0], /at most 900|12 lines/);
   assert.equal(s.sent.length, 1);
-  assert.equal(s.sent[0].text, s.text);
+  const groups = s.sent[0].text.split("\n\n").map(group => group.split("\n"));
+  assert.deepEqual(groups.map(([heading, ...rows]) => [heading, rows.length]), parents.map(parent => [`**${parent.title}**`, 10]));
+  assert.equal(new Set(s.sent[0].text.match(/nostreka:\/\/task\/\w+/g)).size, 30);
 });
 
 test("serious friction reports trigger a report even without projects and respect partial reads", async t => {
@@ -290,7 +288,7 @@ test("serious friction reports trigger a report even without projects and respec
     },
     write: async prompt => {
       prompts.push(prompt);
-      return { output: { text: "- Poważne ryzyko z kopią ([zgłoszenie](t3-thread://v1/th-visible-2))." } };
+      return answer(prompt, () => "Poważne ryzyko z kopią.");
     },
     deliver: async (id, text) => { sent.push({ id, text }); },
   });
@@ -340,13 +338,13 @@ test("a busy day splits into multiple prompts without dropping any changed recor
     { issue_uid: "matter-a", type: "issue.created", actor: "seszat", created_at: "2026-03-28T09:00:00Z",
       payload: { title: "Część A", links: [{ type: "parent", to_short_id: "mt01", to_issue_uid: parentUid }],
         metadata: { "nostreka.decisions": [{ choice: "Decyzja A", reason: "Powód A" }] } } },
-    { issue_uid: "matter-b", type: "issue.created", actor: "seszat", created_at: "2026-03-28T09:05:00Z",
-      payload: { title: "Część B", links: [{ type: "parent", to_short_id: "mt01", to_issue_uid: parentUid }],
-        metadata: { "nostreka.now": { state: "working", text: "W toku B" } } } },
     ...Array.from({ length: 160 }, (_, i) => ({
       ...closed, issue_uid: `busy-${i}`, type: "issue.metadata_updated",
       payload: { diff: { "nostreka.now": { to: { state: "working", text: `item-${i}-` + "a".repeat(1400) } } } },
     })),
+    { issue_uid: "matter-b", type: "issue.created", actor: "seszat", created_at: "2026-03-28T16:00:00Z",
+      payload: { title: "Część B", links: [{ type: "parent", to_short_id: "mt01", to_issue_uid: parentUid }],
+        metadata: { "nostreka.now": { state: "working", text: "W toku B" } } } },
     closed,
   ];
   s.eventsByProject = new Map([["one-project", events], ["two-project", []]]);
@@ -369,7 +367,7 @@ test("a busy day splits into multiple prompts without dropping any changed recor
     write: async prompt => {
       s.prompts.push(prompt);
       const n = ++batchNo;
-      return { output: { text: n === 2 ? "" : `Part ${n}` } };
+      return answer(prompt, row => n !== 2 && row.record % 50 === 1 && `Part ${n}`);
     },
     deliver: async (id, text) => { s.sent.push({ id, text }); },
   });
@@ -387,5 +385,62 @@ test("a busy day splits into multiple prompts without dropping any changed recor
   const matterBatch = s.prompts.find(p => p.includes('"uid":"matter-a"'));
   assert.ok(matterBatch && matterBatch.includes('"uid":"matter-b"'));
   assert.equal(s.sent.length, 1);
-  assert.equal(s.sent[0].text, s.prompts.length > 2 ? "Part 1\n\nPart 3" : "Part 1");
+  assert.match(s.sent[0].text, /Part 1/);
+  assert.doesNotMatch(s.sent[0].text, /Part 2/);
+});
+
+test("only what changed and is not paused reaches the model, with what the person may already know", async t => {
+  const s = setup(t);
+  const now = (uid, time, state, text, extra) => ({ issue_uid: uid, type: "issue.metadata_updated", actor: "seszat", created_at: time,
+    payload: { title: uid, diff: { "nostreka.now": { to: { state, text } }, ...extra } } });
+  const before = "2026-03-27T10:00:00Z", today = "2026-03-28T10:00:00Z", later = "2026-03-28T11:00:00Z";
+  s.eventsByProject = new Map([["two-project", []], ["one-project", [
+    now("unchanged", before, "waiting", "Heater stays broken."),
+    now("returned", before, "waiting", "Waits for a part."), now("returned", today, "working", "Looks again."), now("returned", later, "waiting", "Waits for a part."),
+    now("paused", today, "waiting", "On hold.", { "nostreka.paused": { to: true } }),
+    now("plan", before, "waiting", "On hold.", { "nostreka.paused": { to: true } }),
+    { issue_uid: "part", type: "issue.created", actor: "seszat", created_at: today,
+      payload: { title: "part", links: [{ type: "parent", to_issue_uid: "plan" }], metadata: { "nostreka.now": { state: "waiting", text: "Part of it." } } } },
+    now("resumed", before, "waiting", "On hold.", { "nostreka.paused": { to: true } }),
+    now("resumed", today, "waiting", "Needs a password.", { "nostreka.paused": { to: null } }),
+    now("missed", before, "waiting", "Waits for the laptop."), now("missed", today, "waiting", "Twelve releases missed the laptop."),
+  ]]]);
+  await s.open().check();
+  const records = recordsIn(s.prompts[0]);
+  assert.deepEqual(records.map(row => row.uid), ["resumed", "missed"]);
+  assert.equal(records[1].before.text, "Waits for the laptop.");
+});
+
+test("an item without an answer to what the person could do is left out, and so is one that names no record", async t => {
+  const s = setup(t), sent = [];
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  const daily = createDailyReport(db, {
+    now: () => s.time, enabled: () => true, spaces: () => s.spaces, settings: () => s.settings, care: () => ({ mode: "work" }), quietHours: s.quietHours,
+    events: async rows => ({ events: new Map(rows.map(row => [row.id, row.id === "one-project" ? [closed] : []])), partial: false }),
+    write: async () => ({ output: { items: [{ record: 1, could: " ", text: "Done." }, { record: 7, could: "Change it", text: "Made up." }] } }),
+    deliver: async (id, text) => { sent.push(text); },
+  });
+  await daily.check();
+  assert.deepEqual(sent, []);
+});
+
+test("a plan in a project outside the report holds its parts back, and nothing else of it is used", async t => {
+  const s = setup(t), asked = [], db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  const part = (uid, parent) => ({ issue_uid: uid, type: "issue.created", actor: "seszat", created_at: "2026-03-28T10:00:00Z",
+    payload: { title: uid, links: [{ type: "parent", to_issue_uid: parent }], metadata: { "nostreka.now": { state: "waiting", text: "Needs a password." } } } });
+  const daily = createDailyReport(db, {
+    now: () => s.time, enabled: () => true, spaces: () => s.spaces, settings: () => s.settings, care: () => ({ mode: "work" }), quietHours: s.quietHours,
+    events: async rows => ({ events: new Map(rows.map(row => [row.id, row.id === "one-project"
+      ? [part("held", "paused-plan"), part("under-held", "held"), part("free", "other-plan")] : []])), partial: false }),
+    pausedPlans: async uids => { asked.push(...uids); return new Set(["paused-plan"]); },
+    write: async prompt => { s.prompts.push(prompt); return { output: { items: [] } }; },
+    deliver: async () => assert.fail("nothing to send"),
+  });
+  await daily.check();
+  assert.deepEqual(asked.sort(), ["other-plan", "paused-plan"]);
+  const records = recordsIn(s.prompts[0]);
+  assert.deepEqual(records.map(row => row.uid), ["free"]);
+  assert.doesNotMatch(s.prompts[0], /other-plan|paused-plan/);
 });

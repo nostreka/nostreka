@@ -797,7 +797,7 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
   const dailyReport = caretaker && createDailyReport(db, {
     spaces: () => lib.spaces(), care: space => caretaker.read(space), settings: assistant.autonomy.settings,
     enabled: () => granted(home) && home.ready && assistant.backgroundWork.enabled, quietHours, now: config.now,
-    events: assistant.kata.events,
+    events: assistant.kata.events, pausedPlans: assistant.kata.pausedPlans,
     reports: async (holders, options, signal) => {
       const results = await Promise.all(holders.map(space => frictionReports.serious(space, options, signal)));
       return { reports: results.flatMap(row => row.reports), partial: results.some(row => row.partial) };

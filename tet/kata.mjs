@@ -562,6 +562,13 @@ export function createKata(tasks, questionReasons = () => undefined) {
       return { events: found, partial };
     },
 
+    // Which of these plans are paused, by themselves or by one above them, whatever project they are in.
+    async pausedPlans(uids, signal) {
+      const rows = uids.map(parent => ({ parent }));
+      await Promise.all(rows.map(row => inheritPause(tasks, [row], signal)));
+      return new Set(rows.filter(row => row.paused).map(row => row.parent));
+    },
+
     // Applies what the person set. A task that could not be changed is named, the others keep their change.
     async change(spaces, changes, signal) {
       if (!Array.isArray(changes) || !changes.length || changes.length > 500) fail(400, "Invalid task changes.");

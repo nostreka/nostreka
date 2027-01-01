@@ -3,7 +3,7 @@
 // This file only decides who works on what. No model runs here.
 import { randomUUID } from "node:crypto";
 import { busy, fail } from "../shared/seszat.mjs";
-import { always, balanced, limits, questions } from "./autonomy.mjs";
+import { always, balanced, limits, questions, recording } from "./autonomy.mjs";
 import { listThreads } from "./lineage.mjs";
 import { isPullLink, pullLink, settled } from "./pull-reviews.mjs";
 import { consultation, trusted } from "./task-board.mjs";
@@ -148,7 +148,7 @@ export function planWork(tasks, { mode, taken = new Set(), left, active, reviewe
 // A link to an earlier thread is easily left unread, and then a rejected idea comes back.
 const agreed = "Read first what the task and its earlier threads agreed with the person. Do not propose again what they turned down.";
 // Nobody answered, which decides only what the agent may decide by itself.
-const SILENCE = "Set `working` in `nostreka.now` and record the choice with its reason in `nostreka.decisions`. Silence is no consent of the person. " +
+const SILENCE = "Set `working` in `nostreka.now`. " + recording + " Silence is no consent of the person. " +
   "It never permits a choice that needs them for the reason `product` or `reserved`. Take a way that needs none, or ask the person with `decide` and that reason. ";
 const purposes = {
   answered: "The person has decided. Their words are in `nostreka.now` and in the last comment. Carry them out. " + agreed,
@@ -210,7 +210,7 @@ ${reason === "case" ? "" : "Then see it through to the end: build, verify, revie
 How much the person leaves to agents in this Space. Their own rules go before it:
 ${autonomy.lines.map(line => "- " + line).join("\n")}
 Whatever stands here, bring it to them ${always}.
-Decide everything else yourself. When you make a choice the person might want to change, record it with the reason in \`nostreka.decisions\` on the task. If a choice changes other parts of the same matter or contradicts what was agreed, ask the conversation that leads it. Do yourself what your tools can do, and never ask the person to test what you can test.
+Decide everything else yourself. ${recording} If a choice changes other parts of the same matter or contradicts what was agreed, ask the conversation that leads it. Do yourself what your tools can do, and never ask the person to test what you can test.
 Their attention costs more than a mistake that is easily repaired, so first make sure that the task is still worth a question. Then ask once: look ahead for whatever else you will need from them and put it all in the same question. Set \`decide\` in \`nostreka.now\` with the question, your recommendation and the answers as \`options\`, and end your turn. The caretaker returns with the answer. Do not ask in this thread, where nobody looks.
 ${tasks.every(entrusted) ? "" : "\n" + questions(autonomy.reasons) + "\n"}
 Before you end your turn, every task here is closed, paused at the person's word, held by another thread at work, or its \`nostreka.now\` says \`decide\`, \`release\` or \`waiting\`, or \`accept\`${autonomy.acceptsAll ? "" : " where `nostreka.involve` is `accept`"}${reason === "check" ? ", or has no \`state\` because work is left" : reason === "case" ? ", or has a new open subtask" : ""}. Use \`waiting\` also when you wait for a check that will wake you.`) + `

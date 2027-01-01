@@ -4,6 +4,7 @@ import { eachFile, moveFiles, reversed } from "../file-batch.mjs";
 import { collection, folderKey, match, projectKey, savedKey, selection, series, sorted, sharedProject } from "./file-collection.js";
 import { dragFiles } from "./file-drag.js";
 import { chosenFile, chosenLabel, draftOf, findFiles, foundFile, foundKey, gapText, reason, scopeKey, scopeSelect } from "./file-finder.js";
+import { passageOf } from "./file-passage.js";
 import { childPath, parentPath } from "./space-path.js";
 import { downloadStream } from "../space-download.mjs";
 import { createLink, showLinks } from "./space-links.js";
@@ -204,7 +205,7 @@ export function spaceFiles(container, space, { folder: initial, fileList, pane, 
   let order = fileList?.order, direction = fileList?.direction, wanted = fileList?.open;
   const expanded = new Set(fileList?.expanded);
   const chosen = selection(() => drawChosen(), fileList?.chosen);
-  let reader, opened, version, shownRows = [], listedFiles = [], anchor, batch;
+  let reader, opened, version, passage, shownRows = [], listedFiles = [], anchor, batch;
   const seriesFiles = new Map(), pictures = thumbnails();
   const layoutNow = () => layout ?? "list";
   const pickable = !all || !!searches;
@@ -385,7 +386,7 @@ export function spaceFiles(container, space, { folder: initial, fileList, pane, 
 
   // The list as it stands, for the way back from a full page.
   const place = () => ({ access, scope, folder, filter: filter.value, order, direction, limit, expanded: [...expanded], scroll: scroller()?.scrollTop,
-    chosen: chosen.files(), open: opened && { key: opened.key, versionId: version, file: opened.outside ? opened : undefined } });
+    chosen: chosen.files(), open: opened && { key: opened.key, versionId: version, passage, file: opened.outside ? opened : undefined } });
   const scroller = () => area.closest?.(".scroll");
 
   const computerName = () => listing?.computer?.name || t("the storage computer", "komputerze z plikami");
@@ -1310,15 +1311,16 @@ export function spaceFiles(container, space, { folder: initial, fileList, pane, 
     if (row) row.ariaCurrent = "true";
   }
 
-  function openPage(file) {
-    if (file.kind !== "folder") return request("openSpace", { spaceId: file.spaceId, show: { tab: "files", file: { path: file.path } } });
-    return request("openSpace", { spaceId: space.id, document: { name: file.path, fileList: place() } });
+  function openPage(file, at = passageOf(file, found?.query)) {
+    if (file.kind !== "folder") return request("openSpace", { spaceId: file.spaceId, show: { tab: "files", file: { path: file.path, passage: at } } });
+    return request("openSpace", { spaceId: space.id, document: { name: file.path, ...at, revisionId: undefined, fileList: place() } });
   }
 
-  async function open(file, { version: chosenVersion } = {}) {
+  async function open(file, { version: chosenVersion, passage: at = passageOf(file, found?.query) } = {}) {
     // The home reads only the plain documents of a project from here. The others open where they are.
-    if (file.kind === "space" || !pane || file.kind === "project" && !/^[^/]+\.(?:md|html|png|jpe?g|svg|pdf)$/i.test(file.path)) return openPage(file);
+    if (file.kind === "space" || !pane || file.kind === "project" && !/^[^/]+\.(?:md|html|png|jpe?g|svg|pdf)$/i.test(file.path)) return openPage(file, at);
     opened = file;
+    passage = at;
     version = chosenVersion ?? chosen.files().find(row => row.key === file.key)?.chosen?.revisionId ?? file.hit?.revisionId ?? file.revisionId;
     mark();
     if (!reader) {
@@ -1339,9 +1341,9 @@ export function spaceFiles(container, space, { folder: initial, fileList, pane, 
   function draw() {
     const file = opened;
     const openDocument = position => request("openSpace", { spaceId: file.spaceId, document: { ...position, fileList: place() } });
-    reader.show({ file, version, close,
+    reader.show({ file, version, passage: passage?.revisionId === version ? passage : undefined, close,
       change(next) { version = next; chosen.change(exact(file)); draw(); },
-      openPage: file.kind === "saved" ? undefined : () => openPage(file),
+      openPage: file.kind === "saved" ? undefined : () => openPage(file, passage),
       more: file.kind === "project" ? undefined : () => menu(file),
       save: file.kind === "folder" ? () => download(file.entry) : () => openPage(file),
       links: file.kind === "saved" ? { canRead: () => false, findFile() {},
@@ -1352,7 +1354,7 @@ export function spaceFiles(container, space, { folder: initial, fileList, pane, 
   function close() {
     if (!opened) return;
     const { key } = opened, within = pane.contains(document.activeElement) || covers();
-    opened = version = undefined;
+    opened = version = passage = undefined;
     reader?.clear();
     pane.hidden = true;
     fit();
@@ -1371,7 +1373,7 @@ export function spaceFiles(container, space, { folder: initial, fileList, pane, 
     const key = target.key ?? (target.id ? savedKey(target.id) : folderKey(target.path));
     const file = files().find(row => row.key === key || (target.id && row.entry?.itemId === target.id)) ?? target.file;
     if (!file) return notice(t("This file isn’t in Files any more, or you can’t open it from here.", "Tego pliku nie ma już w Plikach albo nie można go stąd otworzyć."));
-    void open(file, { version: target.versionId });
+    void open(file, { version: target.versionId, passage: target.passage });
     rowOf(file.key)?.scrollIntoView({ block: "nearest" });
   }
 

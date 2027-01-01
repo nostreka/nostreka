@@ -134,13 +134,18 @@ export function scheduledTasks(root, { computers, call, threadTitle, openThread,
   function editor(task) {
     const title = input("text", task.title);
     const time = timing(task.schedule);
+    const background = el("input");
+    background.type = "checkbox";
+    background.checked = !!task.background;
     const save = el("button", "primary", t("Save", "Zapisz"));
     const form = el("form", "integration-stack", el("label", "", t("Name", "Nazwa"), title), ...time.fields,
+      task.background !== undefined && el("label", "integration-row", background, t("In the background", "W tle")),
       row(save, button(task, t("Cancel", "Anuluj"), () => { editing = null; draw(true); })));
     form.onsubmit = event => {
       event.preventDefault();
       run(async () => {
-        const params = { title: title.value.trim(), schedule: time.read() };
+        const params = { title: title.value.trim(), schedule: time.read(),
+          ...(task.background !== undefined && task.background !== background.checked && { background: background.checked }) };
         await call(task.host.environmentId, { op: "edit", id: task.id, ...params });
         editing = null;
         await load();
@@ -187,7 +192,7 @@ export function scheduledTasks(root, { computers, call, threadTitle, openThread,
     const body = el("div", "integration-stack");
     const summary = el("summary", "", el("span", "", el("strong", "", task.title),
       el("small", "scheduled-line muted", task.prompt),
-      el("small", "", [several && host.name, when(task, host.timeZone), next].filter(Boolean).join(" · ")),
+      el("small", "", [several && host.name, when(task, host.timeZone), task.background && t("In the background", "W tle"), next].filter(Boolean).join(" · ")),
       el("small", state === "failed" ? "warning" : "muted", lastRun(task)),
       task.blockedByPolicy && el("small", "warning", task.blockedByPolicy)));
     summary.dataset.key = key;

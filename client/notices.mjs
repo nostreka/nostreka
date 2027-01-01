@@ -13,7 +13,7 @@ const holdsCompletion = tasks => tasks.some(task => task.awaited === true || tas
 
 export const subagent = thread => thread.lineage?.relationshipToParent === "subagent";
 // Tet's own threads and work another environment delegated reach the phone through their source.
-export const hidden = ({ id, deletedAt, lineage, delegatedFrom, applicationAgent }) => !!deletedAt || lineage?.sideChat === true ||
+export const hidden = ({ id, deletedAt, lineage, delegatedFrom, applicationAgent, background }) => background === true || !!deletedAt || lineage?.sideChat === true ||
   lineage?.workflowStep === true || id.startsWith("maintenance-work:") || delegatedFrom != null || applicationAgent != null;
 
 const announcedBy = parent => parent && !parent.archivedAt && !hidden(parent) && !subagent(parent);

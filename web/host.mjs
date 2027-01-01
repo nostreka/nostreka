@@ -150,6 +150,7 @@ export function threadNavigation(hosts, primary, catalog, hasHome) {
   const byId = new Map(spaces.map(space => [space.id, space]));
   function activity(row, space) {
     if (!row) return {};
+    if (row.scheduledInBackground) return { scheduledInBackground: true };
     const stoppable = busy(row) || !!row.runningSubagentCount;
     const state = row.workState ?? (row.pendingRuntimeRequest ? "waiting" : stoppable ? "running" : "");
     return { prAttention: row.pullRequests?.some(pr => pr.attention), waiting: state === "waiting", running: state === "running", stoppable,

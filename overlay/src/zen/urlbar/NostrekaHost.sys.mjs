@@ -733,13 +733,14 @@ function receive(frame) {
         owner.byVersion.clear();
         for (const file of owner.files) indexFile(owner, file);
       }
-      const changed = new Map();
+      const changed = new Map(), returned = new Set();
       for (const thread of frame.threads) {
         const previous = owner.threads.get(thread.id);
+        if (previous?.scheduledInBackground && thread.scheduledInBackground === false) returned.add(thread.id);
         owner.threads.set(thread.id, thread);
         if (JSON.stringify(previous) !== JSON.stringify(thread)) changed.set(thread.id, thread);
       }
-      if (changed.size || frame.removed.length || projectsChanged) callbacks.changed(owner, changed);
+      if (changed.size || frame.removed.length || projectsChanged) callbacks.changed(owner, changed, returned);
       notify();
       break;
     }

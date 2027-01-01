@@ -2206,7 +2206,7 @@ export function connectPortal({ gate, resetView, renderNav, open, active, restor
       return threads.flatMap(row => {
         const { environmentId, title } = row, threadId = row.threadId ?? row.liveThreadId;
         const computer = environments.find(e => e.environmentId === environmentId);
-        if (!threadId || !title || !computer?.ready || row.archived || row.settled || row.hiddenHelper || row.unplaced) return [];
+        if (!threadId || !title || !computer?.ready || row.archived || row.settled || row.scheduledInBackground || row.hiddenHelper || row.unplaced) return [];
         return [{ environmentId, threadId, title, date: row.date, computer: computer.name, space: spaces.find(s => s.id === row.spaceId) }];
       });
     },

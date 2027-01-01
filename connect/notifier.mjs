@@ -124,7 +124,11 @@ export function hostNotifier({ file, work, environmentId, person, send, log = co
           // The SDK replaces only the shells that changed. Threads that left the snapshot are forgotten.
           const previous = seen;
           seen = new Map(threads.map(thread => [thread.id, thread]));
-          for (const thread of threads) if (previous.get(thread.id) !== thread) void check(thread);
+          for (const thread of threads) {
+            const parent = thread.lineage?.parentThreadId;
+            if (previous.get(thread.id) !== thread || (parent && previous.get(parent)?.background && !seen.get(parent)?.background))
+              void check(thread);
+          }
         }
       } finally {
         clearInterval(timer);

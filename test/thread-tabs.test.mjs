@@ -42,7 +42,7 @@ function sidebar(restored = new Promise(() => {})) {
   context.allHosts = () => [...remotes.values()];
   context.createTetBrowser = runInNewContext(chrome("Tet") + "\ncreateTetBrowser", { pl: false });
   const api = runInNewContext(chrome("") + "\n({ windows, remember, restore, forget, claimBrowser, browserClaimedAt, viewFor, mark, tabSpaceId, topLevelSpaces, moveTabToSpace, browserReason, status, activeBrowserRun, threadParent, closeThreadTabs," +
-    " tabLabelChanged, disconnected, registered, endAccess, homeRemoved, adoptThread, keepVisible, holdClose, canStopOnSettle, canClearThread, clearThread, closeSettled, showWork, refreshWork, tetView, persist, sessions," +
+    " tabLabelChanged, disconnected, registered, endAccess, homeRemoved, adoptThread, keepVisible, holdClose, canStopOnSettle, canClearThread, clearThread, closeSettled, showWork, changed, refreshWork, tetView, persist, sessions," +
     " handle, bound, page, release, hostLabel, threadTabDescriptor, decorateState, receive, openNotice, openWaitingThread, listen(next) { bridge = next; }," +
     " sharedReference, sharedDestination, bindReference, canAutoOpenThread, remoteTabsFor, publicAddress, pickInvite, newRemoteTab })", context);
   const host = { ...context, setTimeout, clearTimeout, remotes, managed: false, documents: () => ({}), notify() {},
@@ -829,6 +829,24 @@ test("a helper never creates a browser tab while the work host is confirming its
   assert.deepEqual(opened.map(tab => api.viewFor(tab).threadId), []);
 });
 
+test("a scheduled thread opens when its agent brings it back even at the end of a run", () => {
+  const { owner, parent, catalog, receive, add, context } = sidebar();
+  context.updateBrowserAccess = () => {};
+  const opened = [];
+  parent.ownerDocument.defaultView.gBrowser.addTrustedTab = () => {
+    const tab = add({});
+    opened.push(tab);
+    return tab;
+  };
+  catalog.threadSpaces[JSON.stringify([owner.environmentId, "check"])] = "personal";
+  const update = scheduledInBackground => receive({ event: "delta", environmentId: owner.environmentId,
+    projects: [], removed: [], threads: [{ id: "check", title: "Check", scheduledInBackground }] });
+  update(true);
+  assert.equal(opened.length, 0);
+  update(false);
+  assert.equal(opened.length, 1);
+});
+
 // The worker can report an ordinary-looking running thread before Tet identifies it as a hidden helper.
 test("background work waits for placement and only opens a helper after Add to Chats", () => {
   const { api, context, owner, parent, catalog, add, layout } = sidebar();
@@ -853,6 +871,10 @@ test("background work waits for placement and only opens a helper after Add to C
   api.showWork(owner, job);
   assert.equal(opened.length, 0);
   catalog.threadSpaces[key] = "personal";
+  job.scheduledInBackground = true;
+  api.showWork(owner, job);
+  assert.equal(opened.length, 0);
+  job.scheduledInBackground = false;
   catalog.hiddenHelpers = { [key]: true };
   api.showWork(owner, job);
   assert.equal(opened.length, 0);

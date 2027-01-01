@@ -24,13 +24,27 @@ function host(tasks, person) {
 test("clients never receive a webhook address and an edit keeps the rest of the task", async () => {
   const target = host([hook]);
   const listed = await scheduledTasks(target, { op: "list" });
-  const edited = await scheduledTasks(target, { op: "edit", id: "hook", title: "Renamed" });
+  const edited = await scheduledTasks(target, { op: "edit", id: "hook", title: "Renamed", background: true });
   assert.equal(listed.tasks[0].title, "Hook");
+  assert.equal(listed.tasks[0].background, undefined);
   assert.doesNotMatch(JSON.stringify([listed, edited]), /address|signature|hasSecret/);
   const { projectId, prompt, enabled, workspaceStrategy, modelSelection, runtimeMode, interactionMode, creationSource } = base;
   assert.deepEqual(target.calls.at(-1), ["scheduledTasks.upsert", { id: "hook", requireExisting: true, title: "Renamed",
     schedule: hook.schedule, projectId, prompt, enabled, workspaceStrategy, modelSelection, runtimeMode, interactionMode, creationSource }]);
   assert(target.calls.filter(([method]) => method === "scheduledTasks.subscribe").every(([, input]) => !input.includeSignals));
+});
+
+test("the schedule editor can turn background runs on and off without changing the schedule", async () => {
+  for (const background of [undefined, true]) {
+    const target = host([{ ...hook, background }]);
+    target.config = { environment: { capabilities: { scheduledTaskBackground: true } } };
+    assert.equal((await scheduledTasks(target, { op: "list" })).tasks[0].background, !!background);
+    await scheduledTasks(target, { op: "edit", id: hook.id, title: hook.title, background: !background });
+    const [method, input] = target.calls.at(-1);
+    assert.equal(method, "scheduledTasks.upsert");
+    assert.equal(input.background, !background);
+    assert.deepEqual(input.schedule, hook.schedule);
+  }
 });
 
 // On a shared computer the engine lists everyone's tasks. A guest must not read or change another person's.

@@ -424,7 +424,7 @@ export function createBackup(dir, { storageHostId, rootId, libraryRootId }, { cl
         listings.set(environmentId, { rows, read, status });
         // A successful empty listing confirms deletion of the last conversation. Failed reads throw above.
         if (ids) for (const [id, thread] of Object.entries(state.threads)) {
-          if (thread.environmentId === environmentId && !parents.has(id)) forget(id);
+          if (thread.environmentId === environmentId && !parents.has(id) && !lib.restoredHere(environmentId, thread.threadId)) forget(id);
         }
       } catch (error) {
         status.failed = true;

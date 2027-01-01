@@ -1154,6 +1154,35 @@ test("what was exported after a point survives cleanup when the point is sent la
   for (const name of added) assert.ok(walk(w.synced).includes(name), name);
 });
 
+// A restored computer keeps its ID and lists no old conversation. Its next points called them deleted, so a second restore lost them.
+test("conversations survive a second restore, and one deleted in between stays deleted", async t => {
+  const w = world(t), photo = randomBytes(3000);
+  w.say("kept", "Shelter", photo);
+  w.say("unwanted", "Magnolia");
+  await w.run();
+  w.sync();
+  const first = rebuild(t, w, { hostId: "nas" }), { db, lib, client } = first.open();
+  const again = async () => {
+    w.pass();
+    const backup = createBackup(first.tet, w.setting, { hosts: new Map(), lib, changed() {}, work: { list: () => [w.laptop],
+      storage: { list: () => [], call: (_, run) => run(client) }, call: async () => [] } });
+    await backup.start();
+    await backup.close();
+    assert.equal(backup.status().error, null);
+    db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+    const cloud = new Map(walk(first.synced).map(name => [name, fs.readFileSync(join(first.synced, name))]));
+    return rebuild(t, w, { hostId: "nas", cloud }).open().lib;
+  };
+  const titles = lib => lib.threads("personal").filter(row => row.ref.source === "backup").map(row => row.ref.threadId).sort();
+  let second = await again();
+  assert.deepEqual(titles(second), ["kept", "unwanted"]);
+  const [file] = second.open("personal", { source: "backup", environmentId: "laptop", threadId: "kept" }).messages[0].files;
+  assert.equal(second.file("personal", file.ref).base64, photo.toString("base64"));
+  lib.remove({ source: "backup", environmentId: "laptop", threadId: "unwanted" });
+  second = await again();
+  assert.deepEqual(titles(second), ["kept"]);
+});
+
 // Catches a home that asks the wrong OneDrive folder, misses later pages or calls an unread one complete.
 test("a home that stores its own files sees in the person's OneDrive when a point arrived", async t => {
   const dir = fs.mkdtempSync(join(tempRoot, "home-")), synced = join(dir, "Nostreka"), tet = join(dir, "tet");

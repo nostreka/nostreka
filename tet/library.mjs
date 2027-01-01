@@ -624,6 +624,9 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
   // Without a computer it asks for a copy that Tet keeps, which has only the ID.
   const fileHidden = (environmentId, fileId) => Boolean(sql.get`SELECT 1 FROM lib_removed WHERE key->>'fileId'=${fileId}
     AND key->>'threadId' IS NULL AND (${environmentId} IS NULL OR key->>'environmentId'=${environmentId})`);
+  // A conversation that came back from a backup lives only here. Its computer no longer lists it.
+  const restoredHere = (environmentId, threadId) => Boolean(sql.get`SELECT 1 FROM lib_threads
+    WHERE key=${json(threadRef({ source: 'backup', environmentId, threadId }))}`);
   const hiddenFiles = () => sql.all`SELECT key FROM lib_removed WHERE key->>'fileId' IS NOT NULL AND key->>'threadId' IS NULL`
     .map(row => JSON.parse(row.key));
   function originalHidden(ref) {
@@ -1864,7 +1867,7 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
     return { space: space(id), status: storageStatus(id, { all: true }) };
   }
 
-  return { spaces, space, allSpaces, assignments, lookupOff, setLookupOff, lookupsOff, reserveHandoff, finishHandoff, moveContinuation, handoffs, linkProjects, renameProject, createProject, createSpace, updateSpace, previewProjectMove, spaceDeletePreview, deleteSpace, move, assign, keep, unplaced, place, projectOf, setThreadProject, threadPlace, restoreThreadProject, threadItems, itemThreads, addProjectItem, removeProjectItem, projectItems, inProject, joinProjectItems, deliveredProjects, projectActivity, projectThreadKeys, spaceOf, savedSpaceOf, hideFile, showFile, fileHidden, hiddenFiles, environmentOf, canRead, canReadRestored, page,
+  return { spaces, space, allSpaces, assignments, lookupOff, setLookupOff, lookupsOff, reserveHandoff, finishHandoff, moveContinuation, handoffs, linkProjects, renameProject, createProject, createSpace, updateSpace, previewProjectMove, spaceDeletePreview, deleteSpace, move, assign, keep, unplaced, place, projectOf, setThreadProject, threadPlace, restoreThreadProject, threadItems, itemThreads, addProjectItem, removeProjectItem, projectItems, inProject, joinProjectItems, deliveredProjects, projectActivity, projectThreadKeys, spaceOf, savedSpaceOf, hideFile, showFile, fileHidden, hiddenFiles, restoredHere, environmentOf, canRead, canReadRestored, page,
     continuation, linkContinuation, importConversation, inventory, remove, threads, open, file, fileSize,
     search, readHit, items, item, itemOf, reference, documents, version, versions, versionHistory, note, save, deliver, describe, undo, atomic,
     spaceFiles, reconcileSpaceFiles, storageBindings, storageStatus, setDefaultStorage, setSpaceStorage, recreateSpaceFolder, uncreatedSpaces, markSpaceFolderCreated };

@@ -6,6 +6,7 @@ import { z } from "zod";
 import { fail, routingTiers } from "../shared/seszat.mjs";
 import { instant, key, schema, text } from "./skills.mjs";
 import { helperDraft } from "./dynamic-helpers.mjs";
+import { knownFrom } from "./news.mjs";
 
 const args = z.record(z.string(), z.unknown());
 const read = { integration: key, tool: key, args };
@@ -54,6 +55,11 @@ const actions = {
   say: tool("Event turns only. End the turn with one message to the person about this event. Plain text is private.", { text: z.string().trim().min(1).max(64000) }, true),
   defer: tool("Event turns only. End silently with a reason and a future time to reconsider. For a matter that needs no further reply, omit nextCheck.",
     { reason: text, nextCheck: instant.optional() }, true),
+  know_news: tool("Event turns about news only. Record that the person already knows one piece, so that it is not told. Check first: it has to follow from a conversation, their answer to a question or a task they accepted. Your own guess that it does not matter is no reason.",
+    { id: key, from: z.enum(knownFrom), reason: text.describe("Where and when they learned it.") }),
+  answer_news: tool("When the person answers news you or the home told them, pass their message to the conversation that leads the matter. The home sends this turn's message word for word. Ask first when it is unclear what they want, such as with “I don't want this”. Thanks alone needs no answer.",
+    { id: key.describe("The id of the news, or the eventId of the message that told it. home lists both under news."),
+      note: text.optional().describe("What the words refer to, when they do not say it themselves, such as your question before a short yes.") }, true),
   home: tool("Refresh the current Space's sources, personal instructions, skills, watches and work.", {}),
   ask_person: tool("Ask one connected person’s Tet. Use their exact name from home. A queued question has no answer yet.",
     { person: key, question: text }, true),

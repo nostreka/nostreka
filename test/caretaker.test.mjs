@@ -159,6 +159,7 @@ async function openSpace(t, titles) {
       caretaker.hide([item]);
       return item.hiddenHelper;
     },
+    show: id => caretaker.show(id),
     closed: id => !!threads.get(id).shell.settledAt,
     end: ref => tasks.request("POST", `${issues}/${ref}/actions/close`, { body: { actor: "agent", reason: "done", message: "Everything works and was checked on production.", evidence: [{ type: "external", account: "Checked by hand on production." }] } }),
     reopen: ref => tasks.request("POST", `${issues}/${ref}/actions/reopen`, { body: { actor: "agent" } }),
@@ -782,6 +783,17 @@ test("its threads stay off the list until the person writes in one", { timeout: 
   await pass(5 * minute);
   assert.equal(hidden(id), "caretaker");
   write(id);
+  await pass(minute);
+  assert.equal(hidden(id), undefined);
+});
+
+test("a thread shows on the person's list when it has to tell them its news itself", async t => {
+  const { refs, sent, set, mode, pass, hidden, show } = await openSpace(t, ["First"]);
+  await set(refs[0], { priority: 0 });
+  await mode("care");
+  const [{ id }] = sent;
+  assert.equal(hidden(id), "caretaker");
+  show(id);
   await pass(minute);
   assert.equal(hidden(id), undefined);
 });

@@ -359,7 +359,7 @@ export async function settleWork(host, threadId, { known, settled, discard, expe
   const { thread } = snapshot.projection;
   if (thread.id !== threadId || !ownsThread(host, thread) || thread.applicationAgent) fail(403, "Work unavailable.");
   if (settled === false) {
-    if (thread.settledAt) await client.threads.unsettle(threadId);
+    if (thread.settledAt || thread.background) await client.threads.unsettle(threadId);
     return { settled: false };
   }
   const closed = !!(thread.deletedAt || thread.archivedAt || thread.settledAt);

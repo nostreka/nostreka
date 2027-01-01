@@ -269,6 +269,38 @@ test("local and paired conversations start cases without launching work", { time
     assert.equal(old.metadata?.["nostreka.caseOwner"], undefined);
     await post(from, `${path}/${old.short_id}/actions/claim`, {});
     const { issue: part } = await post(from, path, { title: "New part " + environmentId });
+    // Only the conversation that leads the case tells its news while it is open, whichever computer it is on.
+    const news = async (sender, body) => JSON.parse((await sender("POST", "/spaces/news", { type: "application/json", body: JSON.stringify(body) })).text);
+    const piece = { task: `plans#${part.short_id}`, works: "The plan works.", now: "Open it.", next: "Nothing is left." };
+    const { threadId: other } = await call("reserve", { environmentId }, space.id);
+    threads[environmentId].push({ id: other, title: "Worker" });
+    list();
+    assert.match((await news(connect(other), piece)).error, new RegExp(threadId + " leads this matter"));
+    // Nobody has talked to Tet here yet, so the news stays with its sender.
+    const told = await news(from, piece);
+    assert.equal(told.status, "returned", JSON.stringify(told));
+    threads[environmentId].find(row => row.id === threadId).settledAt = new Date().toISOString();
+    list();
+    assert.match((await news(connect(other), piece)).error, /Claim the task/);
+    await post(connect(other), `${path}/${part.short_id}/actions/claim`, {});
+    assert.equal((await news(connect(other), piece)).status, "returned");
+    assert.equal((await news(connect(other), { withdraw: told.id })).error, "No such news from this conversation.");
+    // Closing ends the claim. The thread that closed the task, or a part of the whole, still tells that it works.
+    const { threadId: stranger } = await call("reserve", { environmentId }, space.id);
+    threads[environmentId].push({ id: stranger, title: "Stranger" });
+    list();
+    const closed = await post(connect(other), `${path}/${part.short_id}/actions/close`, { reason: "done", message: "Everything works and was checked on production.",
+      evidence: [{ type: "external", account: "Checked by hand on production." }] });
+    assert.equal(closed.issue?.status, "closed", JSON.stringify(closed));
+    for (const task of [`plans#${part.short_id}`, `plans#${old.short_id}`]) {
+      assert.equal((await news(connect(other), { ...piece, task, works: "All of it works." })).status, "returned");
+      assert.match((await news(connect(stranger), { ...piece, task })).error, /Claim the task/);
+    }
+    await post(connect(stranger), `${path}/${part.short_id}/actions/reopen`, {});
+    await post(connect(stranger), `${path}/${part.short_id}/actions/claim`, {});
+    assert.match((await news(connect(other), { ...piece, works: "Once more." })).error, /Claim the task/);
+    delete threads[environmentId].find(row => row.id === threadId).settledAt;
+    list();
     const details = JSON.parse((await from("GET", `/tasks/api/v1/projects${path}/${part.short_id}`)).text);
     assert.equal(details.links.find(link => link.type === "parent")?.to.uid, old.uid);
     assert.deepEqual(part.metadata?.["nostreka.caseOwner"], { threadId, environmentId });

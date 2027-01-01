@@ -800,6 +800,59 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
       if (listed(host, threadId)) return host.client.threads.getSnapshot(threadId, { bounded: true });
     },
   });
+  // Tet tells news in its one conversation in Personal, so it has to see the project from there.
+  const { news } = assistant.background;
+  async function openThread({ environmentId, threadId }, signal) {
+    const ref = liveRef(environmentId, threadId), space = lib.spaceOf(ref);
+    if (!space) fail(404, "Conversation unavailable.");
+    const commandId = randomUUID();
+    await (environmentId === homeEnvironmentId ? conversation.adopt(space, ref, commandId, signal) :
+      work.call(environmentId, "adopt", { space, threadId, commandId }, signal));
+    return { space, ref };
+  }
+  // A thread that worked out of sight comes onto the person's list.
+  async function showThread(from, signal) {
+    caretaker?.show(from.threadId);
+    const { space, ref } = await openThread(from, signal);
+    await control(space, "settle", { ref, settled: false }, signal);
+  }
+  async function leads(lead) {
+    const host = readers.get(lead.environmentId);
+    const rows = host?.ready && granted(host) ? await listThreads(host).catch(() => null) : null;
+    const row = rows?.find(row => row.id === lead.threadId);
+    return !!row && !row.settledAt && !row.archivedAt && !row.deletedAt;
+  }
+  async function writeTo(target, text, commandId, signal) {
+    const { space, ref } = await openThread(target, signal);
+    await control(space, "write", { ref, text, files: [], commandId }, signal);
+  }
+  const uuid = id => `${id.slice(0, 8)}-${id.slice(8, 12)}-4${id.slice(13, 16)}-a${id.slice(17, 20)}-${id.slice(20, 32)}`;
+  news.attach({
+    arrived: () => assistant.background.events.newsArrived(),
+    // Before the first conversation with Tet there is nowhere to tell it.
+    reachable: project => assistant.backgroundWork.enabled && !!conversation.contact() && seenFromPersonal(project),
+    deliver: (eventId, text, signal) => assistant.deliver("personal", eventId, text, signal),
+    show: showThread,
+    async task(caller, from, name, signal) {
+      const [, title, ref] = typeof name === "string" && /^([^#\s]+)#([0-9a-z]{4,26})$/i.exec(name.trim()) || [];
+      if (!title) fail(400, "Name the task as project#ref.");
+      const project = findAgentSpace(caller, title, row => row.kataProject);
+      const { lead, parts, ...task } = await assistant.kata.newsTask(project, ref.toLowerCase(), signal);
+      // Whoever finished the task can tell that it works, and whoever closed the last part that the whole does.
+      const own = new Set([...origin.tasksOf(from.environmentId, from.threadId).all, ...origin.closed(from.environmentId, from.threadId)]);
+      const works = [task.uid, ...parts].some(uid => own.has(uid));
+      return { ...task, name: `${project.kataProject}#${task.ref}`, projectId: project.id, works, ...(lead && { lead: { ...lead, open: await leads(lead) } }) };
+    },
+    async sendBack(row, text, signal) {
+      await showThread(row.from, signal).catch(error => { if (error.status !== 503) throw error; });
+      await writeTo(row.from, text, uuid(row.id), signal);
+    },
+    async relay(row, text, commandId, signal) {
+      const target = row.lead && await leads(row.lead) ? row.lead : row.from;
+      await writeTo(target, text, commandId, signal);
+      return { environmentId: target.environmentId, threadId: target.threadId };
+    },
+  });
   const taskHostOf = threadId => lib.environmentOf(threadId) ?? homeEnvironmentId;
   const dailyReport = caretaker && createDailyReport(db, {
     spaces: () => lib.spaces(), care: space => caretaker.read(space), settings: assistant.autonomy.settings,
@@ -1422,11 +1475,11 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
     }
     if ([
       "getGuidance", "editGuidance", "syncSnapshot", "agentEditGuidance", "tasksProxy", "spaceFilesResolve", "spaceFilesHomeOp", "spaceFilesDelivery",
-      "integrationsFind", "integrationsCall", "integrationsTransfer", "agentContextAccess", "agentLookupContext", "agentListSpaces", "agentSpaceStatus", "agentSpaceReport", "agentEditSpace", "agentMoveToSpace", "agentHandOverPull", "agentClaimPull", "agentPullStatus", "agentRecordReview", "agentCancelPull", "agentListPull", "agentReleasePull", "agentReadModelPolicy", "agentEditModelPolicy", "recordFrictionReport", "agentNextReports", "agentAssessReport", "agentDocumentSource", "placeThread", "addonState", "seszatPreferences", "undoGuidance", "resolveGuidanceProposal",
+      "integrationsFind", "integrationsCall", "integrationsTransfer", "agentContextAccess", "agentLookupContext", "agentListSpaces", "agentSpaceStatus", "agentSpaceReport", "agentEditSpace", "agentMoveToSpace", "agentHandOverPull", "agentClaimPull", "agentPullStatus", "agentRecordReview", "agentCancelPull", "agentListPull", "agentReleasePull", "agentReadModelPolicy", "agentEditModelPolicy", "recordFrictionReport", "agentShareNews", "agentNextReports", "agentAssessReport", "agentDocumentSource", "placeThread", "addonState", "seszatPreferences", "undoGuidance", "resolveGuidanceProposal",
       "importRepoSource", "removeRepoSource", "listGitSources", "attachGitSource", "updateGitSourceScope", "refreshGitSource", "detachGitSource",
     ].includes(method)) {
       if (!ownerRequest) fail(403, "Guidance access unavailable.");
-      if (/^(integrations|spaceFiles|agent\w+Space|agent\w+(Pull|Review)$|recordFrictionReport$)/.test(method)) {
+      if (/^(integrations|spaceFiles|agent\w+Space|agent\w+(Pull|Review)$|recordFrictionReport$|agentShareNews$)/.test(method)) {
         await meetThread(p);
         signal.throwIfAborted();
       }
@@ -1441,7 +1494,7 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
             if (assistant.kata && !projectSync.signal.aborted) void discoverProjects();
           },
           beforeWrite: write => checkTaskWrite({ ...write, environmentId: p.environmentId }, signal),
-          onOwnership: (uid, threadId) => origin.record(p.environmentId, uid, threadId),
+          onOwnership: (uid, threadId, closedBy) => origin.record(p.environmentId, uid, threadId, closedBy),
         });
       }
       if (method === "agentLookupContext" || method === "agentContextAccess") {
@@ -1601,6 +1654,15 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
         const result = await frictionReports.record(caller, p, context, signal);
         onChanged();
         return result;
+      }
+      if (method === "agentShareNews") {
+        if (s !== "personal") fail(403, "News bridge requires the Personal sync scope.");
+        if (!assistant.kata) fail(404, "This home has no tasks.");
+        if (typeof p.threadId !== "string" || !p.threadId) fail(400, "News needs the calling conversation.");
+        // A subagent works for its main thread.
+        const main = sourceThread(readers, liveRef(p.environmentId, p.threadId)) ?? liveRef(p.environmentId, p.parentThreadId || p.threadId);
+        return modified(await news.share(agentSpace(p.environmentId, p.threadId, p.parentThreadId),
+          { environmentId: main.environmentId, threadId: main.threadId }, p, signal));
       }
       if (method === "agentNextReports" || method === "agentAssessReport") {
         if (s !== "personal") fail(403, "Reports bridge requires the Personal sync scope.");
@@ -2637,7 +2699,7 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
     },
     questionReasons,
     checkTaskWrite: (write, signal) => checkTaskWrite({ ...write, environmentId: taskHostOf(write.headers["x-seszat-thread-id"]) }, signal),
-    onOwnership: (uid, threadId) => origin.record(taskHostOf(threadId), uid, threadId),
+    onOwnership: (uid, threadId, closedBy) => origin.record(taskHostOf(threadId ?? closedBy), uid, threadId, closedBy),
     refreshProjects() {
       if (assistant.kata && !projectSync.signal.aborted) void discoverProjects();
     },

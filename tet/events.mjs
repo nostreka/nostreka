@@ -15,7 +15,7 @@ export const sentences = text => [...new Intl.Segmenter(undefined, { granularity
 // One conversation, one outstanding event turn. Queue writes are synchronous with the
 // subject's ledger write. Only dispatch and speech cross the SDK boundary, both by event ID.
 export function createEvents(db, { home, now, quietHours, recent, startEvent, eventResult, ideas, atomic,
-  initiative, updateWake, quietEnd, valid, allowed, fresh, changed }) {
+  initiative, updateWake, quietEnd, valid, allowed, fresh, changed, news }) {
   const sql = db.createTagStore();
   db.exec(`CREATE TABLE IF NOT EXISTS tet_events (
     eventId TEXT PRIMARY KEY, spaceId TEXT, kind TEXT, subject TEXT, data TEXT, status TEXT,
@@ -40,12 +40,31 @@ export function createEvents(db, { home, now, quietHours, recent, startEvent, ev
       VALUES (${eventId},${space},${kind},${subject},${JSON.stringify(data)},'ready',${due})`;
   }
 
+  // One event tells all the news that waits. What arrives while one runs gets the next. The rows in the ledger of news decide
+  // what is told, so a newer event may replace this one.
+  function queueNews(due = now(), data = {}) {
+    if (!news.waiting().length || sql.get`SELECT 1 FROM tet_events WHERE kind='news' AND status IN ('running','saying')`) return;
+    queue("personal", "news", "news", "news/" + randomUUID(), data, due);
+  }
+  function newsArrived() {
+    queueNews();
+    void Promise.resolve().then(updateWake).catch(() => {});
+  }
+
   function finish(row, status, reason, due, changes) {
     const { eventId, subject, spaceId, kind } = row;
     const data = JSON.parse(row.data);
     atomic(() => {
       if (!sql.run`UPDATE tet_events SET status=${status},reason=${reason},due=${due ?? null}
           WHERE eventId=${eventId} AND status=${row.status}`.changes) return;
+      if (kind === "news") {
+        const { ids } = data;
+        if (status === "said") news.told(ids, eventId);
+        // Silence settles nothing. Something new need not wait for what Tet put off.
+        const fresh = news.waiting().some(row => !ids.includes(row.id));
+        queueNews(fresh ? now() : due ?? now() + 60 * minute, { ...changes, ...(status === "seen" && { seen: true }), ...(status !== "said" && { reason }) });
+        return;
+      }
       if (status === "said") {
         if (kind === "idea") ideas.told(subject, eventId, row.speech);
         return;
@@ -81,6 +100,11 @@ export function createEvents(db, { home, now, quietHours, recent, startEvent, ev
         finish(row, "seen", args.reason);
         return { closed: true };
       }
+      if (row.kind === "news" && !args.nextCheck) {
+        if (news.left(JSON.parse(row.data).ids).length) fail(400, "This news still waits. Tell it with say, record with know_news what the person already knows, or name a time in nextCheck.");
+        finish(row, "seen", args.reason);
+        return { closed: true };
+      }
       const due = Date.parse(args.nextCheck);
       if (!(due > now())) fail(400, "Choose a future next check.");
       // Tet chose the time to look again, so the idea waits for it however old its first observation gets.
@@ -90,7 +114,9 @@ export function createEvents(db, { home, now, quietHours, recent, startEvent, ev
     if (!available(row)) fail(409, "Delivery is paused. Use defer.");
     if (row.kind === "matter" && !consultation && sentences(args.text) > 2)
       fail(400, "Use at most two sentences about the matter.");
-    const text = link ? args.text + "\n\n[↩](" + link + ")" : args.text;
+    const pieces = row.kind === "news" ? news.left(JSON.parse(row.data).ids) : [];
+    if (row.kind === "news" && !pieces.length) fail(409, "The person knows all of this already. Use defer.");
+    const text = pieces.length ? args.text + "\n\n" + news.links(pieces) : link ? args.text + "\n\n[↩](" + link + ")" : args.text;
     // Reserve the one disposition before awaiting the network. A lost acknowledgement
     // is reconciled against the actual assistant message when the run settles.
     sql.run`UPDATE tet_events SET status='saying',speech=${text} WHERE eventId=${eventId}`;
@@ -134,7 +160,8 @@ export function createEvents(db, { home, now, quietHours, recent, startEvent, ev
       else if (result === "interrupted") finish(row, "interrupted", overtaken, now());
       else {
         const delay = Math.min(15 * minute, (data.delay ?? 30_000) * 2);
-        if (result === "missing" && row.status === "running") {
+        // News can change meanwhile, so it never goes out again under the same ID.
+        if (result === "missing" && row.status === "running" && row.kind !== "news") {
           // No accepted run. Keep its exact private input and idempotency key.
           sql.run`UPDATE tet_events SET status='ready',due=${now() + delay},data=json_set(data,'$.delay',${delay})
             WHERE eventId=${row.eventId}`;
@@ -142,6 +169,8 @@ export function createEvents(db, { home, now, quietHours, recent, startEvent, ev
       }
     }
     if (quiet()) return;
+    await news.settle(signal);
+    if (signal.aborted) return;
     const row = first();
     if (!row) return;
     try { await offer(row, signal); }
@@ -149,7 +178,7 @@ export function createEvents(db, { home, now, quietHours, recent, startEvent, ev
       // An inaccessible source must not starve other Spaces. Once the SDK may have accepted
       // the turn it stays running until its actual disposition can be reconciled.
       if (get(row.eventId)?.status !== "ready" || signal.aborted) return;
-      if ([403, 404].includes(error.status)) drop(row, "Source unavailable");
+      if ([403, 404].includes(error.status) && row.kind !== "news") drop(row, "Source unavailable");
       else sql.run`UPDATE tet_events SET due=${now() + 5 * minute} WHERE eventId=${row.eventId}`;
     }
   }
@@ -157,11 +186,13 @@ export function createEvents(db, { home, now, quietHours, recent, startEvent, ev
   async function offer(row, signal) {
     const { eventId, spaceId: s, kind } = row;
     const data = JSON.parse(row.data);
+    const pieces = kind === "news" ? news.waiting() : [];
+    if (kind === "news") Object.assign(data, { ids: pieces.map(piece => piece.id), text: news.prompt(pieces) });
     if (data.legacy && data.origin && await eventResult({ threadId: data.origin.threadId, eventId, legacy: true }) === "said")
       return finish(row, "said", null);
     if (!valid(row, data)) return drop(row, "No longer current");
     if (!available(row)) return;
-    if (!data.origin || !await allowed(s, data.origin)) return drop(row, "Source unavailable");
+    if (kind !== "news" && (!data.origin || !await allowed(s, data.origin))) return drop(row, "Source unavailable");
     const history = await recent(s, kind === "idea");
     function held(history) {
       if (history.busy) {
@@ -190,6 +221,7 @@ export function createEvents(db, { home, now, quietHours, recent, startEvent, ev
       if (latest && held(latest)) return false;
       if (kind === "idea" && history.version !== latest.version) return false;
       sql.run`UPDATE tet_events SET status='running',threadId=${threadId},started=${now()} WHERE eventId=${eventId}`;
+      if (kind === "news") sql.run`UPDATE tet_events SET data=${JSON.stringify({ ...data, text: undefined })} WHERE eventId=${eventId}`;
       if (kind === "idea") {
         for (const other of sql.all`SELECT * FROM tet_events WHERE kind='idea' AND status='ready' AND due<=${now()}
             AND spaceId NOT IN (SELECT spaceId FROM tet_paused)`) {
@@ -226,9 +258,10 @@ export function createEvents(db, { home, now, quietHours, recent, startEvent, ev
     if (sql.get`SELECT 1 FROM tet_events WHERE status IN ('running','saying')`) return Math.max(now(), retryAt);
     const due = sql.get`SELECT min(due) AS due FROM tet_events WHERE status='ready'
       AND (kind!='idea' OR spaceId NOT IN (SELECT spaceId FROM tet_paused))`.due;
-    if (due == null) return null;
-    const at = Math.max(now(), due, retryAt);
+    const times = [due, news.nextDue()].filter(at => at != null);
+    if (!times.length) return null;
+    const at = Math.max(now(), Math.min(...times), retryAt);
     return isQuietTime(quietHours, at) ? quietEnd(at) : at;
   }
-  return { queue, active, respond, check, nextDue };
+  return { queue, newsArrived, active, respond, check, nextDue };
 }

@@ -59,7 +59,7 @@ export function askedOf(issue) {
   return digest([stage, text, next, text || next ? null : issue.body, issue.metadata?.["nostreka.answered"]?.at, ...(options ? [options] : [])]);
 }
 
-function caseOwner(metadata) {
+export function caseOwner(metadata) {
   const owner = metadata?.["nostreka.caseOwner"];
   if (line(owner?.threadId) && line(owner.environmentId)) return { threadId: owner.threadId, environmentId: owner.environmentId };
 }
@@ -249,7 +249,8 @@ export function consultation(lead, name) {
     `First set \`nostreka.now\` to {"state":"waiting","consulting":true,"text":"<question and options>","next":"<your recommendation>","at":"<UTC time now>"}. Then call \`seszat_thread_send\` with ` +
     JSON.stringify({ environmentId: lead.environmentId, threadId: lead.threadId, message: `${name}: <question, options, your recommendation>. Reread the case record. Answer with seszat_thread_send to thread <your thread ID>.` }) +
     " and end your turn once nothing else can go on. The home does not forward the question. The answer comes to your thread. After an hour of silence you are told to go on with your recommendation. " +
-    "Ask once. A late answer changes the work only when it shows harm or contradicts the person's words. Its consent is not the person's consent, so never record it as theirs. Send it no news of progress.\n\n";
+    "Ask once. A late answer changes the work only when it shows harm or contradicts the person's words. Its consent is not the person's consent, so never record it as theirs. " +
+    "Send it no news of progress, except when a stage of the matter works and is checked, a date the person was given has passed or the plan has changed. Then give it the facts: what works or changed, what the person can do now and what comes next. It tells them with `share_news`. If it is closed, use `share_news` yourself.\n\n";
 }
 
 // An agent's question needs a serious reason where a caretaker is on and on every task the person handed over. Only the

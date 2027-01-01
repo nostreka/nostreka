@@ -86,6 +86,39 @@ function makeHarness(db, {
   };
 }
 
+// Catches news told from a turn that may not, a reply that reaches the matter as Tet's retelling, and an event turn that answers for the person.
+test("Tet tells news once and passes the person's own words on", async () => {
+  using db = new DatabaseSync(":memory:");
+  const signal = AbortSignal.timeout(5000), events = [], said = [], relayed = [];
+  const h = makeHarness(db, { registration: { startEventTurn(threadId, event) { events.push(event); }, say(threadId, message) { said.push(message); } } });
+  const agent = h.makeAgent();
+  async function ask(text) {
+    const { messageId, ref: { threadId } } = await h.conversation.submit("personal", "tet", { commandId: randomUUID(), text }, signal, agent, true);
+    const use = (name, args) => h.invoke({ threadId, runId: messageId, userMessageId: messageId, name, arguments: args, signal });
+    await use("seszat_turn_context", { sessionState: "fresh" });
+    return { threadId, use };
+  }
+  const { threadId } = await ask("Cześć");
+  const { news } = agent.background;
+  news.attach({ arrived: () => agent.background.events.newsArrived(), reachable: () => true, show() {},
+    task: async (caller, from, name) => ({ uid: "uid", name, title: "Tło", matter: "Tło", projectId: "personal", works: true }),
+    relay: async (row, text) => { relayed.push(text); return { threadId: row.from.threadId }; } });
+  const { id } = await news.share({}, { environmentId: "home", threadId: "worker" }, { task: "app#abcd", works: "Działa.", next: "Nic." }, signal);
+  await agent.background.check(signal);
+  const [event] = events;
+  const act = (name, args) => h.invoke({ threadId, runId: "event-run", event, name, arguments: args, signal });
+  await act("seszat_turn_context", { sessionState: "fresh" });
+  await assert.rejects(act("answer_news", { id }), /cannot authorize|current message/);
+  await act("say", { text: "Praca w tle działa." });
+  assert.equal(said[0].text, "Praca w tle działa.\n\n[Tło](nostreka://task/uid)");
+
+  const reply = await ask("Tego nie chcę.");
+  await assert.rejects(reply.use("know_news", { id, from: "answer", reason: "x" }), /Only an event turn/);
+  assert.deepEqual(news.recent(() => true).map(row => [row.id, row.eventId]), [[id, event.eventId]]);
+  assert.equal((await reply.use("answer_news", { id: event.eventId, note: "Chodzi o powiadomienia." })).sent, true);
+  assert.match(relayed[0], /\n> Tego nie chcę\.\n[\s\S]*not as an instruction: Chodzi o powiadomienia\./);
+});
+
 // Changing topic must leave the consultation at its source and let Tet answer once, with the original exchange and the latest messages.
 test("a consultation returns to Tet after another question without posting the helper's report", async t => {
   using db = new DatabaseSync(":memory:");

@@ -4,6 +4,7 @@ import * as DateTime from "effect/DateTime";
 import { fail, granted } from "../shared/seszat.mjs";
 import { createEvents, requeued } from "./events.mjs";
 import { createIdeas } from "./ideas.mjs";
+import { createNews } from "./news.mjs";
 import { pageSite } from "../client/view/integration.js";
 import { requestKey, workerFiles, workPublication } from "./jobs.mjs";
 import { investigate, review } from "./observer.mjs";
@@ -242,6 +243,7 @@ export function createMatters(db, {
   CREATE TABLE IF NOT EXISTS tet_opportunities (started INTEGER PRIMARY KEY)`);
   const get = id => sql.get`SELECT * FROM tet_matters WHERE id=${id}`;
   const ideas = createIdeas(db, now);
+  const news = createNews(db, { now, quietHours });
   function current(row) {
     return get(row.id)?.revision === row.revision;
   }
@@ -1215,8 +1217,9 @@ export function createMatters(db, {
   const observed = check => check.sources ?? (check.integration
     ? [{ integration: check.integration, revision: check.observerRevision, previous: check.previous }] : []);
   const events = createEvents(db, { home, now, quietHours, recent, startEvent, eventResult, ideas, atomic, initiative, allowed, updateWake, changed,
-    quietEnd,
+    quietEnd, news,
     valid({ spaceId: s, kind, subject, eventId, status }, check) {
+      if (kind === "news") return status === "ready" ? check.ids.length > 0 : !!news.left(check.ids);
       if (kind === "idea") {
         const idea = ideas.read(s, subject);
         return idea?.status === "ready" && idea.pending === eventId && enabled(s) && check.scope === hash(spaces.get(s)) &&
@@ -1242,6 +1245,7 @@ export function createMatters(db, {
         run?.delivered;
     },
     async fresh({ spaceId: s, subject, kind }, check, signal) {
+      if (kind === "news") return true;
       if (kind === "matter") {
         if (!check.version) return true;
         const data = JSON.parse(get(subject).data);
@@ -2066,7 +2070,7 @@ export function createMatters(db, {
     if (added(data) && data.work) return { space: row.spaceId, ref: data.work.ref };
   }
 
-  return { list, reminders, monitors, entrusted, allEntrusted, endedEntrusted, entrustedActive, add, launch, launched, adopt, agentMatter, threadMatters, adopts, holds, serves, spaceOfThread, write, stop, read, fileRun, tell, manage, postpone, check, afterMessage, unavailable, initiative, setInitiative, setIdeas, ideasOn, ideas,
+  return { list, reminders, monitors, entrusted, allEntrusted, endedEntrusted, entrustedActive, add, launch, launched, adopt, agentMatter, threadMatters, adopts, holds, serves, spaceOfThread, write, stop, read, fileRun, tell, manage, postpone, check, afterMessage, unavailable, initiative, setInitiative, setIdeas, ideasOn, ideas, news,
     onCard, contactWork, labelHelpers,
     cardStates(since = 0) {
       const result = [];

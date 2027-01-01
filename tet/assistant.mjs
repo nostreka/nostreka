@@ -1300,6 +1300,8 @@ export function createAssistant(db, { mailFiles, home, hosts, readers = hosts, l
         await deliver(s, "entrusted/" + entry.id, entry.title + "\n" + entry.scope, signal);
         return entry;
       }
+      // The home passes on the whole message of this turn, so the matter gets the person's words and not a retelling.
+      case "answer_news": return matters.news.answer(args.id, project => spaceOpen(s, project), { words, note: args.note, commandId }, signal);
       case "inform_agent": {
         const found = await threads.find(s, args, signal);
         if (found.row.archivedAt) fail(409, "This agent thread is archived.");
@@ -1583,6 +1585,8 @@ export function createAssistant(db, { mailFiles, home, hosts, readers = hosts, l
     if (["list_spaces", "space_status", "space_report", "edit_space", "move_to_space", "collect_into_project", "offer_project"].includes(name) && !ownerTurn) fail(403, "Only the owner’s current request can list or change Spaces.");
     if (name === "search_documents" && !ownerTurn) fail(403, "Only the owner’s current request can search documents.");
     if (name === "lookup_context" && !ownerTurn) fail(403, "Only the owner’s current request can look up project context.");
+    if (name === "answer_news" && !ownerTurn) fail(403, "Only the owner’s current message can answer news.");
+    if (name === "know_news" && event?.kind !== "news") fail(403, "Only an event turn about news can record this.");
     if (name === "report_friction" && !ownerTurn) fail(403, "Reports can be saved only while answering the owner.");
     if (name === "connect_integration" && (target.context?.guest || !thisTurn || !turn.ownerRequest)) {
       fail(403, "Only the owner can start connecting an integration.");
@@ -1632,12 +1636,14 @@ export function createAssistant(db, { mailFiles, home, hosts, readers = hosts, l
         const watchesVisible = panel.watches.filter(permitted);
         recordReadThreads([...jobs.map(row => row.ref), ...watchesVisible.map(row => row.ref)]);
         const helperSpaces = ownerTurn ? helpers.visible(s).filter(row => !row.archived || [row.id, row.parentId].includes(s)).map(({ id, name, kataProject }) => ({ id, name, kataProject })) : undefined;
-        return { ...data, helpers: panel.helpers, helperSpaces, watches: watchesVisible, jobs };
+        const news = ownerTurn || event?.kind === "news" ? matters.news.recent(project => spaceOpen(s, project)) : [];
+        return { ...data, ...(news.length && { news }), helpers: panel.helpers, helperSpaces, watches: watchesVisible, jobs };
       }
       case "space_status": return call("agentSpaceStatus", s, args, signal, ownerTurn);
       case "search_documents": return call("agentSearchDocuments", s, args, signal, ownerTurn);
       case "lookup_context": return call("agentLookupContext", s, args, signal, ownerTurn);
       case "space_report": return call("agentSpaceReport", s, args, signal, ownerTurn);
+      case "know_news": return matters.news.know(JSON.parse(sql.get`SELECT data FROM tet_events WHERE eventId=${event.eventId}`.data).ids, args);
       // Not a change: a side note must not be refused because the person has written again.
       case "report_friction": {
         const report = await call("recordFrictionReport", s, { ...args, requestId: digest([ref, name, args]) }, signal, ownerTurn);

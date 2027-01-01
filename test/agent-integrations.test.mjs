@@ -101,7 +101,7 @@ async function setup(t, tasks) {
     t.after(() => client.close());
     const names = (await client.listTools()).tools.map(tool => tool.name).sort();
     assert.deepEqual(names, ["call_integration", "edit_model_policy", "edit_space", "find_integration_tools", "hand_over_pull_request", "list_documents",
-      "list_spaces", "lookup_context", "move_to_space", "read_document", "read_model_policy", "record_review", "report_friction", "search_documents", "space_report", "space_status", "write_document"]);
+      "list_spaces", "lookup_context", "move_to_space", "read_document", "read_model_policy", "record_review", "report_friction", "search_documents", "share_news", "space_report", "space_status", "write_document"]);
     return async (name, args) => {
       const result = await client.callTool({ name, arguments: args });
       responses.push(JSON.stringify(result));
@@ -304,6 +304,7 @@ test("a turn without the owner bridge environment is refused integrations and ke
     ["list_spaces", {}], ["space_status", {}], ["lookup_context", {}], ["search_documents", {}], ["space_report", {}], ["edit_space", { space: null, name: "Intruder" }], ["move_to_space", { to: "personal" }],
     ["hand_over_pull_request", { pull: "https://github.com/studio/app/pull/1", head: "a".repeat(40), title: "Faster start" }],
     ["report_friction", { symptom: "Stale link", impact: "Extra search" }],
+    ["share_news", { task: "app#abcd", works: "Search is faster.", next: "Nothing is left." }],
     ["read_model_policy", {}], ["edit_model_policy", { expectedRevision: null, policy: {} }]]) {
     const refused = await call(name, args);
     assert.equal(refused.isError, true);

@@ -29,7 +29,18 @@ async function raster(pdf, number) {
     const { width, height } = page.getViewport({ scale: 1 });
     const scale = Math.min(3, scaleFor(width, height));
     if (!(width * scale >= 1 && height * scale >= 1)) return;
-    return loadImage(await renderPageAsImage(pdf, number, { scale, canvasImport: () => import("@napi-rs/canvas") }));
+    // PDF.js can finish rendering a white page after discarding its image.
+    // These warnings are the only signal. Each reader worker renders one page at a time.
+    const warn = console.warn;
+    let dropped = false;
+    try {
+      console.warn = (message, ...args) => {
+        if (/Image exceeded maximum allowed size|Unable to decode image/.test(message)) dropped = true;
+        else warn(message, ...args);
+      };
+      const bitmap = await renderPageAsImage(pdf, number, { scale, canvasImport: () => import("@napi-rs/canvas") });
+      if (!dropped) return loadImage(bitmap);
+    } finally { console.warn = warn; }
   } finally { page.cleanup(); }
 }
 
@@ -78,7 +89,7 @@ export async function recognizePages(bytes, pages, kind) {
   const source = kind === "image" && await photo(bytes);
   let pdf, core, api;
   try {
-    if (kind === "pdf") pdf = await getDocumentProxy(new Uint8Array(bytes), { maxImageSize: maxPixels, stopAtErrors: true });
+    if (kind === "pdf") pdf = await getDocumentProxy(new Uint8Array(bytes), { maxImageSize: maxPixels });
     core = await createCore({ TesseractProgress() {
       if (performance.now() >= deadline) throw new Error("OCR time limit");
     } });

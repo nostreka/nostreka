@@ -15,9 +15,9 @@ import { createDeliveries } from "../build/seszat/tet/deliveries.mjs";
 import { createDocumentText } from "../build/seszat/tet/document-text.mjs";
 import { readFolderFile } from "../build/seszat/tet/file-search-folders.mjs";
 import { createFileSearch } from "../build/seszat/tet/file-search.mjs";
-import { fileText } from "../build/seszat/tet/file-text.mjs";
+import { documentParts, fileText } from "../build/seszat/tet/file-text.mjs";
 import { createLibrary } from "../build/seszat/tet/library.mjs";
-import { pdf } from "./fixtures/pdf.mjs";
+import { pdf, scanPdf } from "./fixtures/pdf.mjs";
 
 const Zip = createRequire(new URL("../build/seszat/tet/", import.meta.url))("adm-zip");
 const sha = bytes => createHash("sha256").update(bytes).digest("hex");
@@ -244,4 +244,20 @@ test("completed blank scans do not hide real gaps in OCR coverage", async t => {
   oversized.writeUInt32BE(5000, 20);
   w.put("large.png", oversized);
   assert.equal((await w.settled("umowa")).content.tooLarge, 1);
+});
+
+for (const [label, bytes, unread] of [
+  ["a white scan", scanPdf(256, 256), 0],
+  ["an oversized scan", scanPdf(7016, 9921), 1],
+  ["an undecodable JPEG", scanPdf(256, 256, true), 1],
+]) test(`OCR coverage for ${label} inside a PDF`, async t => {
+  const w = await world(t);
+  const name = "scan.pdf";
+  const result = await documentParts({ name, base64: bytes.toString("base64") });
+  assert.equal(result.blank, 1);
+  assert.equal(result.unread, unread);
+  w.put(name, bytes);
+  const page = await w.settled("umowa");
+  assert.equal(page.incomplete, !!unread);
+  assert.deepEqual(page.gaps, unread ? [{ spaceId: "personal", source: "content" }] : []);
 });

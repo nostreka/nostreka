@@ -117,6 +117,9 @@ export function createHistoryBackfill(db, {
       const matter = () => matterId && sql.get`SELECT spaceId, data->>'$.work.ref.environmentId' environmentId,
         data->>'$.work.ref.threadId' threadId FROM tet_matters WHERE id=${matterId}`;
       const work = matter();
+      // The conversation shows a result under the time its run was published. Runs from before that was kept have none.
+      const published = matterId && sql.get`SELECT run.value->>'publishedAt' at FROM tet_matters m, json_each(m.data, '$.runs') run
+        WHERE m.id=${matterId} AND run.value->>'runId'=${eventId.slice(`matter/${matterId}/`.length)}`?.at;
       const rawId = id.replace(/^job-/, "");
       const contact = liveRef(homeEnvironmentId, threadId);
       const environmentId = work?.environmentId ?? homeEnvironmentId;
@@ -126,7 +129,8 @@ export function createHistoryBackfill(db, {
       const root = work?.threadId && work.environmentId ? liveRef(work.environmentId, work.threadId) : null;
       const exists = () => sql.get`SELECT 1 FROM tet_job_files WHERE threadId=${threadId} AND eventId=${eventId} AND id=${id}`;
       items.push({
-        sourceKey, sourceKind: notice ? "notice" : "job", environmentId, attachmentId, event: { threadId, eventId },
+        sourceKey, sourceKind: notice ? "notice" : "job", environmentId, attachmentId,
+        ...(notice && { event: { threadId, eventId } }), ...(published && { createdAt: new Date(published).toISOString() }),
         operationId,
         threadId: work?.threadId ?? threadId, root: root && JSON.stringify(root),
         name: safeName(row.name), mime: safeMime(row.mime), missing: !row.hasBytes,
@@ -292,7 +296,7 @@ export function createHistoryBackfill(db, {
     retryTimer.unref?.();
   }
 
-  // Tet's own copies carry no time, only the conversation that posted them does. A version as old as its delivery still
+  // A notice's image carries no time, only the message that posted it does. A version as old as its delivery still
   // has the day of the import. `eventTimes` answers null while that conversation is out of reach.
   const timesRead = new Map(); // threadId -> failed reads, or the events that were looked up
   async function dateEvents(candidates, signal) {

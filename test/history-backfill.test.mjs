@@ -704,6 +704,29 @@ test("an older notice image gets the time of its message after a repeated import
   assert.equal(reads, 3);
 });
 
+test("a job result imported earlier gets the time its run was published", async t => {
+  const w = world(t);
+  const ref = { source: "seszat", environmentId: "laptop", threadId: "worker" };
+  w.lib.assign(ref, "personal");
+  const day = "2026-10-03T08:00:00.000Z";
+  w.db.prepare("INSERT INTO tet_matters(id, spaceId, kind, origin, data, status) VALUES ('m1','personal','job','{}',?,'delivered')")
+    .run(JSON.stringify({ work: { ref }, runs: [{ runId: "run0", delivered: true }, { runId: "run1", delivered: true, publishedAt: Date.parse(day) }] }));
+  for (const run of ["run0", "run1"]) w.conversations.storeFile("contact-1", "matter/m1/" + run, {
+    id: `worker-11111111-2222-3333-4444-55555555555${run.at(-1)}-html`, name: run + ".html", mime: "text/html", publishedHeight: 300, version: 1, base64: b64(run),
+  }, ref);
+  w.eventTimes = () => assert.fail("Only notices need the conversation.");
+  await w.backfill.runOnce();
+  const imported = "2027-01-01T11:20:00.000Z";
+  w.db.prepare("UPDATE lib_revisions SET data=json_set(data, '$.createdAt', ?)").run(imported);
+  const before = w.deliveredItems();
+  assert.equal(before.length, 2);
+  for (let i = 0; i < 2; i++) {
+    w.open();
+    await w.backfill.runOnce();
+    assert.deepEqual(w.deliveredItems(), before.map(row => row.name === "run1.html" ? { ...row, createdAt: day } : row));
+  }
+});
+
 test("the time of a notice is found on an older page of Tet's own conversation only", async t => {
   const notice = (eventId, createdAt, agentId = "tet") => ({ id: eventId, role: "system", text: "Camera", createdAt, attachments: [], applicationEvent: { agentId, eventId } });
   const thread = { id: "tet" };

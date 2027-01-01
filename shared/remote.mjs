@@ -211,7 +211,7 @@ const homeMethods = new Set([
   "fileSearch", ...deliveredFileMethods, "threadFiles", "deleteThreadFiles",
   "spaceStorageBindings", "spaceStorageStatus", "setSpaceStorage", "recreateSpaceFolder",
   "contact", "contactReference", "contactSearch", "contactFile", "searchSettings", "memoryPages", "contactMemory", "resolveGuidanceProposal", "contactWork", "retryFileDelivery", "writeMatter",
-  "integrations", "resolveIntegrationAction",
+  "integrations", "resolveIntegrationAction", "collection",
   "reminders", "watches", "changeReminder", "quietHours", "backgroundSettings", "autonomySettings", "tetModel", "readNotification", "pause", "resume", "cancel", "watch", "helper",
   "reserve", "finishHandoff", "preparePost", "postOutcome", "sendTet", "respondTet", "stopTet", "cancelQueuedTet",
 ]);

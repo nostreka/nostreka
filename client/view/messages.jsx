@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+import { CollectionCard } from "./collection-card.jsx";
 import { GuidanceCard } from "./guidance-cards.jsx";
 import { memo } from "react";
 import { Bell, Bookmark, FileText, GitFork, Layers, MapPin, Pencil, RotateCcw, Smile, TriangleAlert } from "lucide-react";
@@ -190,6 +191,9 @@ export const Message = memo(function Message({ message, flags, links, focus }) {
         {t("Open integrations", "Otwórz integracje")}</button>
       {status}
     </section>;
+  } else if (active && message.eventId?.startsWith("collection/")) {
+    const id = message.eventId.slice("collection/".length);
+    row = <CollectionCard id={id} text={text} revision={flags.collections?.[id]} disabled={flags.offline || flags.readOnly} status={status} />;
   } else if (active && message.eventId?.startsWith("entrusted/")) {
     const id = message.eventId.slice("entrusted/".length);
     const split = text.indexOf("\n");

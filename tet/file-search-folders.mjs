@@ -14,6 +14,14 @@ export function readFolderFile(lib, storage, space, { path, itemId, revisionId, 
   return storage.call(storageHostId, client => client.read(targetOf(space, storageRootId), itemId ? undefined : path, options, signal));
 }
 
+/** What the Space's computer knows about one file, without reading it. An item ID finds it also after a rename. */
+export async function statFolderFile(lib, storage, space, { path = "", itemId }, signal) {
+  const { storageHostId, storageRootId } = lib.spaceFiles.effectiveBinding(space);
+  const entry = lib.spaceFiles.isLocalHost(storageHostId) ? lib.spaceFiles.stat(space, path, { itemId }) :
+    await storage.call(storageHostId, client => client.stat(targetOf(space, storageRootId), path, { itemId }, signal));
+  return entry.kind === "file" && entry.itemId === itemId ? entry : null;
+}
+
 // Connecting to a computer takes no signal, so stop waiting for it here.
 async function settle(promise, signal) {
   const stopped = Promise.withResolvers();

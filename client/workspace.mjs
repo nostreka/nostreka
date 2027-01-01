@@ -1006,6 +1006,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       integrationActions: v.mode === "tet" && catalog?.contact && !homeOffline ?
         catalog.integrationActions?.filter(a => a.origin?.threadId === catalog.contact.threadId) : undefined,
       entrusted: v.mode === "tet" && !homeOffline ? catalog?.entrusted : v.panel.entrusted,
+      collections: v.mode === "tet" && !homeOffline ? catalog?.collections : undefined,
       pageRevision: v.mode === "tet" ? catalog?.pageRevision : undefined,
       memoryRevision: memoryRevision(v), guidanceHome: guidanceHome(v), lookupOff: lookupOff(v),
       requests: v.contactOnly && !catalog?.tetQuestions ? [] :
@@ -3813,6 +3814,9 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
         result = await library(method, event?.spaceId ?? space, params, signal);
         break;
       }
+      case "collection":
+        result = await library(method, "personal", { id: params.id, action: params.action, keys: params.keys }, signal);
+        break;
       case "changeReminder":
         result = await library(method, params.spaceId ?? space, params, signal);
         break;

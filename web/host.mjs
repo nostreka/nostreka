@@ -600,7 +600,7 @@ export function connect({ hosts, tet, storageHosts, standaloneLibrary, remote = 
       case "resolveGuidanceProposal": case "resolveTask": case "citedSource": case "conversationLookup":
       case "spaceStorageBindings": case "spaceStorageStatus": case "setSpaceStorage": case "recreateSpaceFolder":
       case "integrations":
-      case "searchSettings": case "memoryPages": case "contactMemory": case "reminders": case "watches": case "changeReminder": case "quietHours": case "backgroundSettings": case "autonomySettings": case "tetModel":
+      case "searchSettings": case "memoryPages": case "contactMemory": case "reminders": case "watches": case "changeReminder": case "collection": case "quietHours": case "backgroundSettings": case "autonomySettings": case "tetModel":
       case "spaceFilesList": case "spaceFilesStat": case "spaceFilesRead":
       case "spaceFilesWrite": case "spaceFilesMkdir": case "spaceFilesMove": case "spaceFilesRemove":
       case "spaceFilesTrash": case "spaceFilesDeletePreview": case "spaceFilesDeletePermanently":

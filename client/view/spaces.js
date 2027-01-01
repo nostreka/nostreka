@@ -73,16 +73,18 @@ function holderChoice(state, { parentId }) {
   return space;
 }
 
-// Shows who else could read a project and which threads stay behind, before it moves. Nothing when the person stops.
+// Shows who else could read a project and which threads and files stay behind, before it moves. Nothing when the person stops.
 async function reviewProjectMove(state, id, parentId) {
   if (state.projectsVersion !== 1) return {};
-  const { readers, detachedThreads, preview } = await request("previewProjectMove", { id, parentId });
-  if (!readers.length && !detachedThreads) return { preview };
+  const { readers, detachedThreads, detachedFiles, preview } = await request("previewProjectMove", { id, parentId });
+  if (!readers.length && !detachedThreads && !detachedFiles) return { preview };
   const agreed = await new Promise(resolve => {
     confirm(t("Move project to another Space?", "Przenieść projekt do innego Space?"), [
       readers.length > 0 && el("p", "warning", t("New access: ", "Nowy dostęp: ") + readers.join(", ")),
       detachedThreads > 0 && el("p", "muted", t("Threads that stay in the current Space, outside the project: ",
         "Wątki, które zostaną w obecnym Space, już poza projektem: ") + detachedThreads),
+      detachedFiles > 0 && el("p", "muted", t("Files that stay in the current Space, outside the project: ",
+        "Pliki, które zostaną w obecnym Space, już poza projektem: ") + detachedFiles),
     ].filter(Boolean), t("Move project", "Przenieś projekt"), () => resolve(true)).addEventListener("close", () => resolve(false), { once: true });
   });
   return agreed && { preview };

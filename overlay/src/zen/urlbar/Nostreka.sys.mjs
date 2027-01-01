@@ -26,6 +26,7 @@ import {
   moveThread,
   projectFor,
   ensureClient,
+  finishReturn,
   startHost,
   protectLocal,
   readLocal,
@@ -133,6 +134,7 @@ function remember(tab, view) {
   if (view.sealedDocument && (!view.fileTab || [...windows].some(win =>
     tabs(win).some(other => other !== tab && viewFor(other)?.fileTab === view.fileTab)))) view.fileTab = uuid();
   views.set(tab, view);
+  if (view.threadId) finishReturn(ownerOf(view), view.threadId);
   tab.setAttribute("nostreka-view", "true");
   tab.toggleAttribute("nostreka-tet", view.mode === "tet");
   if (view.screen) hideScreen(tab);
@@ -2171,7 +2173,7 @@ function listedThreads() {
   return allHosts().flatMap(owner => owner.denied ? [] : [...owner.threads.values()].flatMap(thread => {
     const key = JSON.stringify([owner.environmentId, thread.id]);
     const hiddenHelper = catalog.hiddenHelpers?.[key];
-    if (thread.nested || isContactThread(owner, thread.id) || (thread.createdBy === "system" && hiddenHelper === undefined)) return [];
+    if (thread.scheduledInBackground || thread.nested || isContactThread(owner, thread.id) || (thread.createdBy === "system" && hiddenHelper === undefined)) return [];
     const spaceId = catalog.threadSpaces[key], state = status(thread);
     return [{ environmentId: owner.environmentId, threadId: thread.id, spaceId, projectId: catalog.threadProjects?.[key], hiddenHelper, title: thread.title, date: thread.lastMessageAt,
       waiting: state === "waiting", running: state === "running", background: state === "background",
@@ -2538,7 +2540,7 @@ function connected(owner) {
     const browser = panels.get(win)?.browser;
     if (browser && !panelViews.has(browser)) mountTet(win, browser);
   }
-  for (const thread of owner.threads.values()) if (hasWork(thread)) showWork(owner, thread);
+  showPendingWork(owner);
   if (owner.standingBrowserTabs) offerAgentTabs(owner);
   retryPromptLinks();
 }
@@ -2674,7 +2676,8 @@ function changed(owner, threads) {
   for (const thread of threads.values()) {
     updateBrowserAccess(thread.id, owner);
     if (thread.settledAt || thread.archivedAt) closeSettled(owner, thread);
-    else if (hasWork(thread)) showWork(owner, thread);
+    // The agent can bring the thread back just as its run ends.
+    else if (hasWork(thread) || owner.returnedThreads?.has(thread.id)) showWork(owner, thread);
     else if (thread.latestRunId) refresh = true;
   }
   if (owner.standingBrowserTabs) offerAgentTabs(owner, threads.values());
@@ -2694,15 +2697,19 @@ function changed(owner, threads) {
   }
 }
 
+function showPendingWork(owner) {
+  for (const thread of owner.threads.values()) {
+    if (hasWork(thread) || owner.returnedThreads?.has(thread.id)) showWork(owner, thread);
+  }
+}
+
 // A worker snapshot can precede Tet's placement. Recheck active work when it
 // arrives, including a finished helper just added from Tet without an open tab.
 function refreshWork(previous) {
   if (!catalog || catalogPending) return;
   for (const owner of allHosts()) {
     if (!owner.ready || owner.denied) continue;
-    for (const thread of owner.threads.values()) {
-      if (hasWork(thread)) showWork(owner, thread);
-    }
+    showPendingWork(owner);
   }
   if (!previous?.hiddenHelpers || previous.account !== catalog.account) return;
   for (const { ref, helper } of catalog.assignments) {
@@ -2722,7 +2729,8 @@ function refreshWork(previous) {
 export function canAutoOpenThread({ environmentId, threadId }) {
   if (catalogPending || (!catalog && (selectedHome || sync.tetRouteId || sync.hasHomePin))) return false;
   const key = JSON.stringify([environmentId, threadId]);
-  return !catalog?.hiddenHelpers?.[key] && (!catalog?.threadSpaces || !!catalog.threadSpaces[key]);
+  return !hostFor(environmentId)?.threads.get(threadId)?.scheduledInBackground &&
+    !catalog?.hiddenHelpers?.[key] && (!catalog?.threadSpaces || !!catalog.threadSpaces[key]);
 }
 
 // A host can keep working through a browser restart or navigation away from the thread.
@@ -2742,7 +2750,10 @@ function showWork(owner, thread) {
       if (view?.shared && view.environmentId === owner.environmentId && view.threadId === thread.id) {
         restore(tab, owner);
       }
-      if (ownerOf(view) === owner && (view.threadId === thread.id || view.sending === thread.id)) return;
+      if (ownerOf(view) === owner && (view.threadId === thread.id || view.sending === thread.id)) {
+        finishReturn(owner, thread.id);
+        return;
+      }
     }
   }
   if (!canAutoOpenThread({ environmentId: owner.environmentId, threadId: thread.id })) return;
@@ -3475,7 +3486,7 @@ function conversationRows(win, scope, contactSpace = scope, waiting = false, sel
   for (const owner of allHosts()) {
     if (owner.denied) continue;
     for (const thread of owner.threads.values()) {
-      if (waiting && status(thread) !== "waiting") continue;
+      if (waiting && (thread.scheduledInBackground || status(thread) !== "waiting")) continue;
       if (thread.nested || isContactThread(owner, thread.id)) continue;
       const ref = { source: "seszat", environmentId: owner.environmentId, threadId: thread.id };
       const key = id(ref);
@@ -3485,7 +3496,7 @@ function conversationRows(win, scope, contactSpace = scope, waiting = false, sel
       const spaceId = homes ? homes[key] : "personal";
       if (!spaceId || (scope && spaceId !== scope)) continue;
       const saved = local.get(key);
-      rows.push({ spaceId, hiddenHelper, title: past?.title || thread.title, source: owner.name, refs: past ? [ref, past.ref] : [ref],
+      rows.push({ spaceId, hiddenHelper, scheduledInBackground: thread.scheduledInBackground, title: past?.title || thread.title, source: owner.name, refs: past ? [ref, past.ref] : [ref],
         time: Date.parse(thread.lastMessageAt) || 0, need: needOf(thread), preview: thread.handedBack ? pageBackText(t) : thread.preview, draft: saved?.draft,
         shareUnavailable: !!(thread.archivedAt || thread.settledAt),
         closedId: saved?.closedId,
@@ -3782,7 +3793,7 @@ function pickInvite(win, from) {
     const title = t("New thread", "Nowy wątek");
     choices.push({ label: title + " · " + owner.name, target: { environmentId, routeId, peer, create: true, title } });
     for (const thread of owner.threads.values()) {
-      if (thread.nested || thread.archivedAt || thread.settledAt || thread.readOnly || thread.recipient || thread.fenced ||
+      if (thread.scheduledInBackground || thread.nested || thread.archivedAt || thread.settledAt || thread.readOnly || thread.recipient || thread.fenced ||
           catalog?.hiddenHelpers?.[JSON.stringify([environmentId, thread.id])] ||
           isContactThread(owner, thread.id) || !visibleThread(owner, thread)) continue;
       const target = { environmentId, routeId, peer, threadId: thread.id };
@@ -4513,7 +4524,7 @@ function screenshotTargets(win, browser) {
       const ref = row.refs[0];
       if (!row.tet && ref && ref.source !== "seszat") continue;
       const owner = row.tet ? homeHost() : ref ? hostFor(ref.environmentId) : ownerOf(row.view);
-      if (!allowed(owner) || row.status === "offline") continue;
+      if (row.scheduledInBackground || !allowed(owner) || row.status === "offline") continue;
       rows.push({ row, owner, spaceId, title: row.title || row.draft, host: owner.name });
     }
     rows.sort((a, b) => b.row.time - a.row.time);
@@ -5723,6 +5734,7 @@ function localMatches(query, win) {
     for (const thread of owner.threads.values()) {
       const key = JSON.stringify([owner.environmentId, thread.id]);
       const hidden = catalog?.hiddenHelpers?.[key];
+      if (thread.scheduledInBackground && !text) continue;
       if (hidden === undefined ? thread.createdBy === "system" : hidden && !text) continue;
       if (hidden !== undefined && !listedSpace(catalog.threadSpaces[key])) continue;
       if (!thread.nested && thread.title.toLowerCase().includes(text) &&

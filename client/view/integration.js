@@ -240,7 +240,7 @@ export function waitingAction(action, link, el, t, decide, selected, report, loc
 // The list of threads is for coming back to a conversation, so it shows only open ones. A settled thread returns when it
 // works or waits for the person. One at rest in an archived Space leaves with the Space, unless the filter names that
 // Space (`chosen`). Search with an empty field lists the rest. `test/thread-list.cases.mjs` holds the cases for every client.
-export const isListedThread = (row, chosen = false) => !row.hiddenHelper && (!!(row.waiting || row.running || row.background) ||
+export const isListedThread = (row, chosen = false) => !row.scheduledInBackground && !row.hiddenHelper && (!!(row.waiting || row.running || row.background) ||
   (!row.archived && !row.settled && (chosen || !row.space?.archived || !!row.pinned || !!row.unread)));
 
 // Variant 2a: Spaces with at least two unpinned open threads get headings in catalog order;
@@ -377,7 +377,7 @@ export function spaceActivity(spaceId, spaces, rows, { decisions = [], waiting =
   const holder = id => inside.get(id)?.parentId ?? id;
   // A project has the threads assigned to it, which stay in the Space that holds it.
   const project = !!inside.get(spaceId)?.parentId;
-  const belongs = row => project ? row.projectId === spaceId : inside.has(row.spaceId);
+  const belongs = row => !row.scheduledInBackground && (project ? row.projectId === spaceId : inside.has(row.spaceId));
   // Tet's card shows its work in the conversation with Tet. In a project it is one of the project's conversations too.
   const own = rows.filter(row => belongs(row) && !row.unplaced && (!row.hiddenHelper || (row.hiddenHelper === true && row.projectId)));
   const order = ["waiting", "failed", "limit", "", "background", "running"];

@@ -1236,7 +1236,7 @@ export function installConversations(win, { locale, remoteTabs, parentOf, expand
       messages.push({ row, hit, key });
     }
     for (const row of index) {
-      if (!query && !picking && !waiting && row.hiddenHelper) continue;
+      if (!query && (row.scheduledInBackground || (!picking && !waiting && row.hiddenHelper))) continue;
       const byTitle = query && terms.every(term => row.searchTitle.includes(term) || row.searchSource?.includes(term));
       const draft = (!query || byTitle || row.searchDraft.includes(query)) && row.draft;
       if (query && !byTitle && !draft && (matched.has(row) || !row.searchPreview.includes(query))) continue;

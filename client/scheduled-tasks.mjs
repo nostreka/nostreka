@@ -6,8 +6,9 @@ import { fail, granted } from "../shared/seszat.mjs";
 const deliveryLimit = 10;
 
 // A webhook's address starts agents. It stays on the host with its signature settings.
-function row({ id, title, prompt, enabled, schedule, threadId, nextRunAt, lastRunAt, lastRunError, blockedByPolicy, ...task }) {
-  return { id, title, prompt, enabled, threadId, nextRunAt, lastRunAt, lastRunError, blockedByPolicy,
+function row({ id, title, prompt, enabled, schedule, threadId, nextRunAt, lastRunAt, lastRunError, blockedByPolicy, ...task }, supportsBackground) {
+  return { id, title, prompt, enabled, ...(supportsBackground && { background: task.background === true }),
+    threadId, ...(task.lastRunThreadId && { lastRunThreadId: task.lastRunThreadId }), nextRunAt, lastRunAt, lastRunError, blockedByPolicy,
     schedule: schedule.type === "webhook" ? { type: "webhook" } : schedule,
     status: reportedScheduledRunStatus(task) };
 }
@@ -29,7 +30,8 @@ export async function scheduledTasks(host, { op, id, ...params }, cancel) {
 
   async function run() {
     const { tasks, timeZone } = await read();
-    if (op === "list") return { timeZone, tasks: tasks.map(row) };
+    const supportsBackground = host.config?.environment.capabilities.scheduledTaskBackground === true;
+    if (op === "list") return { timeZone, tasks: tasks.map(task => row(task, supportsBackground)) };
     const task = tasks.find(task => task.id === id);
     if (!task) fail(404, "This task no longer exists.");
     switch (op) {
@@ -42,6 +44,7 @@ export async function scheduledTasks(host, { op, id, ...params }, cancel) {
         if (schedule.type !== task.schedule.type) fail(409, "This task changed. Refresh before saving.");
         // Fields left out keep what the host stores, including the thread, the webhook secret and the gate script.
         return rpc(WS_METHODS.scheduledTasksUpsert, { id, requireExisting: true, title, schedule,
+          ...(supportsBackground && typeof params.background === "boolean" && { background: params.background }),
           prompt, enabled, projectId, workspaceStrategy, modelSelection, runtimeMode, interactionMode, creationSource });
       }
       case "deliveries": {

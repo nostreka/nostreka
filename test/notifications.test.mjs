@@ -132,6 +132,7 @@ test("thread events follow the awareness phases and skip delegated work", () => 
     { activityRunStatus: "running" },
     { latestRunStopRequested: true },
     { latestRunQuiet: true },
+    { background: true }, { background: true, status: "failed" },
     { settledOverride: "settled" },
     { status: "failed", settledOverride: "settled" },
     { pendingBackgroundTasks: [{ taskId: "s", kind: "subagent" }] },
@@ -170,6 +171,10 @@ test("a subagent's approval is announced once for the thread that started it", a
     child("nested", "command", "child"), child("tets", "command", "tet"),
     child("ended", "command", "parent", { status: "completed", pendingRuntimeRequest: null, latestRunCompletedAt: createdAt }),
     shell({ id: "tet", status: "running", applicationAgent: { agentId: "tet" } }), parent];
+  // A background parent silences its children. Only its shell changes when the approval brings it back.
+  client.push(threads.map(thread => thread === parent ? { ...parent, background: true } : thread));
+  await delay(100);
+  assert.equal(sent.length, 0);
   client.push(threads);
   await until(() => sent.length === 1);
   client.push(threads.map(thread => ({ ...thread, title: thread.title + "!" })));

@@ -374,6 +374,8 @@ export async function removeHost(owner) {
   await saveRemotes(Array.from(remotes.values()).filter((h) => h !== owner));
   if (owner === defaultHost()) Services.prefs.clearUserPref(defaultKey);
   await forget(owner);
+  // Pairing the same host again also goes through forget(), and must not reopen its handled returns.
+  Services.prefs.deleteBranch(returnPrefs(owner));
   notify();
 }
 
@@ -551,6 +553,7 @@ function disconnected(owner, denied = false, lost = denied) {
   owner.denied ||= denied;
   if (denied) {
     owner.threads.clear();
+    owner.returnedThreads?.clear();
     owner.projects.clear();
     Object.assign(owner, documents());
   }
@@ -629,6 +632,44 @@ export function switchAddon(routeId, name, enabled) {
   return manageHost(routeId, panel => panel.request("addons.set", { name, enabled }));
 }
 
+const returnPrefs = ({ account, environmentId }) =>
+  "nostreka.handledReturn." + encodeURIComponent(JSON.stringify([account, environmentId])) + ":";
+
+// A return can outlive the run and arrive before Tet knows the thread's Space.
+// An older host sends no return ID, so there only a change seen live counts.
+function trackReturn(owner, thread) {
+  const returned = owner.returnedThreads ??= new Map();
+  const id = thread.backgroundReturnId;
+  if (thread.scheduledInBackground || thread.settledAt || thread.archivedAt) {
+    returned.delete(thread.id);
+  } else if (id) {
+    const handled = Services.prefs.getStringPref(returnPrefs(owner) + encodeURIComponent(thread.id), "");
+    if (handled === id) returned.delete(thread.id);
+    else returned.set(thread.id, id);
+  } else if (thread.scheduledInBackground === false && owner.threads.get(thread.id)?.scheduledInBackground) {
+    returned.set(thread.id, undefined);
+  } else if (returned.get(thread.id)) {
+    returned.delete(thread.id);
+  }
+}
+
+// The thread has a tab. Closing that tab must not bring the same return back, even after a restart.
+export function finishReturn(owner, threadId) {
+  const id = owner?.returnedThreads?.get(threadId);
+  if (id) Services.prefs.setStringPref(returnPrefs(owner) + encodeURIComponent(threadId), id);
+  owner?.returnedThreads?.delete(threadId);
+}
+
+function replaceThreads(owner, rows) {
+  const threads = new Map();
+  for (const thread of rows) {
+    trackReturn(owner, thread);
+    threads.set(thread.id, thread);
+  }
+  for (const id of owner.returnedThreads?.keys() ?? []) if (!threads.has(id)) owner.returnedThreads.delete(id);
+  owner.threads = threads;
+}
+
 function receive(frame) {
   if (frame.request && frame.action) {
     const current = processHandle;
@@ -699,7 +740,7 @@ function receive(frame) {
     case "saved":
       if (!owner || owner.ready) return;
       owner.projects = new Map(frame.projects.map(row => [row.id, row]));
-      owner.threads = new Map(frame.threads.map(row => [row.id, row]));
+      replaceThreads(owner, frame.threads);
       cancelOffline(owner);
       deferOffline(owner);
       callbacks.refreshAvailability();
@@ -708,7 +749,7 @@ function receive(frame) {
     case "snapshot":
       if (!owner) return;
       owner.projects = new Map(frame.projects.map(row => [row.id, row]));
-      owner.threads = new Map(frame.threads.map(row => [row.id, row]));
+      replaceThreads(owner, frame.threads);
       cancelOffline(owner);
       owner.ready = true;
       owner.standingBrowserTabs = frame.standingBrowserTabs === true;
@@ -727,7 +768,10 @@ function receive(frame) {
       if (projectsChanged) owner.projects = new Map(frame.projects.map(row => [row.id, row]));
       if (frame.removed.length) {
         const removed = new Set(frame.removed);
-        for (const id of removed) owner.threads.delete(id);
+        for (const id of removed) {
+          owner.threads.delete(id);
+          owner.returnedThreads?.delete(id);
+        }
         owner.files = owner.files.filter(file => !removed.has(file.threadId));
         owner.byFile.clear();
         owner.byVersion.clear();
@@ -736,6 +780,7 @@ function receive(frame) {
       const changed = new Map();
       for (const thread of frame.threads) {
         const previous = owner.threads.get(thread.id);
+        trackReturn(owner, thread);
         owner.threads.set(thread.id, thread);
         if (JSON.stringify(previous) !== JSON.stringify(thread)) changed.set(thread.id, thread);
       }
@@ -931,6 +976,7 @@ export async function disableLocalHost() {
   delete host.threadMenu;
   delete host.signIn;
   host.threads.clear();
+  host.returnedThreads?.clear();
   host.projects.clear();
   Object.assign(host, documents());
   const currentDefault = Services.prefs.getStringPref(defaultKey, "");

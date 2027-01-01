@@ -689,7 +689,7 @@ function recent() {
   if (searching) {
     // Every thread, also while the list behind the search shows only what waits.
     shownGroupHeadIds = new Set();
-    appendThreads(list, nav.threads.filter(row => inChosenSpaces(row) && !row.hiddenHelper), { key: "all" });
+    appendThreads(list, nav.threads.filter(row => inChosenSpaces(row) && !row.scheduledInBackground && !row.hiddenHelper), { key: "all" });
   } else if (waiting) {
     shownGroupHeadIds = new Set();
     currentTopSpaces = [];
@@ -2194,7 +2194,7 @@ function refreshSelection() {
   const list = button(threads, () => {
     if (!narrow.matches && !tabsPage.hidden && current.mode === "thread") return closeTabs();
     if (!narrow.matches && current.mode === "tet" && lastThread && nav.threads.some(row =>
-      row.environmentId === lastThread.environmentId && row.threadId === lastThread.threadId)) {
+      !row.scheduledInBackground && row.environmentId === lastThread.environmentId && row.threadId === lastThread.threadId)) {
       return open({ ...lastThread });
     }
     browse(true);

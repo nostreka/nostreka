@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
-import { groupOpenThreads, isListedThread, isWorkingMoveError, moveByPlan, moveChangesAccess, movedNote, moveReviewLines, pageRequestOf, saidLine, spaceFoldSummary, spaceLabel, tetOfflineMoveNote, threadLines, waitingBySpace, waitingCount, workingMoveNote } from "../client/view/integration.js";
+import { groupOpenThreads, isListedThread, isWorkingMoveError, moveByPlan, moveChangesAccess, movedNote, moveReviewLines, pageRequestOf, saidLine, spaceActivity, spaceFoldSummary, spaceLabel, tetOfflineMoveNote, threadLines, waitingBySpace, waitingCount, workingMoveNote } from "../client/view/integration.js";
+import { summary } from "../build/seszat/client/hosts.mjs";
 import { threadNavigation } from "../build/seszat/web/host.mjs";
 import { CASES } from "./thread-list.cases.mjs";
 
@@ -99,6 +100,30 @@ test("counts what waits in each Space", () => {
   assert.deepEqual(waitingBySpace(spaces, [{ spaceId: "studio" }, { spaceId: "app" }, { tet: true }, { spaceId: "old" },
     { spaceId: "personal", action: { status: "pending", expiresAt: earlier } }, { spaceId: "studio", action: { status: "pending", expiresAt: later } }]),
   { studio: 3, old: 1 });
+});
+
+test("a finished schedule carries its return through the first desktop snapshot", () => {
+  const host = { environmentId: "h", projects: [], threads: new Map() };
+  const thread = { id: "job", title: "Morning check", status: "completed", background: false };
+  assert.equal(summary(thread, host).backgroundReturnId, undefined);
+  assert.equal(summary({ ...thread, backgroundReturnId: "return-1" }, host).backgroundReturnId, "return-1");
+});
+
+test("a background schedule stays searchable without appearing in thread or project lists until it returns", () => {
+  const host = { environmentId: "h", projects: [], threads: new Map() };
+  const spaces = [{ id: "s" }, { id: "p", parentId: "s" }];
+  const key = '["h","job"]';
+  const catalog = { spaces, threadSpaces: { [key]: "s" }, threadProjects: { [key]: "p" } };
+  for (const background of [true, false]) {
+    const thread = { id: "job", title: "Morning check", background, runningSubagentCount: 1 };
+    host.threads.set("job", summary(thread, host, background ? "running" : "waiting"));
+    const { threads } = threadNavigation(new Map([["h", host]]), "h", catalog, true);
+    assert.equal(threads[0].title, thread.title);
+    assert.equal(isListedThread(threads[0], true), !background);
+    const project = spaceActivity("p", spaces, threads);
+    assert.equal(project.threads.length, background ? 0 : 1);
+    assert.deepEqual(project.closed, []);
+  }
 });
 
 // Catches threadNavigation dropping pinned or settled flags needed to keep pinned threads on top and settled threads out of open Space groups.

@@ -1597,6 +1597,13 @@ async function handle(entry, method, params, current = () => valid(entry)) {
       if (!row?.open) throw new Error("Thread unavailable");
       return void await row.open();
     }
+    // An imported chat has no thread on any computer.
+    if (method === "openListedThread" && params.originRef && view.mode === "space") {
+      const { source, environmentId, threadId } = params.originRef;
+      const row = catalog?.history.find(row => row.ref.source === source && row.ref.environmentId === environmentId && row.ref.threadId === threadId);
+      if (!listedSpace(row?.spaceId) || (!view.all && holder(row.spaceId) !== holder(spaceId))) throw new Error("Thread unavailable");
+      return void await openReference(win, { ref: row.ref, spaceId: row.spaceId }, separate);
+    }
     if (["openListedThread", "answerThread", "closeThread"].includes(method) && view.mode === "space") {
       const { environmentId, threadId } = params;
       const listed = listedThreads().find(row => row.environmentId === environmentId && row.threadId === threadId);

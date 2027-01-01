@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { runInNewContext } from "node:vm";
 import { createHome } from "../build/seszat/tet/service.mjs";
 import { createLibrary } from "../build/seszat/tet/library.mjs";
 import { spaceActivity } from "../client/view/integration.js";
@@ -32,10 +33,14 @@ test("a project lists its own open and closed threads and never those of its Spa
   const spaces = [{ id: "personal" }, { id: "shed", parentId: "personal", name: "Wiata" }];
   const row = (threadId, more) => ({ environmentId: "pc", threadId, title: threadId, spaceId: "personal", date: "2026-06-01T10:00:00Z", ...more });
   const rows = [row("open", { projectId: "shed" }), row("done", { projectId: "shed", settled: true }), row("filed", { projectId: "shed", archived: true, date: "2026-07-01T10:00:00Z" }),
-    row("other"), row("helper", { projectId: "shed", hiddenHelper: true }), { environmentId: "pc", originRef: { threadId: "chat" }, title: "chat", date: "2026-05-01T10:00:00Z", spaceId: "personal", projectId: "shed", archived: true }];
+    row("other"), row("tet works", { projectId: "shed", hiddenHelper: true, running: true }), row("tet done", { projectId: "shed", hiddenHelper: true, settled: true, date: "2026-08-01T10:00:00Z" }),
+    row("caretaker", { projectId: "shed", hiddenHelper: "caretaker", settled: true, date: "2026-09-01T10:00:00Z" }), { environmentId: "pc", originRef: { threadId: "chat" }, title: "chat", date: "2026-05-01T10:00:00Z", spaceId: "personal", projectId: "shed", archived: true }];
   const page = spaceActivity("shed", spaces, rows);
-  assert.deepEqual([page.threads.map(t => t.threadId), page.closed.map(t => t.title)], [["open"], ["filed", "done", "chat"]]);
-  assert.deepEqual(spaceActivity("personal", spaces, rows).talked, { shed: Date.parse("2026-07-01T10:00:00Z") });
+  assert.deepEqual([page.threads.map(t => t.threadId), page.closed.map(t => t.title)], [["open", "tet works"], ["tet done", "filed", "done", "chat"]]);
+  const space = spaceActivity("personal", spaces, rows);
+  assert.deepEqual(space.talked, { shed: Date.parse("2026-08-01T10:00:00Z") });
+  // The Space itself leaves Tet's work to Tet, as before.
+  assert.deepEqual(space.threads.map(t => t.threadId).sort(), ["open", "other"]);
 });
 
 test("the home keeps pins and the time of creation, and an older home's rows stay as they were", () => {
@@ -71,4 +76,18 @@ test("Tet creates a project in a Space, and an agent in it learns what the proje
   assert.deepEqual((await ask(threadId)).project, { id: project.id, name: "Budowa wiaty", description: "Wiata na drewno",
     statusDocument: { space: project.id, name: "status.md" }, importantFiles: [{ space: project.id, itemId: "offer" }] });
   assert.equal((await ask(other.threadId)).project, undefined);
+});
+
+// An imported chat has no message to resolve, so it opens as a conversation, and only from the Space that holds it.
+test("the desktop opens an imported chat of a project", async () => {
+  const ref = { source: "chatgpt", environmentId: "import", threadId: "chat" }, opened = [];
+  const spaces = { personal: {}, shed: { parentId: "personal" }, other: {} };
+  const source = readFileSync(new URL("../overlay/src/zen/urlbar/Nostreka.sys.mjs", import.meta.url), "utf8");
+  const handle = runInNewContext("(" + source.match(/^async function handle\([\s\S]*?^}/m)[0] + ")", {
+    valid: () => true, panels: new Map(), ownerOf: () => ({}), spaceOf: view => view.spaceId, listedSpace: id => spaces[id], holder: id => spaces[id]?.parentId ?? id,
+    catalog: { history: [{ ref, spaceId: "personal", projectId: "shed" }] }, openReference: async (_, target) => { opened.push(target); } });
+  const ask = spaceId => handle({ win: {}, view: { mode: "space", spaceId } }, "openListedThread", { originRef: ref });
+  await ask("shed");
+  assert.deepEqual(JSON.parse(JSON.stringify(opened)), [{ ref, spaceId: "personal" }]);
+  await assert.rejects(ask("other"), /Thread unavailable/);
 });

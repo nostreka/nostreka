@@ -17,8 +17,8 @@ export function firstParagraph(text) {
 export function projectHome({ keyed, section, browse }) {
   const openFile = file => request("openSpace", { spaceId: file.collection === "folder" ? file.spaceId : space.id, ...(file.collection === "folder" ?
     { document: { name: file.path } } : { show: { tab: "files", file: { id: file.itemId, versionId: file.revisionId } } }) });
-  const openThread = ({ environmentId, threadId, originRef, requestId }) => threadId ? request("openListedThread", { environmentId, threadId, requestId }) :
-    request("openFileSource", { ref: originRef });
+  const openThread = ({ environmentId, threadId, originRef, requestId }) =>
+    request("openListedThread", threadId ? { environmentId, threadId, requestId } : { originRef });
   let space, files, decisions, written, problems = new Set(), activity, openThreads = 0, generation = 0, readOnly, tasks;
 
   const now = section(t("Where things stand", "Stan")), nowBody = el("div", "project-state");

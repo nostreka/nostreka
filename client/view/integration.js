@@ -374,7 +374,8 @@ export function spaceActivity(spaceId, spaces, rows, { decisions = [], waiting =
   // A project has the threads assigned to it, which stay in the Space that holds it.
   const project = !!inside.get(spaceId)?.parentId;
   const belongs = row => project ? row.projectId === spaceId : inside.has(row.spaceId);
-  const own = rows.filter(row => belongs(row) && !row.unplaced && !row.hiddenHelper);
+  // Tet's card shows its work in the conversation with Tet. In a project it is one of the project's conversations too.
+  const own = rows.filter(row => belongs(row) && !row.unplaced && (!row.hiddenHelper || (row.hiddenHelper === true && row.projectId)));
   const order = ["waiting", "failed", "limit", "", "background", "running"];
   const threads = rows.flatMap(row => {
     const { environmentId, threadId, title, unread } = row;
@@ -383,7 +384,7 @@ export function spaceActivity(spaceId, spaces, rows, { decisions = [], waiting =
     const over = row.settled && !row.waiting && !row.running && !row.background;
     // An unplaced one has left its Space, and the home has yet to say where it went.
     // What the caretaker does shows while it goes on. The result is on the task. Whatever asks the person shows.
-    const helper = row.hiddenHelper && status !== "waiting" && !(row.hiddenHelper === "caretaker" && ["running", "background"].includes(status));
+    const helper = row.hiddenHelper && !(project && row.hiddenHelper === true) && status !== "waiting" && !(row.hiddenHelper === "caretaker" && ["running", "background"].includes(status));
     if (!threadId || !belongs(row) || row.unplaced || helper || row.archived || over) return [];
     // A second question on a thread that already waited has its own notice.
     const page = status === "waiting" ? row.page ?? row.notices?.find(notice => notice.page)?.page : undefined;

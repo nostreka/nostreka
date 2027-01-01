@@ -112,6 +112,7 @@ export function createFileHistory(db, { lib }) {
       const moved = versions.map(entry => ({ revisionId: entry.revisionId, id, version: entry.version })).sort((a, b) => a.version - b.version);
       for (const entry of moved) put(entry.revisionId, { id: intoId, version: numberIn(intoId, entry.revisionId), whole: true });
       for (const key of removed) sql.run`UPDATE lib_deliveries SET itemId=${intoId} WHERE key=${key}`;
+      lib.joinProjectItems(id, intoId);
       const raised = currentRevisionId && order("*", intoId)[0] !== currentRevisionId ? raise(currentRevisionId) : undefined;
       return { items: [intoId, id], moved, removed, raised };
     });

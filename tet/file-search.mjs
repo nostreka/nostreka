@@ -133,14 +133,10 @@ export function createFileSearch(db, { lib, readers, storage, contact, deliverie
   function documents(spaceId, archives, { projectId = null, sourceSpaceId = spaceId } = {}) {
     let rows;
     if (projectId && sourceSpaceId !== projectId) {
-      const keys = lib.projectThreadKeys?.(projectId) ?? [];
-      if (!keys.length) return new Map();
-      const placeholders = keys.map(() => "?").join(",");
-      rows = db.prepare(`SELECT DISTINCT r.seq, r.id, r.revisionId, r.data
-        FROM lib_revisions r
-        JOIN lib_deliveries d ON d.itemId=r.id AND d.state='confirmed'
-        WHERE r.spaceId=? AND d.root IN (${placeholders})
-        ORDER BY r.seq DESC`).all(sourceSpaceId, ...keys);
+      const keys = JSON.stringify(lib.projectThreadKeys?.(projectId) ?? []), own = JSON.stringify(lib.projectItems(projectId));
+      rows = sql.all`SELECT id, revisionId, data FROM lib_revisions WHERE spaceId=${sourceSpaceId} AND (
+          id IN (SELECT itemId FROM lib_deliveries WHERE state='confirmed' AND root IN (SELECT value FROM json_each(${keys})))
+          OR id IN (SELECT value FROM json_each(${own}))) ORDER BY seq DESC`;
     } else {
       rows = sql.all`SELECT id, revisionId, data FROM lib_revisions WHERE spaceId=${sourceSpaceId} ORDER BY seq DESC`;
     }
@@ -191,6 +187,16 @@ export function createFileSearch(db, { lib, readers, storage, contact, deliverie
         const found = await searchFolders(lib, storage, space, path ?? "", signal, { optional: spaces.length > 1 });
         if (found.incomplete) gaps.push({ spaceId, source: "folder" });
         entries = found.entries;
+        // Files put into the project stay in the folder of its Space.
+        const own = path === undefined && space.parentId && !spaces.some(other => other.id === space.parentId) ? new Set(lib.projectItems(spaceId)) : null;
+        const parent = own?.size && lib.space(space.parentId);
+        if (parent) {
+          const around = await searchFolders(lib, storage, parent, "", signal, { optional: true });
+          if (around.incomplete) gaps.push({ spaceId, source: "folder" });
+          const linked = around.entries.filter(entry => entry.itemId && own.has(entry.itemId));
+          if (linked.length) collections.push({ spaceId: parent.id, entries: linked, docs: new Map(), reason,
+            add: row => results.push({ spaceId: parent.id, spaceName: parent.name, projectId: spaceId, ...row }) });
+        }
       }
       const docs = path === undefined ? documents(spaceId, archives) : new Map();
       // When searching a project directly (without its parent Space in `spaces`), include delivered files

@@ -1349,6 +1349,12 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
       case "stop_matter": return matters.stop(matterSpace, { id: args.id, commandId }, ref, signal);
       case "edit_space": return call("agentEditSpace", s, args, signal, true);
       case "move_to_space": return call("agentMoveToSpace", s, args, signal, true);
+      case "offer_project": return call("agentCollect", s, { action: "offer", topic: args.topic }, signal, true);
+      case "collect_into_project": {
+        const result = await call("agentCollect", s, { ...args, messageId: ref.messageId }, signal, true);
+        if (result.status === "waiting_for_person") await deliver(s, "collection/" + result.id, result.project.name + "\n" + args.note, signal);
+        return result;
+      }
       case "model_routing": return updateModelRouting(args, signal);
       case "connect_integration": {
         const entry = integrations.setup({ spaces: [s], ...args });
@@ -1574,7 +1580,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
       fail(403, "Only the owner’s current request can use custom helpers.");
     if (name === "entrust_matter" && !ownerTurn) fail(403, "Only the owner’s current request can entrust a matter.");
     if (name === "standing_rules" && !ownerTurn) fail(403, "Only the owner’s current request can use their rules.");
-    if (["list_spaces", "space_status", "space_report", "edit_space", "move_to_space"].includes(name) && !ownerTurn) fail(403, "Only the owner’s current request can list or change Spaces.");
+    if (["list_spaces", "space_status", "space_report", "edit_space", "move_to_space", "collect_into_project", "offer_project"].includes(name) && !ownerTurn) fail(403, "Only the owner’s current request can list or change Spaces.");
     if (name === "search_documents" && !ownerTurn) fail(403, "Only the owner’s current request can search documents.");
     if (name === "lookup_context" && !ownerTurn) fail(403, "Only the owner’s current request can look up project context.");
     if (name === "report_friction" && !ownerTurn) fail(403, "Reports can be saved only while answering the owner.");

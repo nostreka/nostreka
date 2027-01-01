@@ -53,6 +53,7 @@ import { tetNotifier } from "./notifier.mjs";
 import { followPresence } from "./presence.mjs";
 import { createDailyReport } from "./daily-report.mjs";
 import { createTetModel, toolFree } from "./model.mjs";
+import { createProjectCollections } from "./project-collections.mjs";
 import { createQuietHours } from "./quiet-hours.mjs";
 import { createDocumentLinks } from "./document-links.mjs";
 import { proxyTasksRpc } from "./tasks.mjs";
@@ -65,7 +66,7 @@ import { workHosts } from "./work-hosts.mjs";
 
 // What the owner's own devices may do through Connect as the owner. The home refuses the rest of its owner-only methods there.
 export const connectOwnerMethods = new Set(["catalog", "reserve", "finishHandoff", "sendTet", "respondTet", "searchSettings", "memoryPages", "contactMemory",
-  "backgroundSettings", "autonomySettings", "tetModel", "integrations", "resolveIntegrationAction", "panel", "helper", "search", "similarThreads", "delivery", "frictionReports", "conversationLookup",
+  "backgroundSettings", "autonomySettings", "tetModel", "integrations", "resolveIntegrationAction", "collection", "panel", "helper", "search", "similarThreads", "delivery", "frictionReports", "conversationLookup",
   "fileSearch", ...deliveredFileMethods, "threadFiles", "deleteThreadFiles",
   "routingSettings", "updateModelRouting", "resetModelRouting", "resolveGuidanceProposal", "spaceStorageStatus", "libraryBackfillStatus", "setSpaceStorage", "recreateSpaceFolder"]);
 
@@ -390,6 +391,9 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
     readDecision: (space, relPath, opts) => spaceDecisions.readTextFile(space, relPath, opts) });
   const memory = createMemory({ db, contact: () => conversation.contact(), lib, hosts: readers, home, embeddings });
   const conversation = createConversations(db, { lib, catalog, hosts, home, memory, changed });
+  const collections = projectsEnabled ? createProjectCollections(db, { lib, readers, storage: work.storage, changed, createProject,
+    contact: ref => conversation.isContact(ref), openTasks: async (id, signal) =>
+      id.startsWith("kata-") ? (await assistant.kata.overview(new Set([id]), signal)).get(id)?.openTasks ?? 1 : 0 }) : null;
   const helpers = createDynamicHelpers(db, { home, lib, projectDocumentOp, changed });
   assistant = createAssistant(db, { home, hosts, readers, lib, helpers, catalog, conversation, memory, work, config, quietHours, setQuietHours, changed, call, control, tasks, questionReasons, homeDir: config.homeDir ?? dirname(path) });
   updates = createUpdateMonitor(db, {
@@ -1672,6 +1676,20 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
         ? assistant.guidance(s, undefined, p?.context, { guidanceFormat: p?.guidanceFormat })
         : modified(assistant.guidance(s, p, p?.context, { guidanceFormat: p?.guidanceFormat }));
     }
+    if (method === "agentCollect" || method === "collection") {
+      if (!ownerRequest) fail(403, "Use your own Tet home.");
+      if (!collections) fail(503, "Projects are not enabled here yet.");
+      const { id, action, keys } = p;
+      if (method === "agentCollect") {
+        if (action === "offer") return collections.offer(p.topic);
+        if (action === "propose") return collections.propose(space, p, p.messageId, signal);
+        if (action === "apply" && collections.messageOf(id) === p.messageId) fail(409, "The person has not seen this review yet. End your turn and wait for their answer.");
+      }
+      if (action === "apply" || action === "undo") return collections[action](id, keys, signal);
+      if (action === "dismiss") return collections.dismiss(id);
+      if (action === undefined || action === "read") return collections.read(id);
+      fail(400, "Unknown action.");
+    }
     if (method === "agentSearchDocuments") {
       if (!ownerRequest) fail(403, "Use your own Tet home.");
       const scope = fileScope(() => lib.spaces().find(row => row.id === s), p);
@@ -2229,6 +2247,7 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
           caretaker: !!caretaker,
           lookupOff: ownerRequest ? lib.lookupsOff() : undefined,
           decisionsPartial: decisions?.partial, integrationActions: assistant.integrationActions(ownerRequest ? named : visibleMatter),
+          collections: ownerRequest ? collections?.revisions() : undefined,
           entrusted: assistant.background.allEntrusted(ownerRequest ? named : visibleMatter),
           integrationSignIns: ownerRequest ? assistant.integrationSignIns(named) : undefined,
           contact, contactLastMessageAt, contactWaiting,

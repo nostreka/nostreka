@@ -221,6 +221,9 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
   if (projectsEnabled) {
     const cols = new Set(db.prepare('PRAGMA table_info(lib_spaces)').all().map(col => col.name));
     for (const name of ['createdAt', 'pinnedAt', 'pinnedFiles']) if (!cols.has(name)) db.exec(`ALTER TABLE lib_spaces ADD COLUMN ${name} TEXT`);
+    // Single files put into a project, apart from those its conversations delivered. The file stays where it is.
+    db.exec(`CREATE TABLE IF NOT EXISTS lib_project_items (projectId TEXT NOT NULL, itemId TEXT NOT NULL, spaceId TEXT NOT NULL,
+      addedBy TEXT NOT NULL, createdAt TEXT NOT NULL, PRIMARY KEY(projectId, itemId)) WITHOUT ROWID`);
   }
   const isProject = id => typeof id === 'string' && (id.startsWith('kata-') ||
     Boolean(sql.get`SELECT 1 FROM lib_spaces WHERE id=${id} AND parentId IS NOT NULL`));
@@ -238,6 +241,10 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
           SELECT 1 FROM lib_spaces p
           WHERE p.id=lib_threads.projectId AND p.parentId IS NOT NULL AND p.parentId=lib_threads.spaceId
         )`);
+    }
+    if (projectsEnabled) {
+      db.exec(`DELETE FROM lib_project_items WHERE NOT EXISTS (
+        SELECT 1 FROM lib_spaces p WHERE p.id=lib_project_items.projectId AND p.parentId=lib_project_items.spaceId)`);
     }
   };
   settle();
@@ -713,13 +720,57 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
     });
   }
 
-  // The projects of the conversations that delivered each file. The file itself stays in its Space.
+  // The project of a conversation and who chose its Space, as one change can put both back.
+  function threadPlace(ref) {
+    const thread = threadRef(ref);
+    const row = sql.get`SELECT projectId, placedBy FROM lib_threads WHERE key=${json(continuation(thread) ?? thread)}`;
+    return { projectId: projectOf(ref), placedBy: row?.placedBy ?? null };
+  }
+
+  // Takes a conversation out of `from` and back to where it was before, unless somebody has moved it since.
+  function restoreThreadProject(ref, from, before) {
+    return atomic(() => {
+      if (removed(threadRef(ref)) || projectOf(ref) !== from) return false;
+      const thread = threadRef(ref), key = json(continuation(thread) ?? thread), { parentId } = space(from);
+      const back = before.projectId && sql.get`SELECT 1 FROM lib_spaces WHERE id=${before.projectId} AND parentId=${parentId}` ? before.projectId : null;
+      setThreadProject(ref, back);
+      if (before.placedBy === null ? spaceOf(ref) === 'personal' : before.placedBy === 'person' || before.placedBy === back)
+        sql.run`UPDATE lib_threads SET placedBy=${before.placedBy} WHERE key=${key} OR continuation=${key}`;
+      return true;
+    });
+  }
+
+  // Returns whether the file was not there yet. `by` lets one change take back only what it added itself.
+  function addProjectItem(projectId, itemId, by) {
+    check(projectsEnabled, 503, 'Projects are not enabled here yet.');
+    const { parentId } = space(projectId);
+    check(parentId && valid(itemId) && valid(by));
+    return sql.run`INSERT OR IGNORE INTO lib_project_items VALUES (${projectId},${itemId},${parentId},${by},${new Date().toISOString()})`.changes > 0;
+  }
+  const removeProjectItem = (projectId, itemId, by) => projectsEnabled &&
+    sql.run`DELETE FROM lib_project_items WHERE projectId=${projectId} AND itemId=${itemId} AND addedBy=${by}`.changes > 0;
+  const projectItems = projectId => projectsEnabled ? sql.all`SELECT i.itemId FROM lib_project_items i
+    JOIN lib_spaces p ON p.id=i.projectId AND p.parentId=i.spaceId WHERE i.projectId=${projectId}`.map(row => row.itemId) : [];
+  // A file joined with another one stays in its projects under the one that remains.
+  const joinProjectItems = (itemId, intoId) => projectsEnabled &&
+    sql.run`INSERT OR IGNORE INTO lib_project_items SELECT projectId, ${intoId}, spaceId, addedBy, createdAt FROM lib_project_items WHERE itemId=${itemId}`;
+  // The files a conversation delivered that are still in the library.
+  const threadItems = ref => sql.get`SELECT 1 FROM sqlite_schema WHERE type='table' AND name='lib_deliveries'` ?
+    sql.all`SELECT DISTINCT d.itemId FROM lib_deliveries d JOIN lib_revisions r ON r.id=d.itemId
+      WHERE d.state='confirmed' AND d.root=${json(threadRef(ref))}`.map(row => row.itemId) : [];
+
+  const itemThreads = id => sql.get`SELECT 1 FROM sqlite_schema WHERE type='table' AND name='lib_deliveries'` ?
+    sql.all`SELECT DISTINCT root FROM lib_deliveries WHERE itemId=${id} AND root IS NOT NULL`.map(row => JSON.parse(row.root)) : [];
+
+  // The projects of each file: those of the conversations that delivered it and those it was put into. The file itself stays in its Space.
   function deliveredProjects() {
     if (!hasProjectColumn) return new Map();
     const rows = sql.all`SELECT DISTINCT d.itemId, t.projectId FROM lib_deliveries d
       JOIN lib_threads t ON t.key=d.root JOIN lib_spaces p ON p.id=t.projectId AND p.parentId=t.spaceId
       JOIN lib_revisions r ON r.id=d.itemId AND r.spaceId=t.spaceId WHERE d.state='confirmed'`;
-    return new Map([...Map.groupBy(rows, row => row.itemId)].map(([id, group]) => [id, group.map(row => row.projectId)]));
+    if (projectsEnabled) rows.push(...sql.all`SELECT i.itemId, i.projectId FROM lib_project_items i
+      JOIN lib_spaces p ON p.id=i.projectId AND p.parentId=i.spaceId`);
+    return new Map([...Map.groupBy(rows, row => row.itemId)].map(([id, group]) => [id, [...new Set(group.map(row => row.projectId))]]));
   }
 
   // When each project was created or last got a file, from a conversation or in its folder. Clients add its conversations.
@@ -727,6 +778,7 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
     if (!projectsEnabled) return new Map();
     const has = name => sql.get`SELECT 1 FROM sqlite_schema WHERE type='table' AND name=${name}`;
     const rows = [...sql.all`SELECT id, createdAt AS at FROM lib_spaces WHERE parentId IS NOT NULL AND createdAt IS NOT NULL`,
+      ...sql.all`SELECT projectId AS id, max(createdAt) AS at FROM lib_project_items GROUP BY projectId`,
       ...(spaceFiles?.enabled ? sql.all`SELECT spaceId AS id, max(updatedAt) AS at FROM lib_space_files WHERE deleted=0 GROUP BY spaceId` : []),
       ...(has('lib_deliveries') ? sql.all`SELECT t.projectId AS id, max(d.createdAt) AS at FROM lib_deliveries d
         JOIN lib_threads t ON t.key=d.root WHERE d.state='confirmed' AND t.projectId IS NOT NULL GROUP BY t.projectId` : [])];
@@ -1806,7 +1858,7 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
     return { space: space(id), status: storageStatus(id, { all: true }) };
   }
 
-  return { spaces, space, allSpaces, assignments, lookupOff, setLookupOff, lookupsOff, reserveHandoff, finishHandoff, moveContinuation, handoffs, linkProjects, renameProject, createProject, createSpace, updateSpace, previewProjectMove, spaceDeletePreview, deleteSpace, move, assign, keep, unplaced, place, projectOf, setThreadProject, deliveredProjects, projectActivity, projectThreadKeys, spaceOf, savedSpaceOf, hideFile, showFile, fileHidden, hiddenFiles, environmentOf, canRead, canReadRestored, page,
+  return { spaces, space, allSpaces, assignments, lookupOff, setLookupOff, lookupsOff, reserveHandoff, finishHandoff, moveContinuation, handoffs, linkProjects, renameProject, createProject, createSpace, updateSpace, previewProjectMove, spaceDeletePreview, deleteSpace, move, assign, keep, unplaced, place, projectOf, setThreadProject, threadPlace, restoreThreadProject, threadItems, itemThreads, addProjectItem, removeProjectItem, projectItems, joinProjectItems, deliveredProjects, projectActivity, projectThreadKeys, spaceOf, savedSpaceOf, hideFile, showFile, fileHidden, hiddenFiles, environmentOf, canRead, canReadRestored, page,
     continuation, linkContinuation, importConversation, inventory, remove, threads, open, file, fileSize,
     search, readHit, items, item, itemOf, reference, documents, version, versions, versionHistory, note, save, deliver, describe, undo, atomic,
     spaceFiles, reconcileSpaceFiles, storageBindings, storageStatus, setDefaultStorage, setSpaceStorage, recreateSpaceFolder, uncreatedSpaces, markSpaceFolderCreated };

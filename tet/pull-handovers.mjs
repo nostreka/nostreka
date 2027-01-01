@@ -17,7 +17,11 @@ const manual = { review: false, next: "Nobody reviews pull requests here by itse
   "or the project asks for it, have a fresh subagent review it first. Then go on with this project's own way of delivery." };
 
 export function createPullHandovers(db, { kata, getSpace, findProject, discoverProjects, care, checkNewTask = () => {}, automatic = () => false, reported = () => false, enrolled = () => false, tool = () => false, now = Date.now }) {
-  db.exec("CREATE TABLE IF NOT EXISTS tet_pull_handovers (id TEXT PRIMARY KEY, data TEXT NOT NULL)");
+  // What the author wrote on a task belongs to the task, however many pull requests it has.
+  db.exec(`CREATE TABLE IF NOT EXISTS tet_pull_handovers (id TEXT PRIMARY KEY, data TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS tet_task_words (uid TEXT PRIMARY KEY, text TEXT, next TEXT);
+    INSERT OR IGNORE INTO tet_task_words SELECT words.key, words.value->>'$.text', words.value->>'$.next'
+      FROM tet_pull_handovers, json_each(tet_pull_handovers.data, '$.words') words`);
   const sql = db.createTagStore();
   const read = id => JSON.parse(sql.get`SELECT data FROM tet_pull_handovers WHERE id=${id}`?.data ?? "null");
   const save = op => sql.run`INSERT INTO tet_pull_handovers VALUES (${op.id},${JSON.stringify(op)}) ON CONFLICT(id) DO UPDATE SET data=excluded.data`;
@@ -116,10 +120,10 @@ export function createPullHandovers(db, { kata, getSpace, findProject, discoverP
   // the author wants checked. `before` is what stands there now.
   function dress(op, uid, before, next) {
     if (!next || !tool(op) || ["decide", "accept"].includes(next.state)) return next;
-    const kept = op.words ??= {};
     // Another tool signs its own line on top of the author's words.
-    if (before && before.by !== "nostreka") kept[uid] = { text: before.text, next: before.by ? before.next?.split("\n").slice(1).join("\n") : before.next };
-    const { text, next: check } = kept[uid] ?? {};
+    if (before && before.by !== "nostreka") sql.run`INSERT OR REPLACE INTO tet_task_words VALUES (${uid},${before.text ?? null},
+      ${(before.by ? before.next?.split("\n").slice(1).join("\n") : before.next) ?? null})`;
+    const { text, next: check } = sql.get`SELECT text, next FROM tet_task_words WHERE uid=${uid}` ?? {};
     return { ...next, by: "nostreka", text: text || next.text, next: [text && next.text, check || next.next].filter(Boolean).join("\n") || undefined };
   }
 
@@ -212,7 +216,6 @@ export function createPullHandovers(db, { kata, getSpace, findProject, discoverP
       const verdict = said(judging(key, review, automatic(op), quiet)({ issue, metadata: next, pulls: pullsOf(next) }));
       return patch ? { ...patch, ...verdict } : verdict;
     }, signal);
-    if (op.words) save({ ...read(op.id), words: op.words });
   }
 
   async function handed(signal) {
@@ -502,7 +505,6 @@ export function createPullHandovers(db, { kata, getSpace, findProject, discoverP
           return patch;
         }, signal);
       }
-      if (op.words) save({ ...read(id), words: op.words });
       return { busy };
     }),
     // Takes a change back before it is merged. Its tasks keep everything else.

@@ -137,6 +137,22 @@ test("a change goes from the handover to its last place once, and the author's w
   assert.equal(home.world().log.length, 1);
 });
 
+// Catches a second pull request that wipes what the author wrote on their common task.
+test("the author's words survive every pull request of a task", wait, async t => {
+  const home = await open(t), ref = await home.task("Zmiana", { state: "working", text: "Poprawiłem listę.", next: "Sprawdzić listę.", at: "2026-01-01T00:00:00Z" });
+  for (const n of [1, 2]) {
+    home.make(n);
+    await home.hand(n, { task: "app#" + ref });
+    await home.review(n);
+  }
+  for (let i = 0; i < 3; i++) await home.round();
+  home.restart();
+  home.world(confirm("web", "desk"));
+  for (let i = 0; i < 2; i++) await home.round();
+  const { state, text, next } = (await home.meta(ref))["nostreka.now"];
+  assert.deepEqual([state, text, next], ["check", "Poprawiłem listę.", "Wydane: web, desk.\nSprawdzić listę."]);
+});
+
 test("a lost merge answer is read back, and an outage is no result", wait, async t => {
   const home = await open(t), ref = await home.task("Change");
   home.make(1);

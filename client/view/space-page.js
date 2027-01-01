@@ -1027,7 +1027,7 @@ export function spacePage(main) {
         if (isProject && state.issue) openTask({ ref: state.issue }, true).catch(report);
       }
       outdated.hidden = !state.allUnavailable;
-      lead.textContent = all ? "" : [space.archived && t("Archived.", "W archiwum."), space.description || (space.parentId &&
+      lead.textContent = all ? "" : [space.archived && t("Archived.", "W archiwum."), space.description || (space.parentId && state.projectsVersion !== 1 &&
         t("A project where agents keep the tasks and documents of this repository.", "Projekt, w którym agenci trzymają zadania i dokumenty tego repo."))].filter(Boolean).join(" ");
       sending = !!state.sending;
       if (all) drawTarget();

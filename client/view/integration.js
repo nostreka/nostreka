@@ -35,14 +35,14 @@ export function describeAction(action, t, locale = t("en", "pl")) {
   const { summary, args, integration, tool, expiresAt, outcome } = action;
   const [name, ...parts] = summary.split(" · ");
   // Mail the home sent without a card. A finished one is a quiet line; anything else needs the whole card.
-  const { receipt } = action;
-  const copy = tool === "save_mail_attachment" && typeof args.projectName === "string";
+  const { receipt, copiesTo } = action;
+  const copy = typeof copiesTo === "string";
   const title = copy ? t("Save attachment", "Zapisz załącznik") : receipt ? t("Sending without asking", "Wysyłka bez pytania") : parts.join(" · ").split(" {")[0] || tool;
   const recipients = receipt?.recipients.join(", ");
   const subject = receipt && (receipt.subject || t("No subject", "Bez tematu"));
   const draft = tool === "send_mail" && typeof args.body === "string" && Array.isArray(args.from) ? mailDraft(args, t, locale) : null;
   const details = draft ? [] : receipt ? [t("To", "Do") + ": " + recipients, t("Subject", "Temat") + ": " + subject] : Object.entries(args).map(([key, value]) => key + ": " + JSON.stringify(value));
-  if (copy) details.unshift(args.name + " → " + args.projectName,
+  if (copy) details.unshift(args.name + " → " + copiesTo,
     t("The copy stays in Files after you disconnect mail.", "Kopia zostanie w Plikach po odłączeniu poczty."));
   const deadline = new Date(expiresAt);
   const status = action.status === "pending" && !(deadline > Date.now()) ? "expired" : action.status;
@@ -54,7 +54,8 @@ export function describeAction(action, t, locale = t("en", "pl")) {
     unknown: t("Outcome unknown", "Wynik nieznany"),
   }[status];
   const result = status === "unknown" ? t("Check what happened before asking again.",
-    "Sprawdź, co się stało, zanim poprosisz ponownie.") : outcome?.error || outcome?.text;
+    "Sprawdź, co się stało, zanim poprosisz ponownie.") : outcome?.error ||
+    (copy && status === "done" ? t("The copy is in the project.", "Kopia jest w projekcie.") : outcome?.text);
   const { id, input } = action;
   const yes = copy ? t("Save copy", "Zapisz kopię") : draft ? t("Send", "Wyślij") : t("Yes", "Tak"), no = t("No", "Nie");
   const buttons = input ? input.choices.map(({ label, value }) => ({

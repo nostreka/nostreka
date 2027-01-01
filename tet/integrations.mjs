@@ -580,10 +580,13 @@ const actionDigest = (bank, tool, json) => hex([bank.id, revisionOf(bank), tool,
 function shown(row) {
   const input = row.input && JSON.parse(row.input);
   const open = input && question(input.requests);
-  const args = { ...JSON.parse(row.args), ...input?.card };
+  // The card keeps naming the project after the answer. A mail draft is there only while it waits.
+  const args = { ...JSON.parse(row.args), ...(input?.projectName && { projectName: input.projectName }), ...input?.card };
   return { id: row.id, spaceId: row.spaceId, integration: row.integration, tool: row.tool, args,
     summary: row.summary, status: row.status, createdAt: iso(row.createdAt), expiresAt: iso(row.expiresAt),
     ...(open && { input: { message: open.message, choices: open.choices, round: input.round } }),
+    // Set by the home alone when it saves a mail attachment. Any server can take an argument called projectName.
+    ...(input?.projectName && { copiesTo: input.projectName }),
     // Sent without a card: who got it and its subject. For the person only, because a subject can hold a code.
     ...(input?.subject !== undefined && { receipt: { recipients: input.to, subject: input.subject } }),
     ...(row.resolvedAt != null && { resolvedAt: iso(row.resolvedAt) }), ...(row.outcome && { outcome: JSON.parse(row.outcome) }),
@@ -767,7 +770,7 @@ export function createIntegrations(config = [], { db, builtins = registry, now =
     WHERE digest=${digest} AND status IN ('running','unknown','done')`;
 
   // input holds a question ({ requests, requestState, round }) or a draft's recipients (to) with either its private
-  // card or, once sent without one, its subject.
+  // card or, once sent without one, its subject. Saving an attachment keeps the name of its project (projectName).
   function insert(bank, spaceId, tool, json, origin, hide, input, status = "pending") {
     const at = now();
     // A title comes from the server, so it is redacted like a result.
@@ -892,7 +895,7 @@ export function createIntegrations(config = [], { db, builtins = registry, now =
           return;
         }
         return propose(latest, spaceId, found, json, origin, hide,
-          operation.projectName ? { card: { projectName: operation.projectName } } : undefined);
+          operation.projectName ? { projectName: operation.projectName } : undefined);
       }
       const result = await call(tool, JSON.parse(json));
       // Only Nostreka's own servers may say what kind of failure it was.

@@ -65,7 +65,9 @@ function leaves(node, out = []) {
 
 const isText = part => ["text/plain", "text/html"].includes(part.type) && part.disposition !== "attachment";
 const describe = (id, part) => ({ blobId: id + "/" + part.part,
-  name: part.dispositionParameters?.filename ?? part.parameters?.name ?? null, type: part.type, size: part.size });
+  name: part.dispositionParameters?.filename ?? part.parameters?.name ?? null, type: part.type,
+  // The server counts encoded bytes. Base64 has 78 of them, with the line break, for every 57 of the file.
+  size: part.encoding === "base64" && part.size ? Math.round(part.size * 57 / 78) : part.size });
 
 // How many bytes one decoded byte can take in transit, line breaks included.
 const EXPANSION = { "": 1, "7bit": 1, "8bit": 1, binary: 1, base64: 1.5, "quoted-printable": 3.2 };
@@ -246,7 +248,8 @@ async function session(config, ctx, libs) {
         if (!Number.isSafeInteger(part.size) || part.size < 0) throw new MailError("Unknown attachment size.");
         if (part.size > most) throw new MailError("The attachment is too large.");
         const fetched = await client.fetchOne(range,
-          { bodyParts: [{ key: part.part, start: 0, maxLength: most + 1 }] }, { uid: true });
+          { bodyParts: [{ key: part.part, start: 0, maxLength: most + 1 }] }, { uid: true })
+          .catch(() => { throw new MailError("The attachment download was interrupted. Try again."); });
         const raw = fetched?.bodyParts?.get(part.part);
         if (!raw || raw.length < part.size) {
           throw new MailError("The attachment download was incomplete.");

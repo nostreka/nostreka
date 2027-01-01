@@ -88,9 +88,9 @@ export function createLibraryTrash(db, { lib, onStorage }) {
   const changes = id => sql.all`SELECT * FROM lib_deliveries WHERE CASE WHEN state='pending' THEN
     coalesce((SELECT id FROM lib_revisions WHERE revisionId=input->>'baseRevisionId'), input->>'itemId') END=${id}`;
 
-  // Whether nobody outside the conversation `root` delivered, changes or opened this document. An unknown origin counts
-  // as somebody else.
-  const onlyIn = (id, root) => changes(id).every(row => row.root === root) && !sql.get`SELECT 1 FROM lib_deliveries
+  // Whether nobody outside the conversation `root` delivered, changes or opened this document, or put it into a project.
+  // An unknown origin counts as somebody else.
+  const onlyIn = (id, root) => !lib.inProject(id) && changes(id).every(row => row.root === root) && !sql.get`SELECT 1 FROM lib_deliveries
       WHERE root IS NOT ${root} AND itemId=${id}
     UNION ALL SELECT 1 FROM lib_item_uses WHERE itemId=${id} AND root<>${root} LIMIT 1`;
 

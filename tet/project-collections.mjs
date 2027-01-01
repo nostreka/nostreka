@@ -246,7 +246,7 @@ export function createProjectCollections(db, { lib, readers, storage, contact, c
         if (current.spaceId !== project.spaceId) return "moved";
       }
       return lib.atomic(() => {
-        if (!lib.addProjectItem(project.id, entry.itemId, row.id)) { entry.state = "present"; delete entry.reason; store(row); } else added();
+        if (!lib.addProjectItem(project.id, entry.itemId, row.id, !!entry.folder)) { entry.state = "present"; delete entry.reason; store(row); } else added();
       });
     }
     const { ref } = entry;

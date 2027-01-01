@@ -8,6 +8,7 @@ import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { createDeliveries } from "../build/seszat/tet/deliveries.mjs";
 import { createFileSearch } from "../build/seszat/tet/file-search.mjs";
+import { createCatalog } from "../build/seszat/tet/catalog.mjs";
 import { createLibrary } from "../build/seszat/tet/library.mjs";
 import { createProjectCollections } from "../build/seszat/tet/project-collections.mjs";
 import { homeGrant } from "../build/seszat/shared/remote.mjs";
@@ -56,7 +57,7 @@ async function shelter(t) {
   const propose = (groups, more) => collections.propose(lib.space("personal"), { project: "Wiata", note: "Zebrane.", groups, ...more }, "asked", signal);
   const all = [{ title: "Drewno", threads: [pick(thread("offers"))], files: [saved(files.offer, "oferta.pdf"), saved(files.sketch, "szkic.pdf"), { space: "personal", itemId: plan.itemId, collection: "folder", name: "Dom/plan wiaty.txt" }] },
     { title: "Plac", threads: [pick(thread("photos"))] }, { title: "Chyba nie", uncertain: true, threads: [pick(thread("boat"))] }];
-  return { db, lib, files, garden, hidden, tasks, made, collections, filesIn, saved, propose, all, names, readers, plan };
+  return { db, lib, deliveries, files, garden, hidden, tasks, made, collections, filesIn, saved, propose, all, names, readers, plan };
 }
 const states = view => Object.fromEntries(view.groups.flatMap(group => group.entries.map(row => [row.title, row.state])));
 
@@ -152,6 +153,27 @@ test("an existing project takes only what it lacks, and taking a conversation fr
   assert.equal(collections.read(old.id).state, "replaced");
   await collections.dismiss(next.id);
   await assert.rejects(collections.apply(next.id, undefined, signal), { status: 409 });
+});
+
+test("a file put into a project outlives its conversation, and moving the project or the file is told and followed", async t => {
+  const { lib, deliveries, files, garden, made, collections, filesIn, saved, propose } = await shelter(t);
+  const catalog = createCatalog(lib, new Map(), new Map());
+  const { id } = await propose([{ title: "Pliki", files: [saved(files.offer, "oferta.pdf"), saved(files.sketch, "szkic.pdf")] }]);
+  const reviewed = deliveries.trash.threadFiles(thread("offers"), "personal").files;
+  assert.deepEqual(reviewed.map(row => row.name), ["oferta.pdf"]);
+  await collections.apply(id, undefined, signal);
+  const [project] = made;
+  // Neither a new list nor one reviewed before the file went into the project takes it.
+  assert.deepEqual(deliveries.trash.threadFiles(thread("offers"), "personal").files, []);
+  assert.deepEqual(deliveries.trash.deleteThreadFiles(thread("offers"), "personal", { files: reviewed }), { deleted: 0, kept: 1 });
+  assert.deepEqual(await filesIn(project), ["oferta.pdf", "szkic.pdf"]);
+
+  const before = catalog.previewProjectMove(project, garden.id);
+  assert.equal(before.detachedFiles, 2);
+  lib.move(files.sketch.itemId, garden.id, { commit: true });
+  assert.deepEqual([lib.deliveredProjects().get(files.sketch.itemId), lib.deliveredProjects().get(files.offer.itemId), await filesIn(project)], [undefined, [project], ["oferta.pdf"]]);
+  const after = catalog.previewProjectMove(project, garden.id);
+  assert.deepEqual([after.detachedFiles, after.preview === before.preview], [1, false]);
 });
 
 test("one matter gets one offer of a project, and a phone reaches the card through its own grant", async t => {

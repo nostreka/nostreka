@@ -179,7 +179,7 @@ export function createCatalog(lib, hosts, readers = hosts, matterSpace = () => n
     const plan = lib.previewProjectMove(id, to);
     const named = plan.gained.filter(({ id: spaceId }) => visible(spaceId));
     const hiddenReaders = plan.gained.length - named.length;
-    const digest = createHash("sha256").update(JSON.stringify([id, plan.from, plan.to, plan.gained, plan.movingThreads, plan.detachedThreads])).digest("hex");
+    const digest = createHash("sha256").update(JSON.stringify([id, plan.from, plan.to, plan.gained, plan.movingThreads, plan.detachedThreads, plan.detachedFiles])).digest("hex");
     return {
       from: plan.from,
       to: plan.to,
@@ -187,6 +187,7 @@ export function createCatalog(lib, hosts, readers = hosts, matterSpace = () => n
       ...(hiddenReaders && { hiddenReaders }),
       movingThreads: plan.movingThreads,
       detachedThreads: plan.detachedThreads,
+      detachedFiles: plan.detachedFiles,
       preview: digest,
     };
   }

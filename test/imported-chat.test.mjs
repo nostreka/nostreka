@@ -691,6 +691,37 @@ test("a send is recognized after its fields were reordered on the way", async t 
   await assert.rejects(request("call", { id, method: "sendOutcome", params: { ...params, messageId: "other" } }), { status: 403 });
 });
 
+// Catches a home merged with a work engine: clients know the home by one ID, and its conversation lives under the engine's.
+test("the web app sends files to Tet on a home merged with a work engine", async t => {
+  const ref = { source: "seszat", environmentId: "engine", threadId: "contact" }, received = [];
+  const tet = { owner: "owner", homeEnvironmentId: "home", async request({ method, params }) {
+    if (method === "changes" || method === "contact" && params.after) return new Promise(() => {});
+    if (method === "sendTet") received.push(await Promise.all(params.files.map(async ({ name, stream }) => [name, await new Response(stream).text()])));
+    return { status: 200, data: { value: {
+      catalog: { homeEnvironmentId: "home", owner: "owner", available: true, tetOnly: true, postCheckpoints: true, spaces: [{ id: "personal" }],
+        assignments: [], history: [], contact: ref },
+      history: { messages: [], live: ref }, panel: {}, contact: { version: 1, ref, messages: [], requests: [] },
+      preparePost: { ref, messageId: "message" }, postOutcome: { ref, messageId: "message" }, sendTet: { ref, messageId: "message" } }[method] } };
+  } };
+  const server = { binary: true, async send(message) { browser.onmessage(wire(message)); } };
+  const browser = { async send(message) { server.onmessage(wire(message)); }, sendBinary: (id, bytes) => server.onbinary(id, bytes) };
+  serveDevice(server, "browser", { tet, web: true }, () => true);
+  t.after(() => server.onclose());
+  const request = exchanges.binaryExchange(browser);
+  const prepare = id => request("call", { id, method: "prepareSend", params: { operationId: randomUUID(), method: "send" } });
+  const { id } = await request("open", { mode: "tet" });
+  for (const files of [[], [{ name: "photo.png", mime: "image/png", file: new Blob(["pixels"]) }]]) {
+    const { operationId, ref: destination } = await prepare(id);
+    assert.deepEqual(destination, ref);
+    await request("call", { id, method: "send", operationId, params: { text: "Hello", files } });
+  }
+  assert.deepEqual(received, [[], [["photo.png", "pixels"]]]);
+  // After a reload the page asks what became of a message whose reply was lost.
+  const pending = await prepare(id);
+  const reopened = await request("open", { mode: "tet" });
+  assert.deepEqual(await request("call", { id: reopened.id, method: "sendOutcome", params: pending }), ref);
+});
+
 // The page of a Space in the hosted page, with a real home and a real work host.
 async function spacePage(t, options) {
   const { home, tet, lib, space } = importedHome(t, options);

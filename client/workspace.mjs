@@ -1149,7 +1149,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       v.prefix = page;
       // A home archive can name a continuation on a separately granted host.
       v.ref = isDocument(page) ? null : page.live;
-      if (v.ref) v.environmentId = v.ref.environmentId;
+      if (v.ref && !v.contactOnly) v.environmentId = v.ref.environmentId;
     }
   }
   function dropWarm(key) {
@@ -2061,8 +2061,9 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     if (replaces) continueIn(v, ref, spaceId);
     ensure(v);
     if (spaceId !== currentSpace(v)) fail(409, "The thread changed.");
-    const destination = targetEnvironmentId ?? v.environmentId;
-    if (ref?.source !== "seszat" || ref.environmentId !== destination || !ref.threadId || !messageId) {
+    // Only the home knows where its conversation runs. Merged with a work engine, it keeps its own ID beside the engine's.
+    const destination = kind === "tet" ? ref?.environmentId : targetEnvironmentId ?? v.environmentId;
+    if (ref?.source !== "seszat" || !ref.environmentId || ref.environmentId !== destination || !ref.threadId || !messageId) {
       fail(502, "Unexpected send destination.");
     }
     return { method, commandId, kind, spaceId, targetEnvironmentId, projectId: v.projectId,
@@ -2075,7 +2076,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     if (kind !== "thread") {
       const result = await library("postOutcome", spaceId, { kind, commandId, origin: v.originRef, targetEnvironmentId }, v.cancel.signal);
       ensure(v);
-      if (!result || result.ref?.environmentId !== (targetEnvironmentId ?? v.environmentId) ||
+      if (!result || (kind !== "tet" && result.ref?.environmentId !== (targetEnvironmentId ?? v.environmentId)) ||
           !ref || !same(ref, result.ref) || result.messageId !== messageId) return null;
       return result.ref;
     }
@@ -2305,7 +2306,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       }
       ensure(v);
       v.ref = ref;
-      v.environmentId = ref.environmentId;
+      if (!v.contactOnly) v.environmentId = ref.environmentId;
       if (!contact && spaceId !== "personal") placement.set(threadKey(ref), spaceId);
       if (!retry) await native?.("ack", { id: v.id, ref, clearDraft: !asking });
       v.outbox.pending = null;

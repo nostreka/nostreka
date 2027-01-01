@@ -166,7 +166,7 @@ test("JMAP downloads only from its own origin, without the sender's file name in
 });
 
 test("IMAP does not save an interrupted, oversize or unreadable download", async t => {
-  await refuses(await imapFixture(t, { fail: true }), /failed/);
+  await refuses(await imapFixture(t, { fail: true }), /interrupted/);
   await refuses(await imapFixture(t, { encoding: "7bit", raw: Buffer.alloc(LIMIT + 1), size: 1 }), /too large/);
   await refuses(await imapFixture(t, { raw: Buffer.from(Buffer.alloc(LIMIT + 1).toString("base64")) }), /too large/);
   await refuses(await imapFixture(t, { encoding: "x-uuencode" }), /Unsupported/);

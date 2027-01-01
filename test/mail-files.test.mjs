@@ -69,6 +69,9 @@ test("mail approval saves one independent version in Files, its project and Tet,
   for (let i = 0; i < 2; i++) {
     const result = await home.resolve((await propose()).actionId, true);
     assert.equal(result.status, "done", JSON.stringify(result.outcome));
+    const answered = describeAction(result, en => en);
+    assert.match(answered.details, /quote.pdf → Shelter/);
+    assert.equal(answered.result, "The copy is in the project.");
     assert.deepEqual(downloads, Array(i + 1).fill("https://mx.example/blob/chosen"));
   }
   const [other, selected] = (await read()).structuredContent.message.attachments;

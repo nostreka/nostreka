@@ -54,7 +54,8 @@ export function describeAction(action, t, locale = t("en", "pl")) {
     unknown: t("Outcome unknown", "Wynik nieznany"),
   }[status];
   const result = status === "unknown" ? t("Check what happened before asking again.",
-    "Sprawdź, co się stało, zanim poprosisz ponownie.") : outcome?.error || outcome?.text;
+    "Sprawdź, co się stało, zanim poprosisz ponownie.") : outcome?.error ||
+    (copy && status === "done" ? t("The copy is in the project.", "Kopia jest w projekcie.") : outcome?.text);
   const { id, input } = action;
   const yes = copy ? t("Save copy", "Zapisz kopię") : draft ? t("Send", "Wyślij") : t("Yes", "Tak"), no = t("No", "Nie");
   const buttons = input ? input.choices.map(({ label, value }) => ({

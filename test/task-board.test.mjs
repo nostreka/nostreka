@@ -785,6 +785,9 @@ test("the originating conversation leads the case without taking a worker's answ
   const remote = async enabled => (await createKata(tasks, () => enabled).board([garden], t.signal)).tasks[0];
   assert.equal((await remote(true)).stage, "paused");
   assert.equal((await remote(false)).stage, "ready");
+  // The daily report asks by ID, also for a plan under the paused one and for one that is gone.
+  const gone = "01MB00000000000000000000ZZ";
+  assert.deepEqual([...await createKata(tasks).pausedPlans([waiting.uid, gone], t.signal)], [waiting.uid]);
   assert.equal((await ask("taskBoard", {}, space.id)).tasks.find(row => row.ref === step).stage, "paused");
   await write(part, { "nostreka.paused": true });
   await write(plan, { "nostreka.paused": false });

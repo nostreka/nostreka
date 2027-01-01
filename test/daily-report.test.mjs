@@ -338,13 +338,13 @@ test("a busy day splits into multiple prompts without dropping any changed recor
     { issue_uid: "matter-a", type: "issue.created", actor: "seszat", created_at: "2026-03-28T09:00:00Z",
       payload: { title: "Część A", links: [{ type: "parent", to_short_id: "mt01", to_issue_uid: parentUid }],
         metadata: { "nostreka.decisions": [{ choice: "Decyzja A", reason: "Powód A" }] } } },
-    { issue_uid: "matter-b", type: "issue.created", actor: "seszat", created_at: "2026-03-28T09:05:00Z",
-      payload: { title: "Część B", links: [{ type: "parent", to_short_id: "mt01", to_issue_uid: parentUid }],
-        metadata: { "nostreka.now": { state: "working", text: "W toku B" } } } },
     ...Array.from({ length: 160 }, (_, i) => ({
       ...closed, issue_uid: `busy-${i}`, type: "issue.metadata_updated",
       payload: { diff: { "nostreka.now": { to: { state: "working", text: `item-${i}-` + "a".repeat(1400) } } } },
     })),
+    { issue_uid: "matter-b", type: "issue.created", actor: "seszat", created_at: "2026-03-28T16:00:00Z",
+      payload: { title: "Część B", links: [{ type: "parent", to_short_id: "mt01", to_issue_uid: parentUid }],
+        metadata: { "nostreka.now": { state: "working", text: "W toku B" } } } },
     closed,
   ];
   s.eventsByProject = new Map([["one-project", events], ["two-project", []]]);
@@ -423,4 +423,24 @@ test("an item without an answer to what the person could do is left out, and so 
   });
   await daily.check();
   assert.deepEqual(sent, []);
+});
+
+test("a plan in a project outside the report holds its parts back, and nothing else of it is used", async t => {
+  const s = setup(t), asked = [], db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  const part = (uid, parent) => ({ issue_uid: uid, type: "issue.created", actor: "seszat", created_at: "2026-03-28T10:00:00Z",
+    payload: { title: uid, links: [{ type: "parent", to_issue_uid: parent }], metadata: { "nostreka.now": { state: "waiting", text: "Needs a password." } } } });
+  const daily = createDailyReport(db, {
+    now: () => s.time, enabled: () => true, spaces: () => s.spaces, settings: () => s.settings, care: () => ({ mode: "work" }), quietHours: s.quietHours,
+    events: async rows => ({ events: new Map(rows.map(row => [row.id, row.id === "one-project"
+      ? [part("held", "paused-plan"), part("under-held", "held"), part("free", "other-plan")] : []])), partial: false }),
+    pausedPlans: async uids => { asked.push(...uids); return new Set(["paused-plan"]); },
+    write: async prompt => { s.prompts.push(prompt); return { output: { items: [] } }; },
+    deliver: async () => assert.fail("nothing to send"),
+  });
+  await daily.check();
+  assert.deepEqual(asked.sort(), ["other-plan", "paused-plan"]);
+  const records = recordsIn(s.prompts[0]);
+  assert.deepEqual(records.map(row => row.uid), ["free"]);
+  assert.doesNotMatch(s.prompts[0], /other-plan|paused-plan/);
 });

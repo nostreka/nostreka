@@ -1575,6 +1575,20 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
     return append(s, { id, baseRevisionId }, { kind: 'document', name, mime, sha256, size, searchable: 'name', version, stored }, '', null, saveKey);
   }
 
+  // What the source knows about a version that was imported later. The earliest known time counts, so repeating an import
+  // or importing another copy never makes a file look newer. Returns whether anything changed.
+  function describe(revisionId, { name, createdAt }) {
+    const row = sql.get`SELECT seq,data FROM lib_revisions WHERE revisionId=${revisionId}`;
+    if (!row) return false;
+    const data = JSON.parse(row.data), at = Date.parse(createdAt);
+    const earlier = at > 0 && at < Date.parse(data.createdAt), renamed = valid(name) && name !== data.name;
+    if (!data.stored || (!earlier && !renamed)) return false;
+    if (earlier) data.createdAt = new Date(at).toISOString();
+    if (renamed) data.name = name;
+    sql.run`UPDATE lib_revisions SET data=${json(data)},words=${fold(data.name)} WHERE seq=${row.seq}`;
+    return true;
+  }
+
   function reference(row) {
     // The row has already passed the reader's access check. Only look up its head in that same Space.
     const live = spaceFiles?.enabled && sql.get`SELECT revisionId FROM lib_space_files
@@ -1794,6 +1808,6 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
 
   return { spaces, space, allSpaces, assignments, lookupOff, setLookupOff, lookupsOff, reserveHandoff, finishHandoff, moveContinuation, handoffs, linkProjects, renameProject, createProject, createSpace, updateSpace, previewProjectMove, spaceDeletePreview, deleteSpace, move, assign, keep, unplaced, place, projectOf, setThreadProject, deliveredProjects, projectActivity, projectThreadKeys, spaceOf, savedSpaceOf, hideFile, showFile, fileHidden, hiddenFiles, environmentOf, canRead, canReadRestored, page,
     continuation, linkContinuation, importConversation, inventory, remove, threads, open, file, fileSize,
-    search, readHit, items, item, itemOf, reference, documents, version, versions, versionHistory, note, save, deliver, undo, atomic,
+    search, readHit, items, item, itemOf, reference, documents, version, versions, versionHistory, note, save, deliver, describe, undo, atomic,
     spaceFiles, reconcileSpaceFiles, storageBindings, storageStatus, setDefaultStorage, setSpaceStorage, recreateSpaceFolder, uncreatedSpaces, markSpaceFolderCreated };
 }

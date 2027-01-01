@@ -39,14 +39,14 @@ export async function htmlPreview(text, name) {
   return images.length ? (page.doctype ? "<!doctype html>" : "") + page.documentElement.outerHTML : text;
 }
 
-function PdfDocument({ file }) {
+function PdfDocument({ file, position }) {
   const [src, setSrc] = useState();
   useEffect(() => {
     const url = URL.createObjectURL(new Blob([Uint8Array.fromBase64(file.base64)], { type: "application/pdf" }));
     setSrc(url);
     return () => URL.revokeObjectURL(url);
   }, [file.revisionId]);
-  return <Pdf src={src} name={file.name} />;
+  return <Pdf src={src} name={file.name} position={position} />;
 }
 
 const Preview = memo(function Preview({ file, text, source, position, openDocument, project }) {
@@ -367,7 +367,7 @@ function ProjectDocument({ state }) {
           <Download />{t("Download", "Pobierz")}
         </button>
       </div> :
-      file.mime === "application/pdf" ? <PdfDocument file={file} /> :
+      file.mime === "application/pdf" ? <PdfDocument file={file} position={position} /> :
       file.mime.startsWith("image/") ? <div className="image-canvas"><img src={"data:" + file.mime + ";base64," + file.base64} alt={name} /></div> :
       preview(file.text)}
   </>;

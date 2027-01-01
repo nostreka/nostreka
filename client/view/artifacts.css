@@ -15,6 +15,7 @@ small .file-note, small.file-note { color: var(--warning); font-weight: 560; }
 .file-facts svg { flex: none; width: 14px; height: 14px; }
 .file-facts button { min-height: 28px; padding: 3px 6px; margin-inline: -6px; font-size: 13px; }
 .file-facts .warning { font-size: inherit; }
+.file-passage { overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; padding-block-end: 0; margin-block-end: 6px; }
 .file-source { color: var(--muted); }
 .result-row {
   width: 100%; border: none; border-bottom: 1px solid var(--line); border-radius: 0; text-align: start;

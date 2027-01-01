@@ -479,6 +479,30 @@ async function runStdioMcp(env = process.env) {
     },
   );
   server.registerTool(
+    "share_news",
+    {
+      description: "Hand over news that the person waits for, and Tet tells them in its own words at a good moment: something they asked for or helped to shape works and is checked, " +
+        "a date they were given has passed, or the plan has changed. The test is whether they would be sorry to find out by accident a week later. Leave out fixes, updates, single tasks, maintenance and " +
+        "merged pull requests, unless they reported the problem themselves. The conversation that leads the matter sends it. Without one, or when it is closed, the thread that confirmed the result does, " +
+        "or for a delay or a new plan the thread at work. If they are in this conversation right now, tell them here instead. " +
+        "status `ready` means that Tet tells it, and the home sends it itself if Tet has not within a day. `returned` means that Tet can't: tell them in this conversation. Questions never go this way.",
+      inputSchema: z.strictObject({
+        task: z.string().trim().min(1).max(200).optional().describe("The task that it is about, as project#ref."),
+        works: z.string().trim().min(1).max(1000).optional().describe("What works now, is late or has changed, in one or two plain sentences in the person's language, without ticket references."),
+        now: z.string().trim().min(1).max(1000).optional().describe("What they can do now and how to try it. Leave it out when there is nothing yet."),
+        next: z.string().trim().min(1).max(1000).optional().describe("What comes next, or that nothing is left."),
+        withdraw: z.string().trim().min(1).max(64).optional().describe("Instead of all the others: the id of your earlier news that is no longer true. It only works until it is told."),
+      }),
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    },
+    async args => {
+      if (args.withdraw ? args.task || args.works || args.now || args.next : !args.task || !args.works || !args.next)
+        return failed("Give task, works and next, or only withdraw.");
+      const { value, error } = await callHome("/spaces/news", args);
+      return error ? failed(error) : { content: [{ type: "text", text: JSON.stringify(value) }] };
+    },
+  );
+  server.registerTool(
     "hand_over_pull_request",
     {
       description: "Hand over your finished and tested pull request, unless the person's rules name another tool for that. The answer says whether somebody reviews it, " +

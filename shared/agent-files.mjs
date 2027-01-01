@@ -164,6 +164,7 @@ const HOME_ROUTES = new Map([
   // Only what the agent noticed goes in, and only whether it was saved comes back, never the linked task or group.
   ["/spaces/friction", ["recordFrictionReport", ["symptom", "impact", "location", "requestId"],
     report => ({ saved: !report.deleted && !report.unavailable })]],
+  ["/spaces/news", ["agentShareNews", ["task", "works", "now", "next", "withdraw"]]],
   ["/spaces/reports/next", ["agentNextReports", []]],
   ["/spaces/reports/assess", ["agentAssessReport", ["report", "verdict", "conclusion", "evidence", "missing", "proposal", "task", "same", "serious", "repair", "project"]]],
   ["/pulls/hand-over", ["agentHandOverPull", ["pull", "head", "base", "task", "title", "after", "back", "now", "skipReview", "computer"]]],

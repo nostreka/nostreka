@@ -1836,6 +1836,9 @@ test("a work host closes only a thread nobody else has a part in", async t => {
   assert.deepEqual(await settle({}), { settled: true });
   assert.deepEqual(await settle({ settledAt: "now" }, { fields: { known: undefined, settled: false } }), { settled: false });
   assert.deepEqual(sent.splice(0), [["thread.settle", threadId, true], ["thread.unsettle", threadId]]);
+  // A scheduled thread that works out of sight comes onto the list the same way.
+  assert.deepEqual(await settle({ background: true }, { fields: { known: undefined, settled: false } }), { settled: false });
+  assert.deepEqual(sent.splice(0), [["thread.unsettle", threadId]]);
   // Files are given up only where the computer can, also of a closed thread, and never of one the person has a part in.
   const own = { messages: [{ id: "own", threadId, role: "user", createdBy: "user", text: "Wait" }], fields: { discard: true } };
   const discard = more => settle(more, { fields: { discard: true } });

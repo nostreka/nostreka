@@ -1190,6 +1190,10 @@ export function createCaretaker(db, { kata, handovers, problems = async () => []
 
   return {
     check, hide, owns: ours,
+    // The person has to see this thread. From now on it is theirs to close.
+    show(threadId) {
+      if (sql.run`UPDATE tet_care_threads SET theirs=1 WHERE threadId=${threadId} AND theirs=0`.changes) changed();
+    },
     assigned(environmentId, threadId) {
       return sql.all`SELECT data FROM tet_care_work WHERE ended IS NULL AND data->>'$.ref.environmentId'=${environmentId}
         AND data->>'$.ref.threadId'=${threadId}`.flatMap(({ data }) => JSON.parse(data).tasks.map(task => task.uid));

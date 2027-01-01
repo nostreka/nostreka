@@ -123,6 +123,30 @@ ntsk --project <project> meta set <parent> nostreka.summary --json-value \
   counted live.
 - When you split a task into parts, write the first summary on it.
 
+## Tell the person the news they wait for
+
+Hand over news with `share_news` when something the person waits for works
+and is checked, when a date they were given has passed or when the plan has
+changed. The test is whether they would be sorry to find out by accident a
+week later. Fixes, updates, single tasks, maintenance and merged pull
+requests are no news, unless the person reported the problem. Write the
+summary of the case first.
+
+- The conversation that leads the case sends it. Without one, or when it is
+  closed, whoever confirmed the result sends what is finished, and whoever
+  works on it now sends a delay or a new plan. A worker gives a finished
+  stage to an open leading conversation with `seszat_thread_send`.
+- Say what works or changed, what the person can do now and what comes
+  next, in their language and without references to tickets. Tet chooses
+  the words and the moment, and the home adds the link.
+- Each piece waits until it is told. Withdraw one that is no longer true
+  with its `id`. If Tet has not told it within a day, the home sends your
+  text as it stands, so write it for the person.
+- When the person is in your conversation right now, tell them there and
+  send nothing. Do the same when the tool is missing or refuses, and when it
+  answers `returned`.
+- Questions stay on the task with `decide`. They never go this way.
+
 ## Show how the work stands
 
 The person follows the work on the task board, without reading comments.

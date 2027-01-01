@@ -3,7 +3,7 @@ import { parallel } from "../shared/parallel.mjs";
 import { fail } from "../shared/seszat.mjs";
 import { sourceOf } from "./document-links.mjs";
 import { deliveryOf, pullsOf } from "./pull-reviews.mjs";
-import { askedOf, awaitsPerson, digest, handedOver, inheritPause, labelsOf, onlyTogether, taskChange, taskState, underPlans } from "./task-board.mjs";
+import { askedOf, awaitsPerson, caseOwner, digest, handedOver, inheritPause, labelsOf, onlyTogether, taskChange, taskState, underPlans } from "./task-board.mjs";
 
 // Marks a task made from a friction report with the try that made it.
 export const MADE_FROM = "nostreka.report";
@@ -669,6 +669,28 @@ export function createKata(tasks, questionReasons = () => undefined) {
       const row = boardRow(issue, space.id);
       if (questionReasons(project.uid)) await inheritPause(tasks, [row], signal);
       return { ...row, pulls: pullsOf(issue.metadata) };
+    },
+    // What news about a task needs: the matter it belongs to and the conversation that leads it. The nearest task above it
+    // names both when the task itself does not.
+    async newsTask(space, ref, signal) {
+      const project = await resolveProject(space, signal);
+      const issue = await showIssue(project, ref, signal);
+      if (!issue) fail(404, "Task unavailable.");
+      let lead = caseOwner(issue.metadata), matter;
+      const seen = new Set([issue.uid]);
+      for (let uid = issue.parent?.uid; uid && !seen.has(uid) && (!lead || !matter);) {
+        seen.add(uid);
+        const { data } = await tasks.request("GET", `/api/v1/issues/${encodeURIComponent(uid)}`, { signal });
+        if (!data?.issue) break;
+        matter ??= data.issue.title;
+        lead ??= caseOwner(data.issue.metadata);
+        uid = data.links?.find(link => link.type === "parent" && link.from?.uid === data.issue.uid)?.to?.uid;
+      }
+      return { uid: issue.uid, ref: issue.ref, title: issue.title, matter: matter ?? issue.title, lead };
+    },
+    async parentOf(uid, signal) {
+      const { data } = await tasks.request("GET", `/api/v1/issues/${encodeURIComponent(uid)}`, { signal });
+      return data?.links?.find(link => link.type === "parent" && link.from?.uid === uid)?.to?.uid;
     },
     // Writes what `change` makes of the pull requests and the state of a task. Somebody else may write at the same moment, so
     // it builds on the revision it has read and starts again when there is a newer one. Nothing is written without a patch.

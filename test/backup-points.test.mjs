@@ -540,6 +540,29 @@ test("the synchronized folder alone restores every version after its conversatio
   assert.equal(new DatabaseSync(join(clean.tet, "tasks/tasks.db")).prepare("SELECT title FROM issues").get().title, "Shelter");
 });
 
+// A merged home needs both IDs in a configuration that no backup holds. Without it the restored database is refused.
+test("a home merged with a work engine opens after a restore from the folder alone", async t => {
+  const w = world(t);
+  w.db.exec(`CREATE TABLE IF NOT EXISTS tet_owner (id INTEGER PRIMARY KEY CHECK(id=1), owner TEXT, home TEXT);
+    INSERT INTO tet_owner VALUES (1,'local:contact','contact');
+    CREATE TABLE tet_merged_engine(id INTEGER PRIMARY KEY CHECK(id=1), environmentId TEXT NOT NULL);
+    INSERT INTO tet_merged_engine VALUES (1,'engine')`);
+  await w.run();
+  w.sync();
+  const clean = rebuild(t, w), path = join(clean.tet, "config.json");
+  assert.equal(clean.status, 0, clean.stderr);
+  assert.match(clean.stdout, /^Environment ID for this home: engine$/m);
+  assert.equal(fs.statSync(path).mode & 0o077, 0);
+  const written = fs.readFileSync(path, "utf8"), config = JSON.parse(written);
+  const open = config => createHome(join(clean.tet, "tet.sqlite"), { ...config,
+    hosts: [{ environmentId: "engine", name: "Home", url: "http://127.0.0.1:1", auth: { type: "bearer", token: "x".repeat(32) } }] }, () => {});
+  assert.throws(() => open({ owner: "local:engine", homeEnvironmentId: "engine", tetOnly: false }), /another engine/);
+  await open(config).close();
+  // A retry keeps the settings the owner has added since.
+  assert.equal(clean.run().status, 0);
+  assert.equal(fs.readFileSync(path, "utf8"), written);
+});
+
 // Catches a point called complete because the host has it, and a cleanup that removes the last one OneDrive holds.
 test("a point counts for OneDrive only once all of it arrived, in whatever order, and the last whole one stays", async t => {
   const w = world(t);

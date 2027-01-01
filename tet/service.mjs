@@ -1013,6 +1013,16 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
     ({ id, name, description, archived, ...(kataProject && { project: kataProject }), ...(parentId && { space: lib.space(parentId).name }),
       ...(caretaker && !kataProject && !parentId && !archived && (({ mode, threads, reviews }) => ({ caretaker: mode, caretakerThreads: threads, reviewPullRequests: reviews }))(caretaker.read({ id }))) });
 
+  // Where an agent in a project starts: what it is about, its folder and the files the person marked as important.
+  function describeProject({ id, name, description, parentId, pinnedFiles = [] }) {
+    const kept = new Map(lib.items(parentId).filter(row => row.spaceId === parentId).map(row => [row.id, row]));
+    return { id, name, ...(description && { description }), statusDocument: { space: id, name: "status.md" },
+      ...(pinnedFiles.length && { importantFiles: pinnedFiles.map(itemId => {
+        const row = kept.get(itemId);
+        return row ? { space: parentId, itemId, name: row.name, revisionId: row.revisionId } : { space: id, itemId };
+      }) }) };
+  }
+
   async function listAgentSpaces(caller, { includeArchived = false }, signal, atWork, callerProject = null) {
     const rows = lib.spaces().filter(row => (includeArchived || !row.archived || row.id === caller.id) && agentSees(caller)(row));
     const projects = new Set(rows.filter(row => row.kataProject).map(row => row.id));
@@ -1130,7 +1140,13 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
     name = name?.trim();
     const row = query === null ? null : findAgentSpace(caller, query);
     const isProject = !!(row?.kataProject || row?.parentId);
-    if (moveTo !== undefined && !isProject) fail(400, "Only a project can move into a Space.");
+    if (row && moveTo !== undefined && !isProject) fail(400, "Only a project can move into a Space.");
+    if (!row && moveTo !== undefined) {
+      const parent = findAgentSpace(caller, moveTo, other => !other.kataProject && !other.parentId);
+      if (parent.archived) fail(409, "Restore that Space first.");
+      if (!name || archived || mode || threads || reviews) fail(400, "A new project needs a name and the Space that holds it.");
+      return describeSpace(await createProject(parent.id, { name, description }, signal));
+    }
     const parentId = moveTo === undefined ? undefined : findAgentSpace(caller, moveTo, other => !other.kataProject && !other.parentId).id;
     // A project may share its name with a Space, such as the project nostreka in the Space Nostreka.
     if (name && lib.spaces().some(other => other.id !== row?.id && !!(other.kataProject || other.parentId) === isProject && agentSees(caller)(other) &&
@@ -1478,8 +1494,10 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
         }
         const { scope, query, ids, cursor } = p;
         const { args } = parseCall("lookup_context", { scope, query, ids, cursor });
-        return lookupContext({ access, topics: spaceTopics, read: spaceDecisions.readTextFile,
+        const result = await lookupContext({ access, topics: spaceTopics, read: spaceDecisions.readTextFile,
           kata: assistant.kata, owner, embeddings }, args, signal);
+        const project = fromTet ? null : agentProject(p.environmentId, p.threadId, p.parentThreadId), state = project && access();
+        return state?.caller?.id === project?.parentId && project && !state.off ? { ...result, project: describeProject(project) } : result;
       }
       if (method === "agentDocumentSource") {
         if (s !== "personal") fail(403, "Space files bridge requires the Personal sync scope.");
@@ -2157,7 +2175,7 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
         }
         assistant.background.labelHelpers(assignments, visibleMatter);
         caretaker?.hide(assignments);
-        const history = lib.threads(ownerRequest ? OWNER : s);
+        const history = lib.threads(ownerRequest ? OWNER : s), active = lib.projectActivity();
         const files = lib.items(ownerRequest ? OWNER : s).map(row => {
           const { id, spaceId, name, createdAt, kind, revisionId } = row;
           return { id, spaceId, name, createdAt, kind, revisionId, ...catalogRef(row) };
@@ -2198,7 +2216,8 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
             ...(closed && { closed }), ...(accept && { accept }) }];
         };
         return changedParts({ owner, homeEnvironmentId: contactId, tetOnly: contactOnly, postCheckpoints: true, tetQuestions: true, continuationsFollow: true, fileRefVersion, fileSearchVersion: 1,
-          ...(deliveries && { fileDeliveryVersion: 1, savedChunkVersion: 1, fileCopiesVersion: 1 }), ...(projectsEnabled && { projectsVersion: 1 }), spaces, handoffs, assignments, history, files,
+          ...(deliveries && { fileDeliveryVersion: 1, savedChunkVersion: 1, fileCopiesVersion: 1 }), ...(projectsEnabled && { projectsVersion: 1, projectHomeVersion: 1 }),
+          spaces: spaces.map(row => row.parentId && active.has(row.id) ? { ...row, activityAt: active.get(row.id) } : row), handoffs, assignments, history, files,
           defaultStorageHostId: lib.spaceFiles?.getDefaultBinding().storageHostId,
           canManageStorage: ownerRequest, guidanceSync: ownerRequest && work.syncOptions()
             ? { ...work.syncOptions(), synced: assistant.hostSyncs() } : undefined,

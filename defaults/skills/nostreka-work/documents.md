@@ -62,6 +62,13 @@ updates and dated corrections out of living documents.
 
 - **Decisions.** `decisions.md` holds what the person has confirmed, as
   described [below](#decisions).
+- **Current state.** `status.md` is optional. Its first paragraph says where
+  the project stands and what comes next, and the person sees it with its date
+  on the project's page. When the person works in a project over time, keep it
+  current after a step that changes the state, with links to the documents or
+  conversations it rests on. State only what those sources show. Don't create
+  it for a single question, and leave out the person's own to-dos unless they
+  ask.
 - **Research.** Update the relevant topic document when a durable record
   is in scope. Cite primary sources and link the document from the
   requesting ticket when authorized.

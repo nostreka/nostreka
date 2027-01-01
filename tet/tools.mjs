@@ -132,7 +132,7 @@ const actions = {
       reviewPullRequests: z.boolean().optional().describe("Whether a fresh agent reviews the pull requests that agents hand over in this Space, whatever the caretaker's mode. Only when the person asks.") }, true),
   collect_into_project: tool("Gather earlier conversations and files about one subject into a project when the person asks for it. First find them with threads, search_history and search_documents, with several words for the subject and its parts. Names, messages and dates are enough: never wait for the text of scans. Then propose them once. The home checks access, counts them and shows the person one card with groups, sources, uncertain items and who can see the project. The card says all of it, so add at most one sentence and don't list the items again. Nothing changes before they confirm there or answer you in a later message. Then apply it. Linking copies, moves and deletes nothing. Items in other Spaces stay out, and so does this conversation itself, but you can pass its files. undo takes back what this collection linked and leaves what changed since. Report the counts that came back, also what failed and why.",
     { action: z.enum(["propose", "apply", "undo", "dismiss", "read"]),
-      id: key.optional().describe("The collection, for every action except propose."),
+      id: key.optional().describe("The collection, for every action except propose. read without it lists the latest ones."),
       keys: z.array(key).min(1).max(400).optional().describe("Only these items of the collection, for apply or undo. Without it apply takes everything except the uncertain ones, and undo takes back all."),
       project: z.string().trim().min(1).max(160).optional().describe("propose: name or ID of the project. A name that does not exist yet creates it once the person confirms."),
       space: key.optional().describe("propose: the Space that holds the project, when it is not this one."),
@@ -202,7 +202,7 @@ export function parseCall(name, input) {
   }
   if (name === "move_to_space" && args.thread && args.item) fail(400, "Move either a thread or a saved item.");
   if (name === "start_matter" && args.threadOnly && (args.consultation || args.entrusted)) fail(400, "A separate chat cannot be a consultation.");
-  if (name === "collect_into_project" && (args.action === "propose" ? !args.project || !args.note || !args.groups || args.id || args.keys : !args.id || args.groups)) {
+  if (name === "collect_into_project" && (args.action === "propose" ? !args.project || !args.note || !args.groups || args.id || args.keys : (!args.id && args.action !== "read") || args.groups)) {
     fail(400, "To propose, give project, note and groups. For anything else give the id.");
   }
   if (name === "standing_rules" && args.action === "remove" && !(args.integration && args.recipient)) {

@@ -317,7 +317,13 @@ export function createProjectCollections(db, { lib, readers, storage, contact, c
     return { mayOffer: !done, earlierOffers: earlier };
   }
 
-  return { propose, apply, undo, dismiss, offer, read: id => view(load(id)), messageOf: id => load(id).messageId,
+  // For a later conversation, when the ID is no longer at hand.
+  const recent = reader => sql.all`SELECT id FROM tet_collections WHERE spaceId=${reader} ORDER BY createdAt DESC, rowid DESC LIMIT 10`.map(({ id }) => {
+    const { state, createdAt, project, groups } = view(load(id));
+    return { id, state, createdAt, project: project.name, linked: groups.flatMap(group => group.entries).filter(entry => entry.state === "added").length };
+  });
+
+  return { recent, propose, apply, undo, dismiss, offer, read: id => view(load(id)), messageOf: id => load(id).messageId,
     // Which cards changed, so that another device reads them again.
     revisions: () => Object.fromEntries(sql.all`SELECT id, revision FROM tet_collections ORDER BY createdAt DESC LIMIT ${KEPT}`.map(row => [row.id, row.revision])) };
 }

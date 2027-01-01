@@ -1682,6 +1682,7 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
       const { id, action, keys } = p;
       if (method === "agentCollect") {
         if (action === "offer") return collections.offer(p.topic);
+        if (action === "read" && id === undefined) return { collections: collections.recent(s) };
         if (action === "propose") return collections.propose(space, p, p.messageId, signal);
         if (action === "apply" && collections.messageOf(id) === p.messageId) fail(409, "The person has not seen this review yet. End your turn and wait for their answer.");
       }

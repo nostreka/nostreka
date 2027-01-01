@@ -80,6 +80,7 @@ test("conversations and files about a shelter become a project after one review,
   // Nothing was copied or moved out of its Space.
   assert.deepEqual([lib.spaceOf(thread("offers")), lib.versions("personal", files.sketch.itemId)[0].spaceId, lib.items(project, project).length], ["personal", "personal", 0]);
 
+  assert.deepEqual(collections.recent("personal").map(row => [row.id, row.project, row.linked]), [[review.id, "Wiata", 4]]);
   const undone = await collections.undo(review.id, undefined, signal);
   assert.equal(undone.state, "undone");
   assert.deepEqual([lib.projectOf(thread("offers")), lib.projectOf(thread("photos")), lib.space(project).archived, lib.unplaced(thread("offers"))], [null, null, true, true]);

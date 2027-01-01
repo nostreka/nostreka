@@ -6,15 +6,16 @@ import { request, run, t } from "./ui.js";
 
 const talks = n => plural(n, ["conversation", "conversations"], ["rozmowa", "rozmowy", "rozmów"]);
 const items = n => plural(n, ["item", "items"], ["element", "elementy", "elementów"]);
-const open = ["proposed", "failed"];
+// What Tet can no longer reach has no title and cannot go in.
+const open = row => row.title !== undefined && ["proposed", "failed"].includes(row.state);
 const entriesOf = view => view.groups.flatMap(group => group.entries);
 // What a person would expect to go in: everything Tet was sure of.
-export const suggested = view => view.state === "proposed" ? entriesOf(view).filter(row => !row.uncertain).map(row => row.key) : [];
+export const suggested = view => view.state === "proposed" ? entriesOf(view).filter(row => open(row) && !row.uncertain).map(row => row.key) : [];
 
 export function tally(rows) {
   const threads = rows.filter(row => row.kind === "thread"), files = rows.filter(row => row.kind === "file").length;
   const along = threads.reduce((sum, row) => sum + (row.files ?? 0), 0);
-  return [threads.length && talks(threads.length) + (along ? t(` with ${filesCount(along)}`, ` (w nich ${filesCount(along)})`) : ""), files && filesCount(files)].filter(Boolean).join(", ");
+  return [threads.length && talks(threads.length) + (along ? t(` with ${filesCount(along)}`, ` (${threads.length === 1 ? "w niej" : "w nich"} ${filesCount(along)})`) : ""), files && filesCount(files)].filter(Boolean).join(", ");
 }
 
 const reasons = {
@@ -30,11 +31,11 @@ const marks = { added: ["In the project", "W projekcie"], present: ["Was already
 function Entry({ row, chosen, choose, locked, takeBack }) {
   const title = row.title === undefined ? t("No longer available", "Już niedostępne") : row.title || t("Untitled", "Bez tytułu");
   const about = [row.kind === "thread" ? t("Conversation", "Rozmowa") + (row.files ? " · " + filesCount(row.files) : "") : t("File", "Plik"),
-    row.source && t("from ", "z: ") + row.source, row.inProject && open.includes(row.state) && t("now in the project ", "teraz w projekcie ") + row.inProject,
+    row.source && t("from ", "z: ") + row.source, row.inProject && open(row) && t("now in the project ", "teraz w projekcie ") + row.inProject,
     marks[row.state] && t(...marks[row.state]), reason(row)].filter(Boolean).join(" · ");
   const text = <span className="grow"><span dir="auto">{title}</span><small>{about}</small></span>;
   return <li>
-    {open.includes(row.state) && choose ?
+    {open(row) && choose ?
       <label className="row"><input type="checkbox" checked={chosen.has(row.key)} disabled={locked} onChange={e => choose([row.key], e.target.checked)} />{text}</label> :
       <div className="row">{text}{row.state === "added" && takeBack &&
         <button className="accent" disabled={locked} aria-label={t("Take out of the project: ", "Wyjmij z projektu: ") + title}
@@ -43,7 +44,7 @@ function Entry({ row, chosen, choose, locked, takeBack }) {
 }
 
 function Group({ group, chosen, choose, locked, takeBack, unfolded }) {
-  const box = useRef(null), free = group.entries.filter(row => open.includes(row.state)).map(row => row.key);
+  const box = useRef(null), free = group.entries.filter(row => open(row)).map(row => row.key);
   const picked = free.filter(key => chosen.has(key)).length, unsure = group.entries.every(row => row.uncertain);
   useEffect(() => { if (box.current) box.current.indeterminate = picked > 0 && picked < free.length; });
   return <section className="collection-group">
@@ -98,7 +99,7 @@ export function CollectionCard({ id, text, revision, disabled, status }) {
   const split = text.indexOf("\n"), name = view?.project.name ?? (split < 0 ? text : text.slice(0, split));
   const note = view?.note ?? (split < 0 ? "" : text.slice(split + 1));
   const rows = view ? entriesOf(view) : [], locked = disabled || busy;
-  const picked = rows.filter(row => open.includes(row.state) && chosen.has(row.key)), of = state => rows.filter(row => row.state === state);
+  const picked = rows.filter(row => open(row) && chosen.has(row.key)), of = state => rows.filter(row => row.state === state);
   const proposed = view?.state === "proposed", done = view?.state === "done", closed = ["dismissed", "replaced"].includes(view?.state);
   const label = view && { proposed: t("Waiting for you", "Czeka na Ciebie"), done: t("Gathered", "Zebrane"), undone: t("Taken back", "Cofnięte"),
     dismissed: t("Declined", "Odrzucone"), replaced: t("A newer review is below", "Nowsza wersja jest niżej") }[view.state];

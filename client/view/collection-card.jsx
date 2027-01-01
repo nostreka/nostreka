@@ -6,15 +6,20 @@ import { request, run, t } from "./ui.js";
 
 const talks = n => plural(n, ["conversation", "conversations"], ["rozmowa", "rozmowy", "rozmów"]);
 const items = n => plural(n, ["item", "items"], ["element", "elementy", "elementów"]);
-const open = ["proposed", "failed"];
+// What Tet can no longer reach has no title and cannot go in.
+const open = row => row.title !== undefined && ["proposed", "failed"].includes(row.state);
 const entriesOf = view => view.groups.flatMap(group => group.entries);
 // What a person would expect to go in: everything Tet was sure of.
-export const suggested = view => view.state === "proposed" ? entriesOf(view).filter(row => !row.uncertain).map(row => row.key) : [];
+export const suggested = view => view.state === "proposed" ? entriesOf(view).filter(row => open(row) && !row.uncertain).map(row => row.key) : [];
+
+// A project made for a review in which everything failed is still there to take back.
+export const canUndo = view => view.state === "done" &&
+  (entriesOf(view).some(row => row.state === "added") || (view.project.isNew && !!view.project.id && !view.project.archived));
 
 export function tally(rows) {
   const threads = rows.filter(row => row.kind === "thread"), files = rows.filter(row => row.kind === "file").length;
   const along = threads.reduce((sum, row) => sum + (row.files ?? 0), 0);
-  return [threads.length && talks(threads.length) + (along ? t(` with ${filesCount(along)}`, ` (w nich ${filesCount(along)})`) : ""), files && filesCount(files)].filter(Boolean).join(", ");
+  return [threads.length && talks(threads.length) + (along ? t(` with ${filesCount(along)}`, ` (${threads.length === 1 ? "w niej" : "w nich"} ${filesCount(along)})`) : ""), files && filesCount(files)].filter(Boolean).join(", ");
 }
 
 const reasons = {
@@ -30,11 +35,11 @@ const marks = { added: ["In the project", "W projekcie"], present: ["Was already
 function Entry({ row, chosen, choose, locked, takeBack }) {
   const title = row.title === undefined ? t("No longer available", "Już niedostępne") : row.title || t("Untitled", "Bez tytułu");
   const about = [row.kind === "thread" ? t("Conversation", "Rozmowa") + (row.files ? " · " + filesCount(row.files) : "") : t("File", "Plik"),
-    row.source && t("from ", "z: ") + row.source, row.inProject && open.includes(row.state) && t("now in the project ", "teraz w projekcie ") + row.inProject,
+    row.source && t("from ", "z: ") + row.source, row.inProject && open(row) && t("now in the project ", "teraz w projekcie ") + row.inProject,
     marks[row.state] && t(...marks[row.state]), reason(row)].filter(Boolean).join(" · ");
   const text = <span className="grow"><span dir="auto">{title}</span><small>{about}</small></span>;
   return <li>
-    {open.includes(row.state) && choose ?
+    {open(row) && choose ?
       <label className="row"><input type="checkbox" checked={chosen.has(row.key)} disabled={locked} onChange={e => choose([row.key], e.target.checked)} />{text}</label> :
       <div className="row">{text}{row.state === "added" && takeBack &&
         <button className="accent" disabled={locked} aria-label={t("Take out of the project: ", "Wyjmij z projektu: ") + title}
@@ -43,7 +48,7 @@ function Entry({ row, chosen, choose, locked, takeBack }) {
 }
 
 function Group({ group, chosen, choose, locked, takeBack, unfolded }) {
-  const box = useRef(null), free = group.entries.filter(row => open.includes(row.state)).map(row => row.key);
+  const box = useRef(null), free = group.entries.filter(row => open(row)).map(row => row.key);
   const picked = free.filter(key => chosen.has(key)).length, unsure = group.entries.every(row => row.uncertain);
   useEffect(() => { if (box.current) box.current.indeterminate = picked > 0 && picked < free.length; });
   return <section className="collection-group">
@@ -89,7 +94,14 @@ export function CollectionCard({ id, text, revision, disabled, status }) {
       setFailed(false);
     } catch (error) { if (error.name !== "AbortError") setFailed(true); }
   }
-  useEffect(() => { if (!disabled && (!held.current || (revision && held.current.revision < revision))) void load(); }, [id, revision, disabled]);
+  useEffect(() => {
+    if (disabled) return;
+    if (!held.current || (revision && held.current.revision < revision)) void load();
+    // What Tet may reach can change without a new revision, so coming back to the window reads the card again.
+    const back = () => void load();
+    addEventListener("focus", back);
+    return () => removeEventListener("focus", back);
+  }, [id, revision, disabled]);
   async function act(action, keys) {
     setBusy(true);
     try { show(await request("collection", { id, action, ...(keys && { keys }) })); } finally { setBusy(false); }
@@ -98,7 +110,7 @@ export function CollectionCard({ id, text, revision, disabled, status }) {
   const split = text.indexOf("\n"), name = view?.project.name ?? (split < 0 ? text : text.slice(0, split));
   const note = view?.note ?? (split < 0 ? "" : text.slice(split + 1));
   const rows = view ? entriesOf(view) : [], locked = disabled || busy;
-  const picked = rows.filter(row => open.includes(row.state) && chosen.has(row.key)), of = state => rows.filter(row => row.state === state);
+  const picked = rows.filter(row => open(row) && chosen.has(row.key)), of = state => rows.filter(row => row.state === state);
   const proposed = view?.state === "proposed", done = view?.state === "done", closed = ["dismissed", "replaced"].includes(view?.state);
   const label = view && { proposed: t("Waiting for you", "Czeka na Ciebie"), done: t("Gathered", "Zebrane"), undone: t("Taken back", "Cofnięte"),
     dismissed: t("Declined", "Odrzucone"), replaced: t("A newer review is below", "Nowsza wersja jest niżej") }[view.state];
@@ -111,7 +123,8 @@ export function CollectionCard({ id, text, revision, disabled, status }) {
       <button className="accent" onClick={e => run(e.currentTarget, load)}>{t("Retry", "Spróbuj ponownie")}</button></div>}
     {done && <p>{of("added").length ? t("In the project now: ", "W projekcie są teraz: ") + tally(of("added")) + "." : t("Nothing was added.", "Nic nie zostało dodane.")}
       {of("failed").length > 0 && " " + t(`Didn’t go in: ${items(of("failed").length)}.`, `Nie weszło: ${items(of("failed").length)}.`)}</p>}
-    {view?.state === "undone" && <p>{t(`Taken back: ${items(of("undone").length)}.`, `Cofnięto: ${items(of("undone").length)}.`)}
+    {view?.state === "undone" && <p>{of("undone").length > 0 ? t(`Taken back: ${items(of("undone").length)}.`, `Cofnięto: ${items(of("undone").length)}.`) :
+      !of("kept").length && t("Nothing was added.", "Nic nie zostało dodane.")}
       {of("kept").length > 0 && " " + t(`Left as they are because they changed since: ${items(of("kept").length)}.`, `Zostało, bo zmieniło się w międzyczasie: ${items(of("kept").length)}.`)}
       {view.project.archived && view.project.isNew && " " + t("The empty project is in the archive.", "Pusty projekt jest w archiwum.")}</p>}
     {view && !closed && view.groups.map((group, index) => <Group key={index} {...{ group, chosen, locked }} unfolded={rows.length <= 6}
@@ -129,7 +142,7 @@ export function CollectionCard({ id, text, revision, disabled, status }) {
     {done && <div className="row wrap">
       {view.project.id && <button className="secondary" disabled={disabled} onClick={e => run(e.currentTarget, () => request("openSpace", { spaceId: view.project.id }))}>{t("Open project", "Otwórz projekt")}</button>}
       {picked.length > 0 && <button className="accent" disabled={locked} onClick={e => run(e.currentTarget, () => act("apply", picked.map(row => row.key)))}>{t("Add ", "Dodaj ") + items(picked.length)}</button>}
-      {of("added").length > 0 && <button className="accent" disabled={locked} onClick={e => run(e.currentTarget, () => act("undo"))}>{t("Undo", "Cofnij")}</button>}
+      {canUndo(view) && <button className="accent" disabled={locked} onClick={e => run(e.currentTarget, () => act("undo"))}>{t("Undo", "Cofnij")}</button>}
     </div>}
     {status}
   </section>;

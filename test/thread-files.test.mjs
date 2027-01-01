@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { once } from "node:events";
 import fs from "node:fs";
 import { createServer } from "node:http";
-import { registerHooks } from "node:module";
+import { createRequire, registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -218,6 +218,43 @@ test("Seszat hands over an attachment before deleting it and learns which ones t
   assert.deepEqual(await (await ask("")).json(), { removed: ["talk-1-pdf"] });
   assert.equal((await ask("", { method: "PUT", body: "x" })).status, 405);
   assert.equal(createHash("sha256").update("photo").digest("hex"), fs.readdirSync(join(w.dir, "Library/files"))[0]);
+});
+
+test("OCR is identified in the search, Tet and agent reads and disappears with the original", async t => {
+  const { createCanvas } = createRequire(new URL("../build/seszat/tet/", import.meta.url))("@napi-rs/canvas");
+  const w = await world(t, "laptop", { documentSearch: true });
+  const image = createCanvas(1200, 240), ctx = image.getContext("2d");
+  ctx.fillStyle = "white";
+  ctx.fillRect(0, 0, image.width, image.height);
+  ctx.fillStyle = "black";
+  ctx.font = "52px sans-serif";
+  ctx.fillText("Termin rozprawy 15.03.2027", 45, 122);
+  const bytes = image.toBuffer("image/png");
+  const { fileRef } = await w.deliver("scan", "talk", bytes, { name: "scan.png", mime: "image/png" });
+  const find = space => w.call("fileSearch", { query: "rozprawy", everywhere: true }, space);
+  const result = await until(async () => { const page = await find(); return !page.content.pending && page; });
+  assert.equal(result.content.ocrPages, 1);
+  const [item] = result.items;
+  assert.equal(item.revisionId, fileRef.revisionId);
+  assert.deepEqual([item.match.page, item.match.ocr], [1, "uncertain"]);
+  const address = { space: item.spaceId, collection: item.collection, itemId: item.itemId, revisionId: item.revisionId };
+  const backend = createAgentFilesBackend({ callHome: (method, params, signal) =>
+    w.home.call(method, "personal", { ...params, environmentId: "laptop" }, signal ?? t.signal, true) });
+  const input = { ...address, ctx: { threadId: "other" }, signal: t.signal };
+  assert.equal((await backend.readDocument(input)).base64, bytes.toString("base64"));
+  const read = await backend.readDocument({ ...input, from: item.match.from });
+  assert.match(read.text, /\[page 1, OCR uncertain\]\s+Termin rozprawy/);
+  assert.match(read.note, /legal deadline/);
+  const tet = { ...address, name: item.name, from: item.match.from };
+  assert.equal((await w.call("agentReadFoundDocument", tet)).text, read.text);
+  const hidden = await w.call("createSpace", { name: "Alone" });
+  await w.call("editSpace", { ...hidden, seesOthers: false }, hidden.id);
+  assert.deepEqual((await find(hidden.id)).content, { files: 0, searched: 0 });
+  await assert.rejects(w.call("agentReadFoundDocument", tet, hidden.id), error => [403, 404].includes(error.status));
+  await w.call("deleteFile", { id: item.itemId, revisionId: item.revisionId });
+  assert.deepEqual((await find()).items, []);
+  await assert.rejects(w.call("agentReadFoundDocument", tet), { status: 404 });
+  await assert.rejects(backend.readDocument(input));
 });
 
 test("people, agents and Tet find a quotation and read its page, and another Space learns nothing", async t => {

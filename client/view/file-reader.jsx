@@ -6,6 +6,7 @@ import { ChevronLeft, MoreHorizontal, SquareArrowOutUpRight, X } from "lucide-re
 import { fileKey, Preview } from "./artifacts.jsx";
 import { Tool } from "./controls.jsx";
 import { htmlPreview } from "./document.jsx";
+import { readPreview } from "./file-passage.js";
 import { reason } from "./file-finder.js";
 import { date, request, t } from "./ui.js";
 
@@ -29,9 +30,10 @@ const types = { md: "text/markdown", markdown: "text/markdown", html: "text/html
   css: "text/plain", log: "text/plain", yaml: "text/plain", yml: "text/plain", toml: "text/plain", ics: "text/plain", eml: "text/plain" };
 const mimeOf = name => types[/\.(\w+)$/.exec(name)?.[1].toLowerCase()] ?? "application/octet-stream";
 
-async function readFolderFile({ kind, spaceId, path, entry }, revisionId) {
+async function readFolderFile(source, passage) {
+  const { kind, path, entry } = source;
   if (entry?.dataless || entry?.size > maxPreview) return { separate: true };
-  const data = await (kind === "project" ? request("projectDocuments", { project: spaceId, name: path }) : request("spaceFilesRead", { path, revisionId }));
+  const data = await readPreview(request, source, passage);
   const file = { name: path, mime: entry?.mime && !plain.test(entry.mime) ? entry.mime : mimeOf(path) };
   if (data.text === undefined) return { ...file, base64: data.base64 };
   const text = file.mime === "text/html" && kind === "folder" ? await htmlPreview(data.text, path) : data.text;
@@ -42,12 +44,13 @@ function Reader({ file, copy, version, passage, change, close, openPage, more, s
   const saved = file.kind === "saved";
   const mime = file.entry?.mime;
   const files = saved ? savedVersions(file) : [{ name: file.name, mime: mime && !plain.test(mime) ? mime : mimeOf(file.name),
-    ref: { source: "space", threadId: file.spaceId, messageId: file.revisionId, fileId: file.path } }];
+    ref: { source: "space", threadId: file.spaceId, messageId: passage?.ocr ? passage.revisionId : file.revisionId, fileId: file.path } }];
   const shown = files.find(row => row.ref.messageId === version) ?? files.find(row => row.ref.messageId === file.revisionId) ?? files[0];
-  return <Preview file={shown} files={files} readOnly links={links} inFiles
+  // A preview opened by name may already hold newer bytes than the search result.
+  return <Preview key={passage?.ocr ? passage.revisionId : undefined} file={shown} files={files} readOnly links={links} inFiles
     position={passage} passage={passage && reason({ kind: "content", text: passage.quote, ...passage })}
     change={key => change(files.find(row => fileKey(row.ref) === key).ref.messageId)} close={close} separate={null}
-    load={saved ? row => request("previewSaved", { id: row.ref.threadId, versionId: row.ref.messageId }) : () => readFolderFile(file, passage?.ocr ? passage.revisionId : undefined)}
+    load={saved ? row => request("previewSaved", { id: row.ref.threadId, versionId: row.ref.messageId }) : () => readFolderFile(file, passage)}
     save={saved ? undefined : save}
     about={copy && <><span>{copy.label}</span>{copy.original && <button className="accent" onClick={copy.original}>{t("Show the original", "Pokaż oryginał")}</button>}</>}
     before={<button className="tool reader-close" aria-label={t("Close preview", "Zamknij podgląd")} title={t("Close preview", "Zamknij podgląd")} onClick={close}>

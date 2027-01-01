@@ -7,6 +7,17 @@ export function passageOf({ hit }, query) {
   if (kind === "content") return { revisionId: hit.revisionId, page, section, quote: text, query, ...(ocr && { ocr }) };
 }
 
+// A project file can change between finding a scan and opening it from the parent Space.
+export async function readPreview(request, { kind, spaceId, path }, passage) {
+  const revisionId = passage?.ocr ? passage.revisionId : undefined;
+  const missing = () => Object.assign(new Error("Scan revision unavailable"), { status: 410 });
+  if (passage?.ocr && !revisionId) throw missing();
+  const data = kind === "project" ? await request("projectDocuments", { project: spaceId, name: path, revisionId }) :
+    await request("spaceFilesRead", { path, revisionId });
+  if (revisionId && data.revisionId !== revisionId) throw missing();
+  return data;
+}
+
 // The search reads a document without its layout, so the quotation is found again without any white space.
 const squeeze = text => text.normalize("NFKC").replace(/[\u00AD\s]+/g, "").toLowerCase();
 

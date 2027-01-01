@@ -47,6 +47,16 @@ test("the schedule editor can turn background runs on and off without changing t
   }
 });
 
+test("opening the last background run does not bind the next one to it", async () => {
+  const target = host([{ ...hook, threadMode: "new_thread", threadId: null, background: true, lastRunThreadId: "last" }]);
+  target.config = { environment: { capabilities: { scheduledTaskBackground: true } } };
+  const [task] = (await scheduledTasks(target, { op: "list" })).tasks;
+  assert.equal(task.lastRunThreadId, "last");
+  assert.equal(task.threadId, null);
+  await scheduledTasks(target, { op: "edit", id: task.id, title: "Next" });
+  assert.equal(target.calls.at(-1)[1].threadId, undefined);
+});
+
 // On a shared computer the engine lists everyone's tasks. A guest must not read or change another person's.
 test("a person on a shared computer only reaches their own tasks", async () => {
   const guest = { subject: "guest", expiresAt: new Date(Date.now() + 60_000).toISOString() };

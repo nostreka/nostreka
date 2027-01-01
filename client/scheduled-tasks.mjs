@@ -8,7 +8,7 @@ const deliveryLimit = 10;
 // A webhook's address starts agents. It stays on the host with its signature settings.
 function row({ id, title, prompt, enabled, schedule, threadId, nextRunAt, lastRunAt, lastRunError, blockedByPolicy, ...task }, supportsBackground) {
   return { id, title, prompt, enabled, ...(supportsBackground && { background: task.background === true }),
-    threadId, nextRunAt, lastRunAt, lastRunError, blockedByPolicy,
+    threadId, ...(task.lastRunThreadId && { lastRunThreadId: task.lastRunThreadId }), nextRunAt, lastRunAt, lastRunError, blockedByPolicy,
     schedule: schedule.type === "webhook" ? { type: "webhook" } : schedule,
     status: reportedScheduledRunStatus(task) };
 }

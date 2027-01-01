@@ -167,6 +167,7 @@ export function scheduledTasks(root, { computers, call, threadTitle, openThread,
 
   function details(task) {
     const { threadId, host, schedule } = task;
+    const target = threadId || task.lastRunThreadId;
     const thread = threadId && (threadTitle(host.environmentId, threadId) || t("Untitled", "Bez tytułu"));
     return [
       el("div", "scheduled-prompt", task.prompt),
@@ -175,7 +176,7 @@ export function scheduledTasks(root, { computers, call, threadTitle, openThread,
         t("Starts a new thread for each run.", "Każde uruchomienie zaczyna nowy wątek.")),
       schedule.type === "webhook" && deliveries(task),
       row(
-        threadId && button(task, t("Open thread", "Otwórz wątek"), () => openThread(host.environmentId, threadId)),
+        target && button(task, threadId ? t("Open thread", "Otwórz wątek") : t("Open last thread", "Otwórz ostatni wątek"), () => openThread(host.environmentId, target)),
         schedule.type !== "webhook" && button(task, t("Run now", "Uruchom teraz"), () => change(task, "run")),
         button(task, t("Edit", "Edytuj"), () => { editing = task.key; draw(true); }),
         button(task, t("Delete", "Usuń"), async () => {

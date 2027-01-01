@@ -53,6 +53,7 @@ const tools = {
     { id, flagged: z.boolean().optional(), seen: z.boolean().optional() }],
 };
 const ATTACHMENT_LIMIT = 25 * 1024 * 1024;
+const attachmentName = part => part.name || "attachment";
 const attachmentInput = { id, blobId: z.string().min(1).max(500), name: z.string().min(1), projectId: z.string().min(1).max(255) };
 
 // attachment(source, id, matches) downloads the one attachment of a message that matches.
@@ -65,7 +66,7 @@ function register(tool, ctx, handlers, attachment) {
     "Copy id, blobId and name from read_mail. Use \"attachment\" when the name is null.", attachmentInput,
   async (source, { id, blobId, name }) => {
     const { type, bytes } = await attachment(source, id,
-      item => item.blobId === blobId && (item.name || "attachment") === name);
+      item => item.blobId === blobId && attachmentName(item) === name);
     return ctx.saveMailAttachment({ id, blobId, name, type, bytes });
   });
 }
@@ -180,7 +181,7 @@ function read(email, ctx) {
   if (!email) return { message: null, withheld: 0 };
   const data = message(email, true);
   if (ctx.savedAttachment) for (const part of data.attachments) {
-    const saved = ctx.savedAttachment(email.id, part.blobId);
+    const saved = ctx.savedAttachment(email.id, part.blobId, attachmentName(part));
     if (saved) part.fileRef = saved;
   }
   if (ctx.card && data.draftVersion && !data.withheld?.includes("incomplete message")) {

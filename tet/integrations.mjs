@@ -709,15 +709,17 @@ export function createIntegrations(config = [], { db, builtins = registry, now =
   // account or Space must stop a transfer even after the mail server has sent its last byte.
   function attachmentCall(bank, spaceId, tool, json) {
     if (!mailFiles || bank.kind !== "mail") return deps;
-    if (tool === "read_mail") return { ...deps, savedAttachment(id, blobId) {
+    // JMAP can reuse a blob ID for differently named parts in one message.
+    const revision = revisionOf(bank);
+    const source = (id, blobId, name) => hex([bank.id, revision, id, blobId, name]);
+    if (tool === "read_mail") return { ...deps, savedAttachment(id, blobId, name) {
       const current = stillCurrent(bank, deps);
-      if (serves(current, spaceId)) return mailFiles.saved(spaceId, hex([bank.id, revisionOf(bank), id, blobId]));
+      if (serves(current, spaceId)) return mailFiles.saved(spaceId, source(id, blobId, name));
     } };
     if (tool !== "save_mail_attachment") return deps;
     const { projectId, name, id, blobId, ...extra } = JSON.parse(json);
     if (Object.keys(extra).length || ![projectId, name, id, blobId].every(value => typeof value === "string" && value.trim()))
       fail(400, "Choose one attachment from read_mail and a project in this Space.");
-    const revision = revisionOf(bank);
     function check() {
       const current = stillCurrent(bank, deps);
       if (!serves(current, spaceId) || revisionOf(current) !== revision) fail(403, "Mail access changed.");
@@ -727,7 +729,7 @@ export function createIntegrations(config = [], { db, builtins = registry, now =
     }
     const projectName = check().name;
     return { ...deps, projectName, saveAttachment(file, signal) {
-      return mailFiles.save({ ...file, spaceId, projectId, source: hex([bank.id, revision, id, blobId]),
+      return mailFiles.save({ ...file, spaceId, projectId, source: source(id, blobId, name),
         check() { signal.throwIfAborted(); check(); } });
     } };
   }

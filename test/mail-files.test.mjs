@@ -11,7 +11,7 @@ import { createCatalog } from "../build/seszat/tet/catalog.mjs";
 import { createLibrary } from "../build/seszat/tet/library.mjs";
 import { describeAction } from "../client/view/integration.js";
 
-function fixture(t, tools = {}) {
+function fixture(t, tools = {}, sharedBlob = false) {
   const dir = fs.mkdtempSync(join(tmpdir(), "mail-files-"));
   fs.mkdirSync(join(dir, "library"));
   const db = new DatabaseSync(":memory:");
@@ -44,7 +44,7 @@ function fixture(t, tools = {}) {
     assert.equal(method, "Email/get");
     assert.deepEqual(args.ids, ["msg"]);
     const list = [{ id: "msg", subject: "Private subject", preview: "https://example.org/other",
-      attachments: [{ blobId: "other", name: "other.pdf", size: 12 },
+      attachments: [{ blobId: sharedBlob ? "chosen" : "other", name: "other.pdf", size: sharedBlob ? bytes.length : 12 },
         { blobId: "chosen", name: "quote.pdf", type: "application/pdf", size: bytes.length }] }];
     return Response.json({ methodResponses: [[method, { accountId: "account", list }, tag]] });
   } });
@@ -85,6 +85,28 @@ test("mail approval saves one independent version in Files, its project and Tet,
   assert.equal(file.versions.length, 1);
   assert.doesNotMatch(JSON.stringify(files), /Private subject|example.org|other.pdf/);
   assert.deepEqual(Buffer.from((await catalog.document("personal", file.id, file.revisionId)).base64, "base64"), bytes);
+});
+
+test("JMAP parts with the same bytes and different names keep separate copies and links", async t => {
+  const { home, lib, catalog, pick, propose } = fixture(t, {}, true);
+  const second = { ...pick, name: "other.pdf", projectId: lib.createProject({ name: "Other" }).id };
+  const read = async () => (await home.read("personal", "inbox", "read_mail", { id: pick.id })).structuredContent.message.attachments;
+  async function save(args) {
+    assert.equal((await home.resolve((await propose(args)).actionId, true)).status, "done");
+  }
+  await save(pick);
+  const [unselected, first] = await read();
+  assert.equal(unselected.fileRef, undefined);
+  assert.deepEqual(lib.projectItems(pick.projectId), [first.fileRef.itemId]);
+  await save(second);
+  await save(pick);
+  const [other, repeated] = await read();
+  assert.deepEqual(repeated.fileRef, first.fileRef);
+  assert.notEqual(other.fileRef.itemId, first.fileRef.itemId);
+  assert.deepEqual(lib.projectItems(second.projectId), [other.fileRef.itemId]);
+  assert.deepEqual(lib.projectItems(pick.projectId), [first.fileRef.itemId]);
+  assert.deepEqual(catalog.library("personal").map(file => file.title).sort(), ["other.pdf", "quote.pdf"]);
+  assert.equal(lib.item("personal", other.fileRef.itemId).name, second.name);
 });
 
 test("a stale card, a different Space and disabled mail reads cannot authorize a copy", async t => {

@@ -1319,6 +1319,9 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
         const emoji = args.emoji?.trim().match(/^\p{RGI_Emoji}$/v)?.[0];
         const idea = args.idea && matters.ideas.read(s, args.idea);
         if (args.idea && !idea) fail(404, "Suggestion unavailable here.");
+        const projectId = args.project && lib.spaces().find(row => row.parentId === s && !row.archived &&
+          (row.id === args.project || row.name.toLowerCase() === args.project.toLowerCase()))?.id;
+        if (args.project && !projectId) fail(404, "No such project in this Space. Check list_spaces.");
         // Settle the model first, so that a refusal leaves no matter behind. A repeat after a lost answer finds the helper
         // that was started then, on the model of then, whatever is available by now.
         const earlier = matters.launched(commandId);
@@ -1336,7 +1339,7 @@ export function createAssistant(db, { home, hosts, readers = hosts, lib, helpers
           (language && !consultation ? " Write your reports for the person in " + (language === "pl" ? "Polish" : "English") + "." : "") + "\n" + brief;
         const launched = await matters.launch(s, ref, { commandId, environmentId, title, emoji, brief, language, tell, consultation, delegated: !threadOnly, ...(model && { model }), ...(idea && { idea: idea.id }),
           ...(entrusted && { entrusted }), tetRunId: turns.get(ref.messageId)?.runId },
-          signal, onReserved => call("startWork", s, { targetEnvironmentId: environmentId, text, files, commandId, consultation,
+          signal, onReserved => call("startWork", s, { targetEnvironmentId: environmentId, text, files, commandId, consultation, ...(projectId && { projectId }),
             requireResult: !threadOnly, ...(model && { model }), onReserved }, signal));
         return model ? { ...launched, model: model.name } : launched;
       }

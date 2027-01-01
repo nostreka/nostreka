@@ -279,3 +279,20 @@
 .report-entry-error { font-size: 13px; color: var(--danger); margin-top: 2px; }
 .report-entry-status { font-size: 13px; margin-top: 2px; }
 .report-space-row::after { content: "›"; color: var(--muted); margin-inline-start: auto; }
+/* The projects of a Space and the page a person comes back to. */
+.project-find { width: 100%; margin: 2px 0 6px; }
+.project-group h3, .project-group > summary { padding: 9px 0 5px; font-size: 13px; font-weight: 550; color: var(--muted); }
+.project-group small, .project-closed summary small { display: inline; margin-inline-start: 7px; }
+.project-row { display: flex; align-items: center; gap: 4px; border-top: 1px solid var(--line); }
+.project-row .space-row { flex: 1; min-width: 0; border-top: 0; }
+.project-row .tool { flex: none; opacity: .45; }
+.project-row .tool:is(:hover, :focus-visible), .project-row .tool[aria-pressed=true] { opacity: 1; }
+.project-row .tool[aria-pressed=true] svg { fill: currentColor; }
+.project-written > p:first-child { font-size: 15px; line-height: 1.55; overflow-wrap: anywhere; }
+.project-fact { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 9px; padding: 4px 0; }
+.project-fact .space-link { display: inline-flex; align-items: center; gap: 5px; min-width: 0; max-width: 100%; font-size: 14.5px; }
+.project-fact .space-link svg { width: 14px; height: 14px; }
+.project-empty { margin-top: 20px; }
+.project-closed { margin-top: 24px; }
+@media (pointer: coarse) { .project-row .tool { width: 44px; min-height: 44px; } .project-fact .space-link { min-height: 36px; } }
+.space-pair:not(:has(section:not([hidden]))) { margin-top: 20px; }

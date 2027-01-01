@@ -1591,7 +1591,7 @@ async function handle(entry, method, params, current = () => valid(entry)) {
     }
     if (method === "openWaiting" && view.mode === "space") {
       const asked = view.all ? params.spaceId : spaceId;
-      const row = otherWaiting(waitingInSpaces(win)).find(row => row.key === params.key && holder(row.spaceId) === asked);
+      const row = otherWaiting(waitingInSpaces(win)).find(row => row.key === params.key && holder(row.spaceId) === holder(asked));
       // The question can be gone or another one by now. The conversation says so.
       if (!row && listedSpace(asked) && params.key?.startsWith("tet/")) return openTetRequest(win, asked, jobRequest(params.key), true);
       if (!row?.open) throw new Error("Thread unavailable");
@@ -1601,9 +1601,10 @@ async function handle(entry, method, params, current = () => valid(entry)) {
       const { environmentId, threadId } = params;
       const listed = listedThreads().find(row => row.environmentId === environmentId && row.threadId === threadId);
       const target = hostFor(environmentId);
-      if (!listedSpace(listed?.spaceId) || (!view.all && holder(listed.spaceId) !== spaceId) || !target) throw new Error("Thread unavailable");
+      if (!listedSpace(listed?.spaceId) || (!view.all && holder(listed.spaceId) !== holder(spaceId)) || !target) throw new Error("Thread unavailable");
       return listedThread(win, target, threadId, listed.spaceId, method, params);
     }
+    if (method === "editSpace" && view.mode === "space") return call(method, params);
     if (method === "createProject" && view.mode === "space") {
       const created = await call(method, params);
       await spaceListed(created.id);
@@ -2157,18 +2158,21 @@ function refreshActivity() {
 // Threads as the web list describes them, for the page of a Space.
 function listedThreads() {
   if (!catalog?.threadSpaces || catalogPending) return [];
+  // An imported chat filed in a project belongs to its closed conversations.
+  const imported = (catalog.history ?? []).filter(row => row.projectId && !row.isDocument && !row.live)
+    .map(row => ({ originRef: row.ref, spaceId: row.spaceId, projectId: row.projectId, title: row.title, date: row.createdAt, archived: true }));
   return allHosts().flatMap(owner => owner.denied ? [] : [...owner.threads.values()].flatMap(thread => {
     const key = JSON.stringify([owner.environmentId, thread.id]);
     const hiddenHelper = catalog.hiddenHelpers?.[key];
     if (thread.nested || isContactThread(owner, thread.id) || (thread.createdBy === "system" && hiddenHelper === undefined)) return [];
     const spaceId = catalog.threadSpaces[key], state = status(thread);
-    return [{ environmentId: owner.environmentId, threadId: thread.id, spaceId, hiddenHelper, title: thread.title, date: thread.lastMessageAt,
+    return [{ environmentId: owner.environmentId, threadId: thread.id, spaceId, projectId: catalog.threadProjects?.[key], hiddenHelper, title: thread.title, date: thread.lastMessageAt,
       waiting: state === "waiting", running: state === "running", background: state === "background",
       outcome: !state || state === "background" ? thread.outcome : undefined, unread: thread.unread, notices: thread.notices,
       backgroundDescription: listedSpace(spaceId)?.open ? thread.backgroundDescription : undefined,
       // The same rule as the close button of a tab.
       stoppable: !!hasWork(thread) || !canSettle(owner, thread), settled: !!thread.settledAt, archived: !!thread.archivedAt }];
-  }));
+  })).concat(imported);
 }
 
 // Tet's own question belongs to the conversation with Tet, not to a Space.

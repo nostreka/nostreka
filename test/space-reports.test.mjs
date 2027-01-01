@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
 import * as integration from "../client/view/integration.js";
+import * as projectList from "../client/view/project-list.js";
 
 const source = path => readFileSync(new URL("../" + path, import.meta.url), "utf8");
 const tick = () => new Promise(resolve => setTimeout(resolve, 2));
@@ -122,6 +123,7 @@ function openHarness(answers = {}) {
     forgetFilePlaces() {},
     unseenSpaces: () => [],
     spaceQueue: () => ({ node: Object.assign(el("section"), { hidden: true }), reset() {}, flush() {}, update() {} }),
+    ...projectList, dialog: () => el("dialog"), projectHome: () => ({ ...Object.fromEntries(["state", "empty", "decisions", "documents", "closed"].map(name => [name, Object.assign(el("section"), { hidden: true })])), reset() {}, load() {}, update() {}, threads() {}, tasks() {} }),
     spaceLines: () => ({ node: el("section"), on: () => false, reset() {}, update() {}, load() {} }),
     spaceDelivery: () => ({ summary: el("div"), prs: el("div"), releases: el("div"), reset() {}, update() {} }),
     currentSpace: state => state.spaces.find(s => s.id === state.spaceId),

@@ -369,8 +369,12 @@ export const jobRequest = key => JSON.parse(key.slice(4))[2] ?? undefined;
 // What goes on in one Space or in `allSpaces`, for the page. `rows` describe threads the way the web list does, and
 // `counts` is what waitingBySpace says about every Space.
 export function spaceActivity(spaceId, spaces, rows, { decisions = [], waiting = [], loading = false, counts } = {}) {
-  const inside = new Map(spaces.filter(s => spaceId === allSpaces || (s.parentId ?? s.id) === spaceId).map(s => [s.id, s]));
-  const holder = id => inside.get(id).parentId ?? id;
+  const inside = new Map(spaces.filter(s => spaceId === allSpaces || s.id === spaceId || s.parentId === spaceId).map(s => [s.id, s]));
+  const holder = id => inside.get(id)?.parentId ?? id;
+  // A project has the threads assigned to it, which stay in the Space that holds it.
+  const project = !!inside.get(spaceId)?.parentId;
+  const belongs = row => project ? row.projectId === spaceId : inside.has(row.spaceId);
+  const own = rows.filter(row => belongs(row) && !row.unplaced && !row.hiddenHelper);
   const order = ["waiting", "failed", "limit", "", "background", "running"];
   const threads = rows.flatMap(row => {
     const { environmentId, threadId, title, unread } = row;
@@ -380,7 +384,7 @@ export function spaceActivity(spaceId, spaces, rows, { decisions = [], waiting =
     // An unplaced one has left its Space, and the home has yet to say where it went.
     // What the caretaker does shows while it goes on. The result is on the task. Whatever asks the person shows.
     const helper = row.hiddenHelper && status !== "waiting" && !(row.hiddenHelper === "caretaker" && ["running", "background"].includes(status));
-    if (!threadId || !inside.has(row.spaceId) || row.unplaced || helper || row.archived || over) return [];
+    if (!threadId || !belongs(row) || row.unplaced || helper || row.archived || over) return [];
     // A second question on a thread that already waited has its own notice.
     const page = status === "waiting" ? row.page ?? row.notices?.find(notice => notice.page)?.page : undefined;
     const requestId = status === "waiting" ? pageRequestOf(row) : undefined;
@@ -389,7 +393,10 @@ export function spaceActivity(spaceId, spaces, rows, { decisions = [], waiting =
       title, ...(page && { page }), ...(status === "background" && { line: row.backgroundDescription }), ...(ask && { ask }), ...(requestId && { requestId }),
       closable: ["", "failed", "limit"].includes(status) && !row.stoppable }];
   }).sort((a, b) => order.indexOf(a.status) - order.indexOf(b.status) || (!a.status && b.unread - a.unread) || b.time - a.time);
-  return { loading, threads, ...(counts && { counts }), waiting: waiting.filter(row => inside.has(row.spaceId)).map(({ key, title, page, spaceId }) => ({ key, title, spaceId: holder(spaceId), ...(page && { page }) })),
+  const shown = new Set(threads.map(threadKey));
+  return { loading, threads, ...(project ? { closed: own.filter(row => !row.threadId || !shown.has(threadKey(row)))
+    .map(({ environmentId, threadId, originRef, title, date }) => ({ environmentId, threadId, originRef, title, time: Date.parse(date) || 0 })).sort((a, b) => b.time - a.time) } :
+    { talked: own.reduce((latest, { projectId, date }) => projectId ? { ...latest, [projectId]: Math.max(latest[projectId] ?? 0, Date.parse(date) || 0) } : latest, {}) }), ...(counts && { counts }), waiting: waiting.filter(row => inside.has(row.spaceId)).map(({ key, title, page, spaceId }) => ({ key, title, spaceId: holder(spaceId), ...(page && { page }) })),
     decisions: decisions.flatMap(({ spaceId: project, issue, title, accept }) => {
       const space = inside.get(project);
       return space?.parentId ? [{ project, spaceId: space.parentId, issue, title, name: space.name, ...(space.archived && { archived: true }), ...(accept && { accept }) }] : [];

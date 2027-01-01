@@ -193,7 +193,7 @@ export function threadNavigation(hosts, primary, catalog, hasHome) {
       const agents = extraAgents?.length
         ? [...liveAgents, ...extraAgents.filter(extra => !liveAgents.some(live => live.threadId === extra.threadId))]
         : liveAgents.length ? liveAgents : undefined;
-      add({ environmentId, threadId: row.id, spaceId, hiddenHelper: catalog?.hiddenHelpers?.[key], title: row.title, date: row.lastMessageAt,
+      add({ environmentId, threadId: row.id, spaceId, projectId: catalog?.threadProjects?.[key], hiddenHelper: catalog?.hiddenHelpers?.[key], title: row.title, date: row.lastMessageAt,
         agents, menu: menuOptions(host, row),
         ...activity(row, byId.get(spaceId)),
         ...(row.handoff && { handoff: { ...row.handoff, lastError: undefined } }), ...(row.arrived && { arrived: true }),
@@ -209,7 +209,7 @@ export function threadNavigation(hosts, primary, catalog, hasHome) {
     const live = host.threads.get(row.live?.threadId);
     add({ environmentId, originRef: row.ref, liveThreadId: live?.id, title: row.title, date: live?.lastMessageAt ?? row.createdAt,
       ...activity(live, byId.get(row.spaceId)),
-      unread: live?.unread, notices: live?.notices, spaceId: row.spaceId, archived: true });
+      unread: live?.unread, notices: live?.notices, spaceId: row.spaceId, projectId: row.projectId, archived: true });
   }
   return { environments, threads, spaces, home, homeId: home ? primary : undefined, defaultEnvironmentId: primary };
 }
@@ -490,7 +490,7 @@ export function connect({ hosts, tet, storageHosts, standaloneLibrary, remote = 
     if (!v.pagesOnly && method === "scheduledTasks") return tasks(v.client, params, signal);
     if (!v.pagesOnly && method === "peekThreads") return app.peekThreads(params, signal);
     if (mode === "space") {
-      if (!spaceFileMethods.includes(method) && !["library", "previewSaved", "savedChunk", "fileSearch", "messageFiles", ...deliveredFileMethods, "spaceTasks", "spaceDocuments", "spaceTopics", "editSpaceTopics", "spaceDecisions", "documentDecisions", "projectTasks", "projectDocuments", "resolveTaskProposal", "resolveTask", "documentLinks", "citedSource", "taskBoard", "createTask", "changeTasks", "answerTask", "caretaker", "delivery", "frictionReports", "spaceStorageBindings", "spaceStorageStatus", "recreateSpaceFolder", "createProject"].includes(method))
+      if (!spaceFileMethods.includes(method) && !["library", "previewSaved", "savedChunk", "fileSearch", "messageFiles", ...deliveredFileMethods, "spaceTasks", "spaceDocuments", "spaceTopics", "editSpaceTopics", "spaceDecisions", "documentDecisions", "projectTasks", "projectDocuments", "resolveTaskProposal", "resolveTask", "documentLinks", "citedSource", "taskBoard", "createTask", "changeTasks", "answerTask", "caretaker", "delivery", "frictionReports", "spaceStorageBindings", "spaceStorageStatus", "recreateSpaceFolder", "createProject", "editSpace"].includes(method))
         fail(403, "Unavailable in Space view.");
       const result = await call(method, params);
       check(v);

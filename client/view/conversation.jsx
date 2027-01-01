@@ -585,13 +585,22 @@ function Conversation({ ref, state }) {
     if (!visible) entering.current = following.current;
   }, [visible]);
 
+  // The catalog and the transcript arrive separately. A refresh with the same message needs no second receipt.
+  const readThrough = tet && visible && !offline && !state.loading && !state.error && !preview && !overlay && latest &&
+    state.unreadEvents?.findLast(n => n.message && messages.some(m => m.eventId === n.eventId))?.id;
   useEffect(() => {
-    if (!tet || !visible || offline || state.loading || state.error || preview || overlay || !latest) return;
-    const node = scroll.current;
-    if (document.hidden || !node?.clientHeight || node.closest("[inert], [hidden]")) return;
-    const event = state.unreadEvents?.findLast(n => n.message && messages.some(m => m.eventId === n.eventId));
-    if (event) request("readNotification", { id: event.id }).catch(() => {});
-  }, [tet, visible, offline, state.loading, state.error, preview, overlay, latest, state.unreadEvents, state.messages]);
+    if (!readThrough) return;
+    let stopped = false, retry;
+    function read() {
+      const node = scroll.current;
+      if (document.hidden || !node?.clientHeight || node.closest("[inert], [hidden]")) return;
+      request("readNotification", { id: readThrough }).catch(() => {
+        if (!stopped) retry = setTimeout(read, 5000);
+      });
+    }
+    read();
+    return () => { stopped = true; clearTimeout(retry); };
+  }, [readThrough]);
 
   // Only the foreground conversation may page back to the unread boundary.
   useLayoutEffect(() => {

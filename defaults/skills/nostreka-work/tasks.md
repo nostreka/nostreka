@@ -281,7 +281,8 @@ a check. Mention it when other work depends on it.
   as "13 of 21 parts, as of 1 January". The whole answer fits on a phone
   screen, about 1000 characters, so with more than three matters give each
   one or two short sentences. Say a date once when they share it. Never
-  replace matters with a list of their parts.
+  replace matters with a list of their parts, and add no result that neither
+  the summary nor the parts state.
 - `changed` names the parts that changed after the summary. Check them before
   you answer and tell what is true now. When the summary no longer holds,
   correct it on the task. A case without a summary has none yet: read its

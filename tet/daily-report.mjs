@@ -149,7 +149,7 @@ Judge every record on its own. There may be 0, 3 or 30 items. Never weigh a reco
 
 Ask of each record: what could the person do about this now, or what might they want differently? It passes only with a concrete answer that fits one of these:
 - An agent chose something the person or the people they live with will notice within a week in daily use and might want otherwise. An entry in \`decisions\` is only a claim of that, so judge what it says.
-- Something cannot be undone, or departs from what the person said.
+- Something departs from what the person said, or an agent chose by itself to do something that cannot be undone. Carrying out an agreed removal or move is finished work.
 - Work waits for the person (\`decide\`, \`accept\`), or keeps missing what it waits for, and the person could move it. A planned next check does not make that better. This includes waiting for someone close to them whom they could remind, help or warn about something unexpected on that person's computer.
 - A serious risk to their data, access, money or home is still there in what they use.
 
@@ -162,6 +162,7 @@ These never pass:
 - What the person already decided or approved, including a fault they chose to live with. \`answer\` holds their last answer.
 - Work that goes on by itself: waiting for the first time for a known date, a release, a review, a check, another task, or a computer or person that will come back.
 - Something unverified that an agent can check.
+- A plan that only repeats what the record of one of its parts says.
 - What \`before\`, the state at the last report, already said, even in other words.
 "The person may want to know", "could check it" or "could ask for a change" is no answer. Name what would bother them in daily use, or what they would lose. When you hesitate about a technical matter, leave it out. When you hesitate about a risk to data or access, keep it.
 

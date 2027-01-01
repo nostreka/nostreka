@@ -15,6 +15,7 @@ const collect = async ({ totalSize, stream }) => ({ totalSize, bytes: Buffer.con
 export function createFileCopies(db, { lib, storage, onStorage, history, rootId }) {
   db.exec(`CREATE TABLE IF NOT EXISTS lib_file_copies (
     operationId TEXT PRIMARY KEY, itemId TEXT NOT NULL, spaceId TEXT NOT NULL, revisionId TEXT NOT NULL, path TEXT NOT NULL,
+    sha256 TEXT NOT NULL, size INTEGER NOT NULL,
     sourceId TEXT NOT NULL, sourceRevisionId TEXT NOT NULL, createdAt TEXT NOT NULL);
     CREATE INDEX IF NOT EXISTS lib_file_copies_space ON lib_file_copies(spaceId)`);
   const sql = db.createTagStore();
@@ -25,7 +26,7 @@ export function createFileCopies(db, { lib, storage, onStorage, history, rootId 
     if (!spaceFiles?.enabled) fail(503, "Space folder storage is not configured.");
     const { storageHostId, storageRootId } = spaceFiles.effectiveBinding(space);
     if (spaceFiles.isLocalHost(storageHostId)) return {
-      list: async path => spaceFiles.list(space, path),
+      list: async (path, recursive) => spaceFiles.list(space, path, { recursive }),
       stat: async (path, itemId) => spaceFiles.stat(space, path, { itemId }),
       read: async (path, offset, length) => collect(spaceFiles.openRange(space, path, { rangeHeader: `bytes=${offset}-${offset + length - 1}` })),
       start: async input => spaceFiles.startUpload(space, input),
@@ -36,7 +37,7 @@ export function createFileCopies(db, { lib, storage, onStorage, history, rootId 
     const target = { id: space.id, name: space.name, folderName: space.folderName, storageRootId };
     const ask = run => storage.call(storageHostId, run);
     return {
-      list: path => ask(client => client.list(target, { path })),
+      list: (path, recursive) => ask(client => client.list(target, { path, recursive })),
       stat: (path, itemId) => ask(client => client.stat(target, path, { itemId })),
       read: (path, offset, length) => ask(async client => collect(await client.readStream(target, path, { offset, length }))),
       start: input => ask(client => client.uploadStart(target, input)),
@@ -127,7 +128,7 @@ export function createFileCopies(db, { lib, storage, onStorage, history, rootId 
       }
       const itemId = file.itemId ?? (await files.stat(path)).itemId;
       sql.run`INSERT INTO lib_file_copies VALUES (${operationId}, ${itemId}, ${reader}, ${file.revisionId}, ${path},
-        ${entry.id}, ${revisionId}, ${new Date().toISOString()})`;
+        ${entry.sha256}, ${entry.size}, ${entry.id}, ${revisionId}, ${new Date().toISOString()})`;
       return copied(find(operationId));
     });
   }
@@ -136,12 +137,61 @@ export function createFileCopies(db, { lib, storage, onStorage, history, rootId 
   const current = reader => new Map(sql.all`SELECT * FROM lib_file_copies c WHERE spaceId=${reader}
     AND NOT EXISTS (SELECT 1 FROM lib_corrections WHERE id=c.operationId AND undoneAt IS NOT NULL) ORDER BY rowid`.map(row => [row.itemId, row]));
 
-  // `revisionId` is the content the copy had when it was the same as the original.
-  const list = reader => [...current(reader).values()].map(row => {
+  async function hashOf(files, { path, size }) {
+    const digest = createHash("sha256");
+    for await (const { bytes } of parts(size, (offset, length) => files.read(path, offset, length))) digest.update(bytes);
+    return digest.digest("hex");
+  }
+
+  // A folder can give the same content another revision, for example when somebody reads it for the first time. These
+  // remember what a revision looked like when it was listed, and which ones were compared and found different.
+  const stamps = new Map(), different = new Set();
+  const stampOf = ({ size, mtimeMs }) => size + ":" + mtimeMs;
+  const keyOf = (itemId, revisionId) => JSON.stringify([itemId, revisionId]);
+  function keep(known, add) {
+    if (known.size >= 5000) known.clear();
+    add();
+  }
+
+  async function copiesIn(files, rows) {
+    const { entries, nested, nestedTruncated } = await files.list("", true);
+    const found = new Map([...entries, ...nested ?? []].filter(entry => rows.has(entry.itemId)).map(entry => [entry.itemId, entry]));
+    if (!nested || nestedTruncated) for (const itemId of rows.keys()) if (!found.has(itemId)) {
+      const entry = await files.stat(undefined, itemId).catch(() => null);
+      if (entry) found.set(itemId, entry);
+    }
+    return found;
+  }
+
+  // Follows the revision of a copy whose content is still the one it had.
+  async function follow(reader, rows) {
+    const files = folderOf(lib.space(reader));
+    for (const [itemId, entry] of await copiesIn(files, rows)) {
+      const row = rows.get(itemId), key = keyOf(itemId, entry.revisionId);
+      keep(stamps, () => stamps.set(key, stampOf(entry)));
+      const compared = JSON.stringify([key, stampOf(entry), row.sha256]);
+      if (entry.revisionId === row.revisionId || entry.size !== row.size || entry.dataless || different.has(compared)) continue;
+      try {
+        if (await hashOf(files, entry) !== row.sha256) { keep(different, () => different.add(compared)); continue; }
+      } catch { continue; } // It changes right now or cannot be read. The next listing compares it again.
+      row.revisionId = entry.revisionId;
+      sql.run`UPDATE lib_file_copies SET revisionId=${entry.revisionId} WHERE operationId=${row.operationId}`;
+    }
+  }
+
+  // `revisionId` is the one the folder gives the content that equals the original.
+  async function list(reader) {
+    const rows = current(reader);
+    // Without the folder its files are not listed either.
+    if (rows.size) await follow(reader, rows).catch(() => {});
+    return [...rows.values()].map(row => describe(reader, row));
+  }
+
+  function describe(reader, row) {
     const entry = original(reader, row.sourceId, row.sourceRevisionId);
     return { itemId: row.itemId, revisionId: row.revisionId, ...(entry && { source: { id: entry.id, revisionId: entry.revisionId, version: entry.version,
       name: entry.name, currentRevisionId: lib.versions(reader, entry.id)[0].revisionId } }) };
-  });
+  }
 
   // Adds what the copy holds now as the newest version of its original. The copy stays as it is.
   function use(reader, { operationId, itemId, revisionId, baseRevisionId }) {
@@ -152,20 +202,19 @@ export function createFileCopies(db, { lib, storage, onStorage, history, rootId 
       const input = { operationId, id: entry.id, itemId, revisionId, baseRevisionId };
       const done = history.copied(reader, input);
       if (done) return done;
-      const files = folderOf(lib.space(reader)), { path, name, mime, size, revisionId: now } = await files.stat(undefined, itemId);
+      const files = folderOf(lib.space(reader)), now = await files.stat(undefined, itemId), { path, name, mime, size } = now;
       const head = lib.versions(reader, entry.id)[0];
-      if (now !== revisionId || head.revisionId !== baseRevisionId) changed();
+      const seen = now.revisionId === revisionId || stamps.get(keyOf(itemId, revisionId)) === stampOf(now);
+      if (!seen || head.revisionId !== baseRevisionId) changed();
       const read = (offset, length) => files.read(path, offset, length);
-      const digest = createHash("sha256");
-      for await (const { bytes } of parts(size, read)) digest.update(bytes);
-      const sha256 = digest.digest("hex");
+      const sha256 = await hashOf(files, now);
       // The stored name belongs to the original, unless the copy became another type of file.
       const same = extname(name).toLowerCase() === extname(head.name).toLowerCase();
       const content = { name: same ? head.name : name, mime: same ? head.mime : mime, size, sha256 };
       const remember = answer => {
         const [file] = answer.files;
-        sql.run`INSERT INTO lib_file_copies VALUES (${operationId}, ${itemId}, ${reader}, ${revisionId}, ${path},
-          ${file.itemId}, ${file.fileRef.revisionId}, ${new Date().toISOString()})`;
+        sql.run`INSERT INTO lib_file_copies VALUES (${operationId}, ${itemId}, ${reader}, ${now.revisionId}, ${path},
+          ${sha256}, ${size}, ${file.itemId}, ${file.fileRef.revisionId}, ${new Date().toISOString()})`;
         return answer;
       };
       if (sha256 === head.sha256) return lib.atomic(() => remember(history.addCopy(reader, input, content)));

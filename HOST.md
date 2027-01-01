@@ -1090,7 +1090,7 @@ A correction keeps every exact address already issued. Even a client with an ear
 
 `copyFile({ operationId, id, revisionId, folder? })` writes one exact version into the folder of the Space as an ordinary file and answers `{ itemId, revisionId, path, name }`. It never replaces a file. A taken name gets a number. The copy and the original live apart from then on, and the copy has the readers of the folder. A version can only be copied within its own Space and the projects in it.
 
-`fileCopies()` lists the copies of a Space with the `revisionId` they had when they equalled the original. A file with another revision has changed since. `source` names the version it came from, its number and the current version. It is left out when the original is deleted or not visible here. Apps offer these actions when the catalog has `fileCopiesVersion: 1`.
+`fileCopies()` lists the copies of a Space with the `revisionId` they had when they equalled the original. A file with another revision has changed since. The home compares the content first, because reading or touching a file can give it a new revision. `source` names the version it came from, its number and the current version. It is left out when the original is deleted or not visible here. Apps offer these actions when the catalog has `fileCopiesVersion: 1`.
 
 #### Delete conversations and files
 

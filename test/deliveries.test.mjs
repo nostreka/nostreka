@@ -1179,7 +1179,7 @@ for (const local of [true, false]) test(`a copy in a folder and its original kee
   assert.ok(fs.readFileSync(disk(first.path)).equals(sent));
   fs.writeFileSync(disk(first.path), edited);
   assert.ok((await bytesOf(w, original)).equals(sent));
-  const now = await folder.stat(at, first.path), row = copies.list("personal").find(copy => copy.itemId === first.itemId);
+  const now = await folder.stat(at, first.path), row = (await copies.list("personal")).find(copy => copy.itemId === first.itemId);
   assert.equal(now.itemId, first.itemId);
   assert.notEqual(now.revisionId, row.revisionId);
   assert.deepEqual(row.source, { id, revisionId, version: 1, name: "Umowa.docx", currentRevisionId: revisionId });
@@ -1195,25 +1195,47 @@ for (const local of [true, false]) test(`a copy in a folder and its original kee
   assert.ok((await bytesOf(w, original)).equals(sent));
   assert.ok(fs.readFileSync(disk(first.path)).equals(edited));
 
-  const known = () => copies.list("personal").find(copy => copy.itemId === first.itemId);
-  assert.deepEqual([known().revisionId, known().source.version], [now.revisionId, 2]);
+  const known = async () => (await copies.list("personal")).find(copy => copy.itemId === first.itemId);
+  // Opening a copy gives the same bytes a new revision in the folder.
+  const readAgain = async () => { await folder.read(at, first.path); return (await folder.stat(at, first.path)).revisionId; };
+  const opened = await readAgain(), same2 = await known();
+  assert.deepEqual([same2.revisionId, same2.source.version], [opened, 2]);
 
   history.undo("personal", { id: answer.correction.id });
   // It is a changed copy of what was sent again, and can be added once more.
-  assert.deepEqual([known().revisionId, known().source.revisionId], [row.revisionId, revisionId]);
-  const later = await copies.use("personal", { ...use, operationId: "use-00003" });
+  const again2 = await known();
+  assert.notEqual(again2.revisionId, opened);
+  assert.equal(again2.source.revisionId, revisionId);
+  const later = await copies.use("personal", { ...use, operationId: "use-00003", revisionId: opened });
   assert.ok((await bytesOf(w, later.files[0])).equals(edited));
   history.undo("personal", { id: later.correction.id });
   assert.equal(w.lib.item("personal", id).revisionId, revisionId);
   assert.ok((await bytesOf(w, added)).equals(edited));
 
+  // The person lists an edited copy, opens it to check it, and only then adds it.
+  fs.writeFileSync(disk(first.path), "edited again!!");
+  const listed = (await folder.stat(at, first.path)).revisionId;
+  assert.notEqual(listed, (await known()).revisionId);
+  assert.notEqual(await readAgain(), listed);
+  const checked = await copies.use("personal", { ...use, operationId: "use-00004", revisionId: listed });
+  assert.equal(String(await bytesOf(w, checked.files[0])), "edited again!!");
+  history.undo("personal", { id: checked.correction.id });
+  // Content that nobody saw is still refused, also with the same size.
+  fs.writeFileSync(disk(first.path), "edited unseen!");
+  await assert.rejects(copies.use("personal", { ...use, operationId: "use-00005", revisionId: listed }), { status: 409 });
+  fs.writeFileSync(disk(first.path), edited);
+
+  // A sync client can touch a file without changing it.
+  const touched = new Date(Date.now() - 60_000);
+  fs.utimesSync(disk(second.path), touched, touched);
   // An unchanged copy has nothing to add.
-  const same = copies.list("personal").find(copy => copy.itemId === second.itemId);
+  const same = (await copies.list("personal")).find(copy => copy.itemId === second.itemId);
+  assert.equal(same.revisionId, (await folder.stat(at, second.path)).revisionId);
   const none = await copies.use("personal", { operationId: "use-00002", itemId: second.itemId, revisionId: same.revisionId, baseRevisionId: revisionId });
   assert.equal(none.correction, undefined);
 
   w.deliveries.trash.remove("personal", { id, revisionId });
-  assert.ok(copies.list("personal").every(copy => !copy.source));
+  assert.ok((await copies.list("personal")).every(copy => !copy.source));
   assert.ok(fs.readFileSync(disk(first.path)).equals(edited));
   await assert.rejects(save("copy-0004"), { status: 404 });
 });

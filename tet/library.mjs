@@ -624,7 +624,7 @@ export function createLibrary(db, sourceThread = ref => ref, options = {}) {
   // Without a computer it asks for a copy that Tet keeps, which has only the ID.
   const fileHidden = (environmentId, fileId) => Boolean(sql.get`SELECT 1 FROM lib_removed WHERE key->>'fileId'=${fileId}
     AND key->>'threadId' IS NULL AND (${environmentId} IS NULL OR key->>'environmentId'=${environmentId})`);
-  // A conversation that came back from a backup lives only here. Its computer no longer lists it.
+  // Whether a backup brought this conversation back.
   const restoredHere = (environmentId, threadId) => Boolean(sql.get`SELECT 1 FROM lib_threads
     WHERE key=${json(threadRef({ source: 'backup', environmentId, threadId }))}`);
   const hiddenFiles = () => sql.all`SELECT key FROM lib_removed WHERE key->>'fileId' IS NOT NULL AND key->>'threadId' IS NULL`

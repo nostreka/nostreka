@@ -1162,10 +1162,12 @@ test("conversations survive a second restore, and one deleted in between stays d
   await w.run();
   w.sync();
   const first = rebuild(t, w, { hostId: "nas" }), { db, lib, client } = first.open();
-  const again = async () => {
+  // A new instance each time, as after a restart. `here` is what the computer lists.
+  const again = async (here = []) => {
     w.pass();
     const backup = createBackup(first.tet, w.setting, { hosts: new Map(), lib, changed() {}, work: { list: () => [w.laptop],
-      storage: { list: () => [], call: (_, run) => run(client) }, call: async () => [] } });
+      storage: { list: () => [], call: (_, run) => run(client) }, call: async (_, action, { threadId }) => action === "backupThreads"
+        ? here.map(({ messages, ...row }) => ({ archived: false, createdAt, parent: false, ...row })) : here.find(row => row.id === threadId).messages } });
     await backup.start();
     await backup.close();
     assert.equal(backup.status().error, null);
@@ -1181,6 +1183,12 @@ test("conversations survive a second restore, and one deleted in between stays d
   lib.remove({ source: "backup", environmentId: "laptop", threadId: "unwanted" });
   second = await again();
   assert.deepEqual(titles(second), ["kept"]);
+  // The old computer comes back with the conversation, continues it and later deletes it there.
+  const at = "2026-12-02T10:00:00.000Z";
+  const returned = { id: "kept", title: "Shelter", updatedAt: at, messages: [{ id: "later", role: "user", author: "Me", text: "Foundations", createdAt: at, files: [] }] };
+  second = await again([returned]);
+  assert.equal(second.open("personal", { source: "backup", environmentId: "laptop", threadId: "kept" }).messages.at(-1).text, "Foundations");
+  assert.deepEqual(titles(await again()), []);
 });
 
 // Catches a home that asks the wrong OneDrive folder, misses later pages or calls an unread one complete.

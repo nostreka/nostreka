@@ -355,7 +355,7 @@ export function createBackup(dir, { storageHostId, rootId, libraryRootId }, { cl
     if (ids && last?.name && sha !== last.name.slice(65, 129)) await live(store.points.drop(ids, "conversations/" + last.name, signal));
     if (last?.files?.some(sha256 => !files.has(sha256))) state.needsPrune = true;
     if (ids && !last && state.deletedThreads?.includes(id)) state.deletedThreads = state.deletedThreads.filter(key => key !== id);
-    state.threads[id] = { stamp, sha, files: [...files], ...(ids && { name: `${id}-${sha}.json`, environmentId, threadId, spaceId }) };
+    state.threads[id] = { stamp, sha, files: [...files], ...(ids && { name: `${id}-${sha}.json`, environmentId, threadId, spaceId, listed: true }) };
   }
 
   // Deleting a library file, or restoring it, changes no conversation, so export those that hold it again.
@@ -424,7 +424,10 @@ export function createBackup(dir, { storageHostId, rootId, libraryRootId }, { cl
         listings.set(environmentId, { rows, read, status });
         // A successful empty listing confirms deletion of the last conversation. Failed reads throw above.
         if (ids) for (const [id, thread] of Object.entries(state.threads)) {
-          if (thread.environmentId === environmentId && !parents.has(id) && !lib.restoredHere(environmentId, thread.threadId)) forget(id);
+          if (thread.environmentId !== environmentId) continue;
+          // A computer set up again never listed what a restore brought back. Once it has, a missing one was deleted there.
+          if (parents.has(id)) thread.listed = true;
+          else if (thread.listed || !lib.restoredHere(environmentId, thread.threadId)) forget(id);
         }
       } catch (error) {
         status.failed = true;

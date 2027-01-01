@@ -1149,3 +1149,102 @@ test("an attachment deleted while it waited does not come back under another ope
   w.deliveries.trash.restore("personal", { id: photo.id });
   assert.deepEqual(await w.deliveries.bytes(w.lib.item("personal", photo.id)), Buffer.from("photo"));
 });
+
+// The folder can be on the home itself or on another computer.
+for (const local of [true, false]) test(`a copy in a folder and its original keep their own content (${local ? "home" : "storage host"})`, async t => {
+  const w = world(t, { local }), { copies, history } = w.deliveries;
+  const space = w.lib.space("personal"), ref = { id: space.id, name: space.name, folderName: space.folderName, storageRootId: "bulk" };
+  const folder = local ? w.lib.spaceFiles : w.fromLaptop, at = local ? space : ref;
+  const sent = Buffer.concat([randomBytes(2 * 1024 * 1024), Buffer.from("sent")]), edited = Buffer.from("edited in Word");
+  const docx = { name: "Umowa.docx", mime: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" };
+  await w.capture("message-1", sent, docx);
+  const original = await w.settled("message-1"), { itemId: id, revisionId } = original.fileRef;
+  if (!local) await folder.ensureSpace(ref);
+  await folder.mkdir(at, "Dom");
+  const save = (operationId, more) => copies.copy("personal", { operationId, id, revisionId, folder: "Dom", ...more });
+
+  const [first, again] = await Promise.all([save("copy-0001"), save("copy-0001")]);
+  assert.deepEqual(again, first);
+  assert.deepEqual(await save("copy-0001"), first);
+  assert.equal(first.path, "Dom/Umowa.docx");
+  // A taken name is never replaced, whatever its case.
+  await folder.write(at, "Dom/UMOWA (2).docx", { text: "somebody else's" });
+  const second = await save("copy-0002");
+  assert.equal(second.path, "Dom/Umowa (3).docx");
+  await assert.rejects(save("copy-0003", { folder: "../Dom" }), { status: 400 });
+  await assert.rejects(save("copy-0003", { folder: "Nowhere" }), { status: 404 });
+
+  // Word writes straight to the disk.
+  const disk = path => join(local ? w.lib.spaceFiles.resolveSpaceDir(space).spaceDir : join(w.dir, "Spaces", fs.readdirSync(join(w.dir, "Spaces"))[0]), path);
+  assert.ok(fs.readFileSync(disk(first.path)).equals(sent));
+  fs.writeFileSync(disk(first.path), edited);
+  assert.ok((await bytesOf(w, original)).equals(sent));
+  const now = await folder.stat(at, first.path), row = (await copies.list("personal")).find(copy => copy.itemId === first.itemId);
+  assert.equal(now.itemId, first.itemId);
+  assert.notEqual(now.revisionId, row.revisionId);
+  assert.deepEqual(row.source, { id, revisionId, version: 1, name: "Umowa.docx", currentRevisionId: revisionId });
+
+  const use = { operationId: "use-00001", itemId: first.itemId, revisionId: now.revisionId, baseRevisionId: revisionId };
+  await assert.rejects(copies.use("personal", { ...use, revisionId: row.revisionId }), { status: 409 });
+  await assert.rejects(copies.use("personal", { ...use, baseRevisionId: first.revisionId }), { status: 409 });
+  const answer = await copies.use("personal", use), [added] = answer.files;
+  assert.deepEqual(await copies.use("personal", use), answer);
+  assert.deepEqual([added.itemId, added.version, added.name], [id, 2, "Umowa.docx"]);
+  assert.ok((await bytesOf(w, added)).equals(edited));
+  // The message still opens what was sent, and the copy stays.
+  assert.ok((await bytesOf(w, original)).equals(sent));
+  assert.ok(fs.readFileSync(disk(first.path)).equals(edited));
+
+  const known = async () => (await copies.list("personal")).find(copy => copy.itemId === first.itemId);
+  // Opening a copy gives the same bytes a new revision in the folder.
+  const readAgain = async () => { await folder.read(at, first.path); return (await folder.stat(at, first.path)).revisionId; };
+  const opened = await readAgain(), same2 = await known();
+  assert.deepEqual([same2.revisionId, same2.source.version], [opened, 2]);
+
+  history.undo("personal", { id: answer.correction.id });
+  // It is a changed copy of what was sent again, and can be added once more.
+  const again2 = await known();
+  assert.notEqual(again2.revisionId, opened);
+  assert.equal(again2.source.revisionId, revisionId);
+  const later = await copies.use("personal", { ...use, operationId: "use-00003", revisionId: opened });
+  assert.ok((await bytesOf(w, later.files[0])).equals(edited));
+  history.undo("personal", { id: later.correction.id });
+  assert.equal(w.lib.item("personal", id).revisionId, revisionId);
+  assert.ok((await bytesOf(w, added)).equals(edited));
+
+  // The person lists an edited copy, opens it to check it, and only then adds it.
+  fs.writeFileSync(disk(first.path), "edited again!!");
+  const listed = (await folder.stat(at, first.path)).revisionId;
+  assert.notEqual(listed, (await known()).revisionId);
+  assert.notEqual(await readAgain(), listed);
+  const checked = await copies.use("personal", { ...use, operationId: "use-00004", revisionId: listed });
+  assert.equal(String(await bytesOf(w, checked.files[0])), "edited again!!");
+  history.undo("personal", { id: checked.correction.id });
+  // Content that nobody saw is still refused, also with the same size.
+  fs.writeFileSync(disk(first.path), "edited unseen!");
+  await assert.rejects(copies.use("personal", { ...use, operationId: "use-00005", revisionId: listed }), { status: 409 });
+  fs.writeFileSync(disk(first.path), edited);
+
+  // A sync client can touch a file without changing it.
+  const touched = new Date(Date.now() - 60_000);
+  fs.utimesSync(disk(second.path), touched, touched);
+  // An unchanged copy has nothing to add.
+  const same = (await copies.list("personal")).find(copy => copy.itemId === second.itemId);
+  assert.equal(same.revisionId, (await folder.stat(at, second.path)).revisionId);
+  const none = await copies.use("personal", { operationId: "use-00002", itemId: second.itemId, revisionId: same.revisionId, baseRevisionId: revisionId });
+  assert.equal(none.correction, undefined);
+
+  w.deliveries.trash.remove("personal", { id, revisionId });
+  assert.ok((await copies.list("personal")).every(copy => !copy.source));
+  assert.ok(fs.readFileSync(disk(first.path)).equals(edited));
+  await assert.rejects(save("copy-0004"), { status: 404 });
+});
+
+test("a version is never copied into the folder of a Space with other readers", async t => {
+  const w = world(t, { local: true });
+  await w.capture("message-1", Buffer.from("private"));
+  const { fileRef } = await w.settled("message-1");
+  const other = w.lib.createSpace({ name: "Club" });
+  assert.ok(w.lib.version(other.id, fileRef.itemId, fileRef.revisionId), "the other Space can read it");
+  await assert.rejects(w.deliveries.copies.copy(other.id, { operationId: "copy-0001", id: fileRef.itemId, revisionId: fileRef.revisionId }), { status: 404 });
+});

@@ -38,7 +38,7 @@ async function readFolderFile({ kind, spaceId, path, entry }) {
   return { ...file, bytes: new TextEncoder().encode(text) };
 }
 
-function Reader({ file, version, passage, change, close, openPage, more, save, links }) {
+function Reader({ file, copy, version, passage, change, close, openPage, more, save, links }) {
   const saved = file.kind === "saved";
   const mime = file.entry?.mime;
   const files = saved ? savedVersions(file) : [{ name: file.name, mime: mime && !plain.test(mime) ? mime : mimeOf(file.name),
@@ -49,6 +49,7 @@ function Reader({ file, version, passage, change, close, openPage, more, save, l
     change={key => change(files.find(row => fileKey(row.ref) === key).ref.messageId)} close={close} separate={null}
     load={saved ? row => request("previewSaved", { id: row.ref.threadId, versionId: row.ref.messageId }) : () => readFolderFile(file)}
     save={saved ? undefined : save}
+    about={copy && <><span>{copy.label}</span>{copy.original && <button className="accent" onClick={copy.original}>{t("Show the original", "Pokaż oryginał")}</button>}</>}
     before={<button className="tool reader-close" aria-label={t("Close preview", "Zamknij podgląd")} title={t("Close preview", "Zamknij podgląd")} onClick={close}>
       <ChevronLeft className="narrow" /><X className="wide" /></button>}
     after={<>

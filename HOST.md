@@ -1082,11 +1082,18 @@ Once the home keeps deliveries, the owner's devices can correct their history. `
 | `mergeFiles({ operationId, id, revisionId, intoId, intoRevisionId, currentRevisionId? })` | Combines two documents in the same Space. Pass both current revisions and optionally which one to keep current. |
 | `chooseFileVersion({ operationId, id, revisionId, baseRevisionId })` | Selects an existing version if the current version still matches the base. |
 | `restoreFileVersion({ operationId, id, revisionId, baseRevisionId })` | Adds a current version with the selected content if different. |
+| `useFileCopy({ operationId, itemId, revisionId, baseRevisionId })` | Adds what a [copy in a folder](#copies-in-folders) holds now as the current version of its original. Names the revision of the copy and the current version of the original that the person saw. |
 | `undoFileCorrection({ id })` | Takes the correction ID. Refuses a conflicting later change. A restored version stays in history so its links keep working. |
 
 In the apps these are under **Versions…** in the menu of a delivered file, and deleted files are under **Trash** in the menu of Files. Both appear once the home keeps deliveries.
 
 A correction keeps every exact address already issued. Even a client with an earlier item ID can open the same revision through `openSaved` on this home.
+
+#### Copies in folders
+
+`copyFile({ operationId, id, revisionId, folder? })` writes one exact version into the folder of the Space as an ordinary file and answers `{ itemId, revisionId, path, name }`. It never replaces a file. A taken name gets a number. The copy and the original live apart from then on, and the copy has the readers of the folder. A version can only be copied within its own Space and the projects in it.
+
+`fileCopies()` lists the copies of a Space with the `revisionId` they had when they equalled the original. A file with another revision has changed since. The home compares the content first, because reading or touching a file can give it a new revision. `source` names the version it came from, its number and the current version. It is left out when the original is deleted or not visible here. Apps offer these actions when the catalog has `fileCopiesVersion: 1`.
 
 #### Delete conversations and files
 

@@ -150,7 +150,8 @@ export function fileVersions({ files, reload, show, gone }) {
       const last = made.find(({ canUndo }) => canUndo);
       const targets = mergeTargets({ ...file, key: "saved:" + id }, files());
       const kinds = { separate: t("a version was separated", "wydzielono wersję"), merge: t("files were combined", "połączono pliki"),
-        choose: t("the current version was chosen", "wybrano bieżącą wersję"), restore: t("a version was restored", "przywrócono wersję") };
+        choose: t("the current version was chosen", "wybrano bieżącą wersję"), restore: t("a version was restored", "przywrócono wersję"),
+        copy: t("a version was added from a copy", "dodano wersję z kopii") };
       body.replaceChildren(el("div", "version-rows", ...versions.map(row)),
         el("p", "muted", t("Messages keep opening the version they were sent with.", "Wiadomości nadal otwierają wersję, z którą je wysłano.")),
         ...[last && el("div", "row wrap", el("small", "grow", t("Last change: ", "Ostatnia zmiana: ") + (kinds[last.kind] ?? "") + " · " + date(last.createdAt)),
@@ -198,5 +199,5 @@ export function fileVersions({ files, reload, show, gone }) {
     });
   }
 
-  return { remove, trash, versions };
+  return { remove, trash, versions, finish };
 }

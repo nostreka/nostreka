@@ -12,7 +12,7 @@ import { sizeLabel } from "./size-label.js";
 import { filesCount } from "./file-count.js";
 import { showOutcome } from "./file-outcome.js";
 import { forgetThumbnails, thumbnails } from "./file-thumbnails.js";
-import { delivered, fileVersions } from "./file-versions.js";
+import { corrections, delivered, fileVersions } from "./file-versions.js";
 import { chooseFolder } from "./folder-chooser.js";
 import { uploadFile } from "./space-upload.js";
 import { savedDownload } from "./saved-download.js";
@@ -173,7 +173,7 @@ function keepLayout(value) {
 
 // `projects` gives the projects of this Space and `all` the Spaces, on the page of every Space. `pane` holds the reader.
 // `about` tells where the files are kept. `keepsDeliveries` says that the home keeps the files of conversations.
-export function spaceFiles(container, space, { folder: initial, fileList, pane, refreshStorage = () => {}, projects = () => [], all, about, keepsDeliveries, searches, parent, thread = () => {}, access, holder = id => id, unseen = () => [],
+export function spaceFiles(container, space, { folder: initial, fileList, pane, refreshStorage = () => {}, projects = () => [], all, about, keepsDeliveries, copiesFiles, searches, parent, thread = () => {}, access, holder = id => id, unseen = () => [],
   moved = () => {} } = {}) {
   const spot = all ? "all" : space.id;
   const before = left.get(spot);
@@ -205,6 +205,7 @@ export function spaceFiles(container, space, { folder: initial, fileList, pane, 
   let order = fileList?.order, direction = fileList?.direction, wanted = fileList?.open;
   const expanded = new Set(fileList?.expanded);
   const chosen = selection(() => drawChosen(), fileList?.chosen);
+  let copies = new Map();
   let reader, opened, version, passage, shownRows = [], listedFiles = [], anchor, batch;
   const seriesFiles = new Map(), pictures = thumbnails();
   const layoutNow = () => layout ?? "list";
@@ -322,6 +323,9 @@ export function spaceFiles(container, space, { folder: initial, fileList, pane, 
           listing = value;
           drawConflicts();
         }
+      }),
+      copiesFiles && !all && settle(request("fileCopies"), (value, error) => {
+        copies = new Map((other(value, error) ?? []).map(row => [row.itemId, row]));
       }),
       !path && !all && settle(request("library"), (value, error) => { library = other(value, error) ?? (error ? library : []); }),
       !path && (all || !space.kataProject) && settle(request("spaceDocuments"), (value, error) => {
@@ -496,6 +500,60 @@ export function spaceFiles(container, space, { folder: initial, fileList, pane, 
       if (opened?.key === file.key) close();
       chosen.toggle(file, false);
     } });
+
+  // What the home knows about a file in a folder that was saved there as a copy of a delivered version.
+  function copyOf(file) {
+    const row = file.kind === "folder" && copies.get(file.entry?.itemId);
+    if (!row) return;
+    const { source } = row, changed = row.revisionId !== file.revisionId, from = source?.version ? "v" + source.version : "";
+    return { ...row, changed, label: changed ? from ? t("Changed copy of ", "Zmieniona kopia wersji ") + from : t("Changed copy", "Zmieniona kopia") :
+      from ? t("Independent copy of ", "Niezależna kopia wersji ") + from : t("Independent copy", "Niezależna kopia") };
+  }
+
+  function goTo(path, target) {
+    wanted = target;
+    filter.value = "";
+    scope = path === folder ? here() : scope;
+    return load(path);
+  }
+  const showOriginal = ({ source }) => goTo("", { id: source.id, versionId: source.revisionId });
+
+  const sendOnce = corrections(request);
+  async function saveCopy(file) {
+    const { revisionId } = exact(file).chosen;
+    const target = await chooseFolder({ title: t("Save a copy in folder", "Zapisz kopię w folderze"), subject: chosenLabel(exact(file)), root: space.name, start: folder,
+      note: t("The copy is a separate file. Changes to the copy won’t update the original.", "Kopia to osobny plik. Zmiany w kopii nie zmienią oryginału."),
+      label: t("Save here", "Zapisz tutaj") });
+    if (target === undefined) return;
+    notice(t("Saving a copy…", "Zapisuję kopię…"));
+    let made;
+    try { made = await sendOnce("copyFile", { id: file.item.id, revisionId, folder: target }); } catch (error) { notice(); throw error; }
+    void refreshStorage();
+    if (!area.isConnected) return;
+    await load();
+    notice(t("Saved a separate copy: ", "Zapisano osobną kopię: ") + made.path, button(t("Show", "Pokaż"), () => goTo(target, { path: made.path }), "accent"));
+  }
+
+  function useCopy(file, { source }) {
+    confirm(t("Add this copy as a new version?", "Dodać tę kopię jako nową wersję?"), [
+      el("p", "", t(`What the copy holds now becomes the current version of “${source.name}”. You can undo it.`,
+        `Obecna treść kopii stanie się bieżącą wersją pliku „${source.name}”. Możesz to cofnąć.`)),
+      source.revisionId !== source.currentRevisionId && el("p", "warning", t("The original has a newer version than the one this copy was made from. It stays in the history.",
+        "Oryginał ma nowszą wersję niż ta, z której powstała kopia. Zostanie w historii.")),
+      el("p", "muted", t("Messages keep opening the version they were sent with. The copy stays in its folder.",
+        "Wiadomości nadal otwierają wersję, z którą je wysłano. Kopia zostaje w swoim folderze.")),
+    ], t("Add version", "Dodaj wersję"), async () => {
+      let answer;
+      try {
+        answer = await sendOnce("useFileCopy", { itemId: file.entry.itemId, revisionId: file.revisionId, baseRevisionId: source.currentRevisionId });
+      } catch (error) {
+        if (error.status !== 409) throw error;
+        await load();
+        return queueMicrotask(() => notice(t("The copy or the original changed in the meantime. Nothing was added.", "Kopia albo oryginał zmieniły się w międzyczasie. Nic nie dodano.")));
+      }
+      await kept.finish(answer, t(`Added a new version of “${source.name}”.`, `Dodano nową wersję pliku „${source.name}”.`));
+    });
+  }
 
   async function checkDeletionStatus(entry, operationId, mode) {
     notice(t(`Checking whether “${entry.name}” was deleted…`, `Sprawdzam, czy „${entry.name}” usunięto…`));
@@ -933,17 +991,24 @@ export function spaceFiles(container, space, { folder: initial, fileList, pane, 
       searches && entry?.kind !== "directory" && [t("Ask about this file…", "Zapytaj o ten plik…"), () => ask([exact(file)]), "threads"]].filter(Boolean);
     if (file.kind === "project" || file.kind === "space") return [...about, [file.kind === "space" ? t("Open in its Space", "Otwórz w jego Space") : t("Open in the project", "Otwórz w projekcie"), () => openPage(file), "open"]];
     if (file.kind === "saved") return [...about, [downloadLabel, () => save(file), "down"],
+      ...(copiesFiles && delivered(file) && !file.outside ? [[t("Save a copy in folder…", "Zapisz kopię w folderze…"), () => saveCopy(file), "folder", false,
+        t("A separate file. Changes to it won’t update the original.", "Osobny plik. Zmiany w nim nie zmienią oryginału.")]] : []),
       ...(delivered(file) && !file.outside ? [[t("Versions…", "Wersje…"), () => kept.versions(file, opened?.key === file.key ? version : undefined), "history"],
         [removeLabel + "…", () => kept.remove(file), undefined, true]] : [])];
-    const directory = entry.kind === "directory";
+    const directory = entry.kind === "directory", copy = copyOf(file);
     return [
       ...about,
+      copy?.source && [t("Show the original", "Pokaż oryginał"), () => showOriginal(copy), "open"],
+      copy?.source && copy.changed && [t("Add as a new version of the original…", "Dodaj jako nową wersję oryginału…"), () => useCopy(file, copy), "add"],
       !directory && [t("Open full page", "Otwórz na całej stronie"), () => openPage(file), "open"],
       !directory && [downloadLabel, () => download(entry), "down"],
       !directory && home() && parentPath(entry.path) && [t("Show in its folder", "Pokaż w folderze"), () => load(parentPath(entry.path)), "folder"],
-      [directory ? t("Receive files by public link", "Zbieraj pliki przez link publiczny") : t("Share by public link", "Udostępnij przez link publiczny"), () => link(entry), "globe"],
+      [directory ? t("Receive files by public link", "Zbieraj pliki przez link publiczny") : t("Share by public link", "Udostępnij przez link publiczny"), () => link(entry), "globe", false,
+        directory ? t("Anyone with the link can send files here, without an account.", "Każdy, kto ma link, może tu przysłać pliki, także bez konta.") :
+          t("Anyone with the link can open it, without an account.", "Każdy, kto ma link, może go otworzyć, także bez konta.")],
       [t("Rename", "Zmień nazwę"), () => edit(entry)],
-      [t("Move", "Przenieś"), () => directory ? moveFolder(entry) : moveTo([file])],
+      [t("Move", "Przenieś"), () => directory ? moveFolder(entry) : moveTo([file]), undefined, false,
+        directory ? undefined : t("The same file in another folder.", "Ten sam plik w innym folderze.")],
       [removeLabel, () => remove(entry), undefined, true],
       [t("Delete permanently…", "Usuń trwale…"), () => openPermanentDelete(entry), undefined, true],
     ].filter(Boolean);
@@ -969,9 +1034,10 @@ export function spaceFiles(container, space, { folder: initial, fileList, pane, 
     return leave("askFiles", { spaceId: home, spaceProjectId: sharedProject(rows, home, scope.kind === "project" ? scope.id : space.id), files: rows.map(draftOf) });
   }
 
+  const hinted = (label, hint) => hint ? el("span", "choice-text", el("span", "", label), el("small", "", hint)) : label;
   function menu(file) {
     const box = dialog(file.name, file.entry && file.entry.kind !== "directory" && details(file.entry),
-      ...actionsFor(file).map(([label, action, symbol, danger]) => button(label, () => {
+      ...actionsFor(file).map(([label, action, symbol, danger, hint]) => button(hinted(label, hint), () => {
         // A next dialog replaces this one by itself.
         if (danger || !["down", "globe", undefined].includes(symbol)) box.close();
         return action();
@@ -1071,7 +1137,7 @@ export function spaceFiles(container, space, { folder: initial, fileList, pane, 
   function fileRow(file) {
     const { key, name, versions, at, size } = file;
     const { hit } = file;
-    const facts = [origin(file), shortDate.format(at), size !== undefined && sizeLabel(size), hit?.older ?
+    const facts = [copyOf(file)?.label, origin(file), shortDate.format(at), size !== undefined && sizeLabel(size), hit?.older ?
       (hit.version ? t("Older version v" + hit.version, "Starsza wersja v" + hit.version) : t("Older version", "Starsza wersja")) : versions?.length > 1 &&
       (versions[0].version != null ? "v" + versions[0].version : t(versions.length + " versions", "Wersje: " + versions.length)), file.entry?.dataless && cloud];
     const before = filter.value.trim() && match(file, filter.value)?.before;
@@ -1341,7 +1407,9 @@ export function spaceFiles(container, space, { folder: initial, fileList, pane, 
   function draw() {
     const file = opened;
     const openDocument = position => request("openSpace", { spaceId: file.spaceId, document: { ...position, fileList: place() } });
+    const copy = copyOf(file);
     reader.show({ file, version, passage: passage?.revisionId === version ? passage : undefined, close,
+      copy: copy && { label: copy.label, original: copy.source && (() => showOriginal(copy)) },
       change(next) { version = next; chosen.change(exact(file)); draw(); },
       openPage: file.kind === "saved" ? undefined : () => openPage(file, passage),
       more: file.kind === "project" ? undefined : () => menu(file),
@@ -1456,7 +1524,7 @@ export function spaceFiles(container, space, { folder: initial, fileList, pane, 
     pick.webkitdirectory = directory;
     pick.click();
   }
-  const option = (label, action, symbol) => button(label, () => {
+  const option = (label, action, symbol, hint) => button(hinted(label, hint), () => {
     document.querySelector("dialog[open]")?.close();
     return action();
   }, "choice", symbol);
@@ -1469,11 +1537,15 @@ export function spaceFiles(container, space, { folder: initial, fileList, pane, 
       option(t("New text file", "Nowy plik tekstowy"), () => edit(null), "file"),
       option(t("Upload folder", "Prześlij folder"), () => choose(true), "send"))),
     tool(t("More about files", "Więcej o plikach"), "more", () => dialog(t("Files", "Pliki"),
-      option(t("Public links", "Linki publiczne"), () => listing?.links ? showLinks(space) : link(), "globe"),
+      option(t("Public links", "Linki publiczne"), () => listing?.links ? showLinks(space) : link(), "globe",
+        t("See what is shared outside and take it back.", "Zobacz, co jest udostępnione na zewnątrz, i cofnij to.")),
       option(t("Receive files by public link", "Zbieraj pliki przez link publiczny"),
-        () => link({ kind: "directory", path: folder, name: folder.split("/").pop() || space.name }), "globe"),
-      option(t("Deleted texts", "Usunięte teksty"), openDeletedTexts, "history"),
-      keepsDeliveries && option(t("Trash", "Kosz"), () => kept.trash(new Map(projects().map(({ id, name }) => [id, name]))), "history"),
+        () => link({ kind: "directory", path: folder, name: folder.split("/").pop() || space.name }), "globe",
+        t("Anyone with the link can send files to this folder.", "Każdy, kto ma link, może przysłać pliki do tego folderu.")),
+      option(t("Deleted texts", "Usunięte teksty"), openDeletedTexts, "history",
+        t("Bring back a text deleted from a folder.", "Odzyskaj tekst usunięty z folderu.")),
+      keepsDeliveries && option(t("Trash", "Kosz"), () => kept.trash(new Map(projects().map(({ id, name }) => [id, name]))), "history",
+        t("Bring back a file from a conversation.", "Odzyskaj plik z rozmowy.")),
       about && option(t("Where these files are kept", "Gdzie są te pliki"), about, "fleet"))));
   area.ondragover = event => {
     if (!event.dataTransfer.types.includes("Files")) return;

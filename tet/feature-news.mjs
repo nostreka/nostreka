@@ -27,7 +27,7 @@ export function createFeatureNews(db, { now, quietHours, quietEnd, entries = [] 
     CREATE TABLE IF NOT EXISTS tet_feature_news_state (id INTEGER PRIMARY KEY CHECK(id=1), date TEXT, off INTEGER NOT NULL DEFAULT 0, restartOff INTEGER NOT NULL DEFAULT 0);
     CREATE TABLE IF NOT EXISTS tet_apps (app TEXT, through TEXT, seen INTEGER NOT NULL, PRIMARY KEY(app,through));
     CREATE TABLE IF NOT EXISTS tet_desktop_apps (computer TEXT PRIMARY KEY, name TEXT NOT NULL, version TEXT NOT NULL, buildId TEXT NOT NULL,
-      through TEXT, keepsTabs INTEGER NOT NULL DEFAULT 1, seen INTEGER NOT NULL, pendingVersion TEXT, pendingBuildId TEXT,
+      through TEXT, seen INTEGER NOT NULL, pendingVersion TEXT, pendingBuildId TEXT,
       pendingThrough TEXT, pendingSince INTEGER, remindedAt INTEGER, remindedSecurity TEXT)`);
   if (!sql.all`PRAGMA table_info(tet_feature_news_state)`.some(col => col.name === "restartOff")) {
     db.exec("ALTER TABLE tet_feature_news_state ADD COLUMN restartOff INTEGER NOT NULL DEFAULT 0");
@@ -69,7 +69,6 @@ export function createFeatureNews(db, { now, quietHours, quietEnd, entries = [] 
   const computerView = (row, multiple) => ({
     computer: row.computer,
     name: row.name,
-    keepsTabs: !!row.keepsTabs,
     ...(multiple && { multipleComputers: true }),
   });
   const told = entry => {
@@ -120,9 +119,9 @@ export function createFeatureNews(db, { now, quietHours, quietEnd, entries = [] 
       !!sql.get`SELECT 1 FROM tet_desktop_apps WHERE computer=${computer} AND pendingSince=${pendingSince} AND seen>${now() - IN_USE}`);
   }
 
+  // The browser restores every tab when its build changed, whatever it is set to open at startup.
   function tabsSentenceGuidance() {
-    return "Always include one short sentence on what happens to open tabs on restart: when keepsTabs is true, open tabs stay and return after restarting; " +
-      "when keepsTabs is false, restarting from Nostreka's update restart button keeps open tabs, while closing and opening manually starts without them. " +
+    return "Always include one short sentence that open tabs come back after this restart, whether they use the update's restart button or close and open Nostreka. " +
       "When multipleComputers is true (or several computers are listed), name which computer needs the restart. " +
       "Never say you will restart the app for them; they restart it themselves.";
   }
@@ -151,7 +150,6 @@ export function createFeatureNews(db, { now, quietHours, quietEnd, entries = [] 
       const version = clean(client.version, 64);
       const buildId = clean(client.buildId, 32);
       const dayText = isoDay.test(through) ? through : null;
-      const keepsTabs = client.keepsTabs === false ? 0 : 1;
       const pending = client.pending && typeof client.pending === "object" && (clean(client.pending.version, 64) || clean(client.pending.buildId, 32))
         ? {
             version: clean(client.pending.version, 64),
@@ -164,10 +162,10 @@ export function createFeatureNews(db, { now, quietHours, quietEnd, entries = [] 
       const pendingSince = pending ? (existing?.pendingSince ?? now()) : null;
       const remindedAt = pending ? (existing?.remindedAt ?? null) : null;
       const remindedSecurity = pending ? (existing?.remindedSecurity ?? null) : null;
-      sql.run`INSERT INTO tet_desktop_apps(computer,name,version,buildId,through,keepsTabs,seen,pendingVersion,pendingBuildId,pendingThrough,pendingSince,remindedAt,remindedSecurity)
-        VALUES (${computer},${name},${version},${buildId},${dayText},${keepsTabs},${now()},${pending?.version ?? null},${pending?.buildId ?? null},${pending?.through ?? null},${pendingSince},${remindedAt},${remindedSecurity})
+      sql.run`INSERT INTO tet_desktop_apps(computer,name,version,buildId,through,seen,pendingVersion,pendingBuildId,pendingThrough,pendingSince,remindedAt,remindedSecurity)
+        VALUES (${computer},${name},${version},${buildId},${dayText},${now()},${pending?.version ?? null},${pending?.buildId ?? null},${pending?.through ?? null},${pendingSince},${remindedAt},${remindedSecurity})
         ON CONFLICT(computer) DO UPDATE SET name=excluded.name, version=excluded.version, buildId=excluded.buildId, through=excluded.through,
-          keepsTabs=excluded.keepsTabs, seen=excluded.seen, pendingVersion=excluded.pendingVersion, pendingBuildId=excluded.pendingBuildId,
+          seen=excluded.seen, pendingVersion=excluded.pendingVersion, pendingBuildId=excluded.pendingBuildId,
           pendingThrough=excluded.pendingThrough, pendingSince=excluded.pendingSince, remindedAt=excluded.remindedAt, remindedSecurity=excluded.remindedSecurity`;
       sql.run`DELETE FROM tet_desktop_apps WHERE seen<${now() - IN_USE}`;
       const hadPending = existing?.pendingSince != null;
@@ -237,7 +235,6 @@ export function createFeatureNews(db, { now, quietHours, quietEnd, entries = [] 
           version: row.version || undefined,
           buildId: row.buildId || undefined,
           through: row.through || undefined,
-          keepsTabs: !!row.keepsTabs,
           seen: new Date(row.seen).toISOString(),
           ...(row.pendingSince != null && {
             pendingUpdate: {

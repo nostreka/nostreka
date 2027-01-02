@@ -242,13 +242,13 @@ test("a desktop feature waiting in a downloaded update comes with a restart requ
   w.now = Date.parse("2026-07-02T07:00:00Z");
   w.matters.features.seen({
     app: "desktop", through: "2026-07-01", computer: "mac-1", name: "MacBook",
-    version: "0.1a50", buildId: "20260701120000", keepsTabs: true,
+    version: "0.1a50", buildId: "20260701120000",
     pending: { version: "0.1a51", buildId: "20260702060000", through: "2026-07-02" },
   });
   w.turn = ({ say, offered }) => say("Nowe projekty — uruchom ponownie Nostrekę, karty zostaną.", offered);
   await w.at("2026-07-02T08:00:00Z");
   assert.equal(w.prompts.length, 1);
-  assert.match(w.prompts[0], /"needsRestart":\[.*"name":"MacBook".*"keepsTabs":true/);
+  assert.match(w.prompts[0], /"needsRestart":\[.*"name":"MacBook"/);
   assert.match(w.prompts[0], /open tabs/);
   // Already reminded via feature news, so waiting 4 more days sends no second bare reminder.
   await w.at("2026-07-06T08:00:00Z");
@@ -261,7 +261,7 @@ test("a waiting update without news reminds once after 3 days, newer versions do
   w.now = Date.parse("2026-07-01T10:00:00Z");
   w.matters.features.seen({
     app: "desktop", through: "2026-07-01", computer: "pc-1", name: "Draugr",
-    version: "0.1a50", buildId: "20260701090000", keepsTabs: false,
+    version: "0.1a50", buildId: "20260701090000",
     pending: { version: "0.1a51", buildId: "20260701100000" },
   });
   // Too early on days 1 and 2.
@@ -272,19 +272,19 @@ test("a waiting update without news reminds once after 3 days, newer versions do
   w.now = Date.parse("2026-07-03T12:00:00Z");
   w.matters.features.seen({
     app: "desktop", through: "2026-07-01", computer: "pc-1", name: "Draugr",
-    version: "0.1a50", buildId: "20260701090000", keepsTabs: false,
+    version: "0.1a50", buildId: "20260701090000",
     pending: { version: "0.1a52", buildId: "20260703110000" },
   });
   // Day 4 morning (>= 3 days since 2026-07-01T10:00Z): reminds once.
   await w.at("2026-07-05T08:00:00Z");
   assert.equal(w.prompts.length, 1);
-  assert.match(w.prompts[0], /"keepsTabs":false/);
+  assert.match(w.prompts[0], /open tabs come back after this restart/);
   assert.equal(w.sent.length, 1);
   // Another newer version during the same waiting spell does NOT trigger a second reminder.
   w.now = Date.parse("2026-07-06T07:00:00Z");
   w.matters.features.seen({
     app: "desktop", through: "2026-07-01", computer: "pc-1", name: "Draugr",
-    version: "0.1a50", buildId: "20260701090000", keepsTabs: false,
+    version: "0.1a50", buildId: "20260701090000",
     pending: { version: "0.1a53", buildId: "20260706060000" },
   });
   await w.at("2026-07-10T08:00:00Z");
@@ -293,7 +293,7 @@ test("a waiting update without news reminds once after 3 days, newer versions do
   w.now = Date.parse("2026-07-10T09:00:00Z");
   w.matters.features.seen({
     app: "desktop", through: "2026-07-06", computer: "pc-1", name: "Draugr",
-    version: "0.1a53", buildId: "20260706060000", keepsTabs: false,
+    version: "0.1a53", buildId: "20260706060000",
     pending: null,
   });
   assert.equal(w.matters.features.desktopStatus().computers[0].pendingUpdate, undefined);
@@ -307,7 +307,7 @@ test("an important security fix writes immediately outside quiet hours, waits du
   w.now = Date.parse("2026-07-02T23:00:00Z");
   w.matters.features.seen({
     app: "desktop", through: "2026-07-01", computer: "mac-1", name: "MacBook",
-    version: "0.1a50", buildId: "20260701120000", keepsTabs: true,
+    version: "0.1a50", buildId: "20260701120000",
     pending: { version: "0.1a51", buildId: "20260702220000", through: "2026-07-02" },
   });
   await w.at("2026-07-02T23:00:00Z");
@@ -317,7 +317,7 @@ test("an important security fix writes immediately outside quiet hours, waits du
   w.now = Date.parse("2026-07-03T07:00:00Z");
   w.matters.features.seen({
     app: "desktop", through: "2026-07-02", computer: "mac-1", name: "MacBook",
-    version: "0.1a51", buildId: "20260702220000", keepsTabs: true, pending: null,
+    version: "0.1a51", buildId: "20260702220000", pending: null,
   });
   await w.at("2026-07-03T08:00:00Z");
   assert.equal(w.prompts.length, 0);
@@ -325,7 +325,7 @@ test("an important security fix writes immediately outside quiet hours, waits du
   w.now = Date.parse("2026-07-03T14:30:00Z");
   w.matters.features.seen({
     app: "desktop", through: "2026-07-01", computer: "pc-2", name: "Draugr",
-    version: "0.1a50", buildId: "20260701120000", keepsTabs: true,
+    version: "0.1a50", buildId: "20260701120000",
     pending: { version: "0.1a51", buildId: "20260702220000", through: "2026-07-02" },
   });
   assert.equal(w.matters.nextDue(), Date.parse("2026-07-03T14:30:00Z"));
@@ -341,7 +341,7 @@ test("unused computers do not trigger reminders and turning reminders off works 
   w.now = Date.parse("2026-07-01T09:00:00Z");
   w.matters.features.seen({
     app: "desktop", through: "2026-07-01", computer: "old-laptop", name: "Stary",
-    version: "0.1a40", buildId: "20260701080000", keepsTabs: true,
+    version: "0.1a40", buildId: "20260701080000",
     pending: { version: "0.1a41", buildId: "20260701090000" },
   });
   // After 15 days without being seen, the unused computer triggers nothing.
@@ -352,7 +352,7 @@ test("unused computers do not trigger reminders and turning reminders off works 
   w.now = Date.parse("2026-07-16T09:00:00Z");
   w.matters.features.seen({
     app: "desktop", through: "2026-07-01", computer: "active-mac", name: "MacBook",
-    version: "0.1a50", buildId: "20260701080000", keepsTabs: true,
+    version: "0.1a50", buildId: "20260701080000",
     pending: { version: "0.1a51", buildId: "20260716080000" },
   });
   await w.at("2026-07-20T08:00:00Z");
@@ -382,7 +382,7 @@ test("an earlier build from the same day or a build without pending.through does
   w.now = Date.parse("2026-07-02T07:00:00Z");
   w.matters.features.seen({
     app: "desktop", through: "2026-07-01", computer: "mac-1", name: "MacBook",
-    version: "0.1a50", buildId: "20260701120000", keepsTabs: true,
+    version: "0.1a50", buildId: "20260701120000",
     pending: { version: "0.1a51", buildId: "20260702060000", through: "2026-07-01" },
   });
   await w.at("2026-07-02T08:00:00Z");
@@ -390,7 +390,7 @@ test("an earlier build from the same day or a build without pending.through does
   // Build without pending.through also claims no specific changes or security fixes.
   w.matters.features.seen({
     app: "desktop", through: "2026-07-01", computer: "mac-1", name: "MacBook",
-    version: "0.1a50", buildId: "20260701120000", keepsTabs: true,
+    version: "0.1a50", buildId: "20260701120000",
     pending: { version: "0.1a52", buildId: "20260702120000" },
   });
   await w.at("2026-07-02T14:00:00Z");
@@ -398,7 +398,7 @@ test("an earlier build from the same day or a build without pending.through does
   // Later build that declares pending.through: 2026-07-02 triggers the urgent security fix immediately.
   w.matters.features.seen({
     app: "desktop", through: "2026-07-01", computer: "mac-1", name: "MacBook",
-    version: "0.1a53", buildId: "20260701120000", keepsTabs: true,
+    version: "0.1a53", buildId: "20260701120000",
     pending: { version: "0.1a53", buildId: "20260702180000", through: "2026-07-02" },
   });
   await w.at("2026-07-02T18:30:00Z");
@@ -415,7 +415,7 @@ test("a restart between turn start and say rejects the stale turn and re-queues 
   w.now = Date.parse("2026-07-02T07:00:00Z");
   w.matters.features.seen({
     app: "desktop", through: "2026-07-01", computer: "mac-1", name: "MacBook",
-    version: "0.1a50", buildId: "20260701120000", keepsTabs: true,
+    version: "0.1a50", buildId: "20260701120000",
     pending: { version: "0.1a51", buildId: "20260702060000", through: "2026-07-02" },
   });
   let step = 0;
@@ -425,7 +425,7 @@ test("a restart between turn start and say rejects the stale turn and re-queues 
       // Computer restarts while Tet is composing its reply!
       w.matters.features.seen({
         app: "desktop", through: "2026-07-02", computer: "mac-1", name: "MacBook",
-        version: "0.1a51", buildId: "20260702060000", keepsTabs: true, pending: null,
+        version: "0.1a51", buildId: "20260702060000", pending: null,
       });
       await assert.rejects(say("Uruchom ponownie MacBooka.", offered), /no longer active/);
       return;
@@ -449,7 +449,7 @@ test("defer nextCheck and failure backoff are respected for both urgent and wait
   w.now = Date.parse("2026-07-02T14:00:00Z");
   w.matters.features.seen({
     app: "desktop", through: "2026-07-01", computer: "mac-1", name: "MacBook",
-    version: "0.1a50", buildId: "20260701120000", keepsTabs: true,
+    version: "0.1a50", buildId: "20260701120000",
     pending: { version: "0.1a51", buildId: "20260702120000", through: "2026-07-02" },
   });
   const later = "2026-07-02T16:00:00Z";
@@ -472,7 +472,7 @@ test("defer nextCheck and failure backoff are respected for both urgent and wait
   w2.now = Date.parse("2026-07-01T10:00:00Z");
   w2.matters.features.seen({
     app: "desktop", through: "2026-07-01", computer: "pc-1", name: "Draugr",
-    version: "0.1a50", buildId: "20260701090000", keepsTabs: true,
+    version: "0.1a50", buildId: "20260701090000",
     pending: { version: "0.1a51", buildId: "20260701100000" },
   });
   const later2 = "2026-07-05T10:00:00Z";
@@ -517,7 +517,7 @@ test("morning defer and failure backoff hold when one computer qualifies for bot
   w.now = Date.parse("2026-07-01T10:00:00Z");
   w.matters.features.seen({
     app: "desktop", through: "2026-07-01", computer: "mac-1", name: "MacBook",
-    version: "0.1a50", buildId: "20260701090000", keepsTabs: true,
+    version: "0.1a50", buildId: "20260701090000",
     pending: { version: "0.1a51", buildId: "20260701100000", through: "2026-07-05" },
   });
   // On morning of 2026-07-05, an important security fix also matches the same computer.
@@ -544,14 +544,14 @@ test("a second computer downloading the update mid-turn is not marked reminded b
   w.now = Date.parse("2026-07-02T07:00:00Z");
   w.matters.features.seen({
     app: "desktop", through: "2026-07-01", computer: "comp-a", name: "MacBook",
-    version: "0.1a50", buildId: "20260701120000", keepsTabs: true,
+    version: "0.1a50", buildId: "20260701120000",
     pending: { version: "0.1a51", buildId: "20260702060000", through: "2026-07-02" },
   });
   w.turn = async ({ say, offered }) => {
     // Computer B downloads the update while Tet is composing the message that only names Computer A.
     w.matters.features.seen({
       app: "desktop", through: "2026-07-01", computer: "comp-b", name: "Draugr",
-      version: "0.1a50", buildId: "20260701120000", keepsTabs: true,
+      version: "0.1a50", buildId: "20260701120000",
       pending: { version: "0.1a51", buildId: "20260702073000", through: "2026-07-02" },
     });
     await say("Nowe UI na MacBooku — uruchom ponownie.", offered);
@@ -579,7 +579,7 @@ test("startEvent failure before claim backs off 5 minutes when morning news kind
         w.now = Date.parse("2026-07-01T10:00:00Z");
         w.matters.features.seen({
           app: "desktop", through: "2026-07-01", computer: "comp-a", name: "MacBook",
-          version: "0.1a50", buildId: "20260701090000", keepsTabs: true,
+          version: "0.1a50", buildId: "20260701090000",
           pending: { version: "0.1a51", buildId: "20260701100000", through: "2026-07-01" },
         });
         w.boot([change("2026-07-05", "Morning home news")]);
@@ -591,13 +591,13 @@ test("startEvent failure before claim backs off 5 minutes when morning news kind
         w.now = Date.parse("2026-07-01T10:00:00Z");
         w.matters.features.seen({
           app: "desktop", through: "2026-07-01", computer: "comp-a", name: "MacBook",
-          version: "0.1a50", buildId: "20260701090000", keepsTabs: true,
+          version: "0.1a50", buildId: "20260701090000",
           pending: { version: "0.1a51", buildId: "20260701100000", through: "2026-07-01" },
         });
         w.now = Date.parse("2026-07-05T07:00:00Z");
         w.matters.features.seen({
           app: "desktop", through: "2026-07-01", computer: "comp-b", name: "Draugr",
-          version: "0.1a50", buildId: "20260701090000", keepsTabs: true,
+          version: "0.1a50", buildId: "20260701090000",
           pending: { version: "0.1a52", buildId: "20260705060000", through: "2026-07-05" },
         });
         w.boot([change("2026-07-05", "Urgent sec on B", { in: ["desktop"], security: true })]);
@@ -609,7 +609,7 @@ test("startEvent failure before claim backs off 5 minutes when morning news kind
         w.now = Date.parse("2026-07-05T07:00:00Z");
         w.matters.features.seen({
           app: "desktop", through: "2026-07-01", computer: "comp-b", name: "Draugr",
-          version: "0.1a50", buildId: "20260701090000", keepsTabs: true,
+          version: "0.1a50", buildId: "20260701090000",
           pending: { version: "0.1a52", buildId: "20260705060000", through: "2026-07-05" },
         });
         w.boot([

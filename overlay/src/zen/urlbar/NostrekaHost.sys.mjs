@@ -152,7 +152,6 @@ export async function desktopInfo() {
     name: desktopName || defaultDesktopName(),
     version: Services.appinfo.version || "",
     buildId: Services.appinfo.appBuildID || "",
-    keepsTabs: Services.prefs.getIntPref("browser.startup.page", 1) === 3,
     pending: await pendingUpdate(),
   };
 }
@@ -1188,13 +1187,11 @@ export function startHost(listeners) {
   for (const topic of ["update-downloaded", "update-staged", "update-swap"]) {
     Services.obs.addObserver(onDesktopChange, topic);
   }
-  Services.prefs.addObserver("browser.startup.page", onDesktopChange);
   Services.obs.addObserver(() => {
     stopped = true;
     for (const topic of ["update-downloaded", "update-staged", "update-swap"]) {
       try { Services.obs.removeObserver(onDesktopChange, topic); } catch {}
     }
-    try { Services.prefs.removeObserver("browser.startup.page", onDesktopChange); } catch {}
     clearTimeout(retryClient);
     clearTimeout(retryLocal);
     clearTimeout(updateTimer);

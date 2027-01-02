@@ -125,7 +125,9 @@ export function createNews(db, { now, quietHours }) {
     // When the home itself has something to do, whatever Tet plans.
     nextDue() {
       const own = sql.get`SELECT min(coalesce(due,0)) AS due FROM tet_news WHERE status IN ('sending','returning')`.due;
-      const [oldest] = list("ready");
+      const ready = list("ready"), [oldest] = ready;
+      // Tet can't tell this any more, so it goes back now and not at Tet's next turn.
+      if (home && ready.some(row => !home.reachable(row.projectId))) return now();
       const times = [own, oldest && deadline(oldest)].filter(at => at != null);
       return times.length ? Math.min(...times) : null;
     },

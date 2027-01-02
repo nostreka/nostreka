@@ -1403,8 +1403,10 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     const base = catalog;
     // A copy saved before digests were stripped names lists that it lacks.
     const have = base?.marks && Object.fromEntries(Object.entries(base.marks).filter(([name]) => base[name]));
+    // The server of the web app reads this for every home. Only an open page means that somebody uses the web app.
+    const used = through && (native || views.size);
     const next = joinParts(base, await library("catalog", "personal",
-      { notices: true, ...(!homeConfig.remote && { threads }), have, ...(through && { client: { app: native ? "desktop" : "web", through } }) },
+      { notices: true, ...(!homeConfig.remote && { threads }), have, ...(used && { client: { app: native ? "desktop" : "web", through } }) },
       // A read stuck on a lost channel must not hold the old list for minutes. The web app gives it as long.
       AbortSignal.timeout(20_000)));
     // A cold web channel can open History while navigation or a change
@@ -1898,7 +1900,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     if (home && (!catalog || (homeOffline && (v.mode === "tet" || originRef)))) {
       if (shown || (v.mode === "thread" && !originRef)) scheduleRefresh();
       else await refresh().catch(() => {});
-    }
+    } else if (home && through && !native && views.size === 1) scheduleRefresh(); // Says that the web app is in use.
     ensure(v);
     if (v.mode === "space") return state(v);
     if (catalog && !homeOffline && shown) {

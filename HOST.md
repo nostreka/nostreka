@@ -1074,7 +1074,7 @@ Set `"documentSearch": true` in the home's private configuration and restart the
 
 ##### What is new, told by Tet
 
-Tet tells each person about new features that already work for them, in its morning message from 08:00 after quiet hours. It is on by default and needs no caretaker or tasks.
+Tet tells each person about new features that already work for them, in its morning message between 08:00 and noon, after quiet hours. A home that was off then waits for the next morning. It is on by default and needs no caretaker or tasks.
 
 - The package brings `changes.json`, made from `docs/changelog/index.html` by `seszat/changes.mjs`. The home fetches nothing for it and sends nothing out. `data-in` and `data-needs` in the changelog say where a change has to be installed and which part of the home has to be on. A comment in that file lists the values.
 - The first start passes over everything that is there already. A change that needs a part which is off, such as `projects`, waits and becomes news once the part is on.

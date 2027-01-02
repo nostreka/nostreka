@@ -123,6 +123,7 @@ export function createFeatureNews(db, { now, quietHours, quietEnd, entries = [] 
   function tabsSentenceGuidance() {
     return "Always include one short sentence that open tabs come back after this restart, whether they use the update's restart button or close and open Nostreka. " +
       "When multipleComputers is true (or several computers are listed), name which computer needs the restart. " +
+      "Only the computers listed in this turn need a restart now. One you named in an earlier message and that is not listed here no longer does, so don't ask for it again. " +
       "Never say you will restart the app for them; they restart it themselves.";
   }
 

@@ -279,6 +279,7 @@ test("a waiting update without news reminds once after 3 days, newer versions do
   await w.at("2026-07-05T08:00:00Z");
   assert.equal(w.prompts.length, 1);
   assert.match(w.prompts[0], /open tabs come back after this restart/);
+  assert.match(w.prompts[0], /Only the computers listed in this turn need a restart now/);
   assert.equal(w.sent.length, 1);
   // Another newer version during the same waiting spell does NOT trigger a second reminder.
   w.now = Date.parse("2026-07-06T07:00:00Z");

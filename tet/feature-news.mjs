@@ -14,7 +14,6 @@ const ROOM = 80_000, PAGE = 60;
 const apps = ["desktop", "web", "phone"];
 const isoDay = /^\d{4}-\d{2}-\d{2}$/;
 
-const buildDay = id => /^\d{8}/.test(id ?? "") ? `${id.slice(0, 4)}-${id.slice(4, 6)}-${id.slice(6, 8)}` : null;
 const clean = (value, max = 128) => typeof value === "string" ? value.trim().slice(0, max) : "";
 
 export function installedChanges() {
@@ -29,9 +28,12 @@ export function createFeatureNews(db, { now, quietHours, quietEnd, entries = [] 
     CREATE TABLE IF NOT EXISTS tet_apps (app TEXT, through TEXT, seen INTEGER NOT NULL, PRIMARY KEY(app,through));
     CREATE TABLE IF NOT EXISTS tet_desktop_apps (computer TEXT PRIMARY KEY, name TEXT NOT NULL, version TEXT NOT NULL, buildId TEXT NOT NULL,
       through TEXT, keepsTabs INTEGER NOT NULL DEFAULT 1, seen INTEGER NOT NULL, pendingVersion TEXT, pendingBuildId TEXT,
-      pendingSince INTEGER, remindedAt INTEGER, remindedSecurity TEXT)`);
+      pendingThrough TEXT, pendingSince INTEGER, remindedAt INTEGER, remindedSecurity TEXT)`);
   if (!sql.all`PRAGMA table_info(tet_feature_news_state)`.some(col => col.name === "restartOff")) {
     db.exec("ALTER TABLE tet_feature_news_state ADD COLUMN restartOff INTEGER NOT NULL DEFAULT 0");
+  }
+  if (!sql.all`PRAGMA table_info(tet_desktop_apps)`.some(col => col.name === "pendingThrough")) {
+    db.exec("ALTER TABLE tet_desktop_apps ADD COLUMN pendingThrough TEXT");
   }
   const state = () => sql.get`SELECT * FROM tet_feature_news_state`;
   const ensureState = () => sql.run`INSERT OR IGNORE INTO tet_feature_news_state(id) VALUES (1)`;
@@ -41,8 +43,6 @@ export function createFeatureNews(db, { now, quietHours, quietEnd, entries = [] 
 
   const lacks = ({ needs }) => needs.filter(need => !home.has(need));
   const since = at => new Date(at).toISOString().slice(0, 10);
-  const currentDay = row => row.through || buildDay(row.buildId);
-  const pendingDay = row => buildDay(row.pendingBuildId) || (row.pendingSince != null ? since(row.pendingSince) : null);
   const activeDesktops = () => sql.all`SELECT * FROM tet_desktop_apps WHERE seen>${now() - IN_USE} ORDER BY computer`;
   const pendingDesktops = () => activeDesktops().filter(row => row.pendingSince != null);
   const remindersOn = () => !(state()?.restartOff) && !!home?.reachable();
@@ -50,10 +50,11 @@ export function createFeatureNews(db, { now, quietHours, quietEnd, entries = [] 
   // The apps the person uses that have this change. One updated computer is enough.
   const worksIn = ({ day, in: places }) => places.filter(app => sql.get`SELECT 1 FROM tet_apps
     WHERE app=${app} AND through>=${day} AND seen>${now() - IN_USE}`);
-  const waitingFor = (entry, rows = pendingDesktops()) => entry.in.includes("desktop") ? rows.filter(row => {
-    const cur = currentDay(row), next = pendingDay(row);
-    return (!cur || cur < entry.day) && (!next || next >= entry.day);
-  }) : [];
+  // Only attribute specific changes when both the installed copy and the downloaded update declare their exact changelog day.
+  const waitingFor = (entry, rows = pendingDesktops()) => entry.in.includes("desktop") ? rows.filter(row =>
+    isoDay.test(row.through) && isoDay.test(row.pendingThrough) &&
+    row.through < entry.day && row.pendingThrough >= entry.day
+  ) : [];
   // A desktop change waiting in a downloaded update can be told together with a request to restart.
   const restartTargets = entry => {
     if (!remindersOn() || !entry.in.includes("desktop") || worksIn(entry).includes("desktop")) return [];
@@ -112,6 +113,13 @@ export function createFeatureNews(db, { now, quietHours, quietEnd, entries = [] 
     return hits;
   }
 
+  function spellsValid(spells) {
+    if (!spells?.length) return true;
+    if (!remindersOn()) return false;
+    return spells.every(({ computer, pendingSince }) =>
+      !!sql.get`SELECT 1 FROM tet_desktop_apps WHERE computer=${computer} AND pendingSince=${pendingSince} AND seen>${now() - IN_USE}`);
+  }
+
   function tabsSentenceGuidance() {
     return "Always include one short sentence on what happens to open tabs on restart: when keepsTabs is true, open tabs stay and return after restarting; " +
       "when keepsTabs is false, restarting from Nostreka's update restart button keeps open tabs, while closing and opening manually starts without them. " +
@@ -145,29 +153,39 @@ export function createFeatureNews(db, { now, quietHours, quietEnd, entries = [] 
       const dayText = isoDay.test(through) ? through : null;
       const keepsTabs = client.keepsTabs === false ? 0 : 1;
       const pending = client.pending && typeof client.pending === "object" && (clean(client.pending.version, 64) || clean(client.pending.buildId, 32))
-        ? { version: clean(client.pending.version, 64), buildId: clean(client.pending.buildId, 32) }
+        ? {
+            version: clean(client.pending.version, 64),
+            buildId: clean(client.pending.buildId, 32),
+            through: isoDay.test(client.pending.through) ? client.pending.through : null,
+          }
         : null;
-      const existing = sql.get`SELECT pendingSince, remindedAt, remindedSecurity, pendingVersion, pendingBuildId FROM tet_desktop_apps WHERE computer=${computer}`;
+      const existing = sql.get`SELECT pendingSince, remindedAt, remindedSecurity, pendingVersion, pendingBuildId, pendingThrough FROM tet_desktop_apps WHERE computer=${computer}`;
       // A newer downloaded version during the same waiting spell keeps the first pendingSince and remindedAt.
       const pendingSince = pending ? (existing?.pendingSince ?? now()) : null;
       const remindedAt = pending ? (existing?.remindedAt ?? null) : null;
       const remindedSecurity = pending ? (existing?.remindedSecurity ?? null) : null;
-      sql.run`INSERT INTO tet_desktop_apps(computer,name,version,buildId,through,keepsTabs,seen,pendingVersion,pendingBuildId,pendingSince,remindedAt,remindedSecurity)
-        VALUES (${computer},${name},${version},${buildId},${dayText},${keepsTabs},${now()},${pending?.version ?? null},${pending?.buildId ?? null},${pendingSince},${remindedAt},${remindedSecurity})
+      sql.run`INSERT INTO tet_desktop_apps(computer,name,version,buildId,through,keepsTabs,seen,pendingVersion,pendingBuildId,pendingThrough,pendingSince,remindedAt,remindedSecurity)
+        VALUES (${computer},${name},${version},${buildId},${dayText},${keepsTabs},${now()},${pending?.version ?? null},${pending?.buildId ?? null},${pending?.through ?? null},${pendingSince},${remindedAt},${remindedSecurity})
         ON CONFLICT(computer) DO UPDATE SET name=excluded.name, version=excluded.version, buildId=excluded.buildId, through=excluded.through,
           keepsTabs=excluded.keepsTabs, seen=excluded.seen, pendingVersion=excluded.pendingVersion, pendingBuildId=excluded.pendingBuildId,
-          pendingSince=excluded.pendingSince, remindedAt=excluded.remindedAt, remindedSecurity=excluded.remindedSecurity`;
+          pendingThrough=excluded.pendingThrough, pendingSince=excluded.pendingSince, remindedAt=excluded.remindedAt, remindedSecurity=excluded.remindedSecurity`;
       sql.run`DELETE FROM tet_desktop_apps WHERE seen<${now() - IN_USE}`;
       const hadPending = existing?.pendingSince != null;
-      return hadPending !== !!pending || (!!pending && (existing?.pendingVersion !== pending.version || existing?.pendingBuildId !== pending.buildId));
+      return hadPending !== !!pending || (!!pending && (
+        existing?.pendingVersion !== pending.version ||
+        existing?.pendingBuildId !== pending.buildId ||
+        existing?.pendingThrough !== pending.through
+      ));
     },
-    morning, close, waitingRestarts, urgentRestarts,
-    stillPending: computer => !!sql.get`SELECT 1 FROM tet_desktop_apps WHERE computer=${computer} AND pendingSince IS NOT NULL AND seen>${now() - IN_USE}`,
-    // The home wakes immediately (outside quiet hours) for an important security fix, and every morning for feature news or waiting updates.
-    nextDue() {
+    morning, close, waitingRestarts, urgentRestarts, restartTargets, spellsValid,
+    // The home wakes immediately (outside quiet hours) for an unplanned important security fix, and every morning for feature news or waiting updates.
+    nextDue({ plannedUrgent = new Set(), plannedRestarts = new Set() } = {}) {
       if (!home?.reachable()) return null;
-      if (urgentRestarts().length) return isQuietTime(quietHours, now()) ? quietEnd(now()) : now();
-      const wantsMorning = state()?.off === 0 || (remindersOn() && pendingDesktops().some(row => row.remindedAt == null));
+      const hasNewUrgent = urgentRestarts().some(({ entry, targets }) =>
+        targets.some(row => !plannedUrgent.has(`${entry.id}:${row.computer}:${row.pendingSince}`)));
+      if (hasNewUrgent) return isQuietTime(quietHours, now()) ? quietEnd(now()) : now();
+      const wantsMorning = state()?.off === 0 || (remindersOn() && pendingDesktops().some(row =>
+        row.remindedAt == null && !plannedRestarts.has(`${row.computer}:${row.pendingSince}`)));
       if (!wantsMorning) return null;
       return isQuietTime(quietHours, now()) ? quietEnd(now()) : quietEnd(now(), "08:00");
     },
@@ -194,13 +212,14 @@ export function createFeatureNews(db, { now, quietHours, quietEnd, entries = [] 
     settle(ids, toldIds, eventId, { restarts = [], urgent = [] } = {}) {
       settleIds(toldIds, "told", eventId);
       settleIds(ids, "left out", eventId);
-      const reminded = new Set([...restarts, ...this.restartComputersFor(toldIds)]);
+      const reminded = new Set([...restarts.map(item => typeof item === "string" ? item : item.computer), ...this.restartComputersFor(toldIds)]);
       for (const computer of reminded) {
         sql.run`UPDATE tet_desktop_apps SET remindedAt=${now()} WHERE computer=${computer} AND pendingSince IS NOT NULL AND remindedAt IS NULL`;
       }
-      for (const { id, day: entryDay, computers } of urgent) {
+      for (const { id, day: entryDay, targets = [] } of urgent) {
         settleIds([id], "told", eventId);
-        for (const computer of computers) {
+        for (const target of targets) {
+          const computer = typeof target === "string" ? target : target.computer;
           sql.run`UPDATE tet_desktop_apps SET remindedAt=COALESCE(remindedAt,${now()}),
             remindedSecurity=CASE WHEN remindedSecurity IS NULL OR remindedSecurity<${entryDay} THEN ${entryDay} ELSE remindedSecurity END
             WHERE computer=${computer} AND pendingSince IS NOT NULL`;
@@ -232,6 +251,7 @@ export function createFeatureNews(db, { now, quietHours, quietEnd, entries = [] 
             pendingUpdate: {
               version: row.pendingVersion || undefined,
               buildId: row.pendingBuildId || undefined,
+              through: row.pendingThrough || undefined,
               waitingSince: new Date(row.pendingSince).toISOString(),
               ...(row.remindedAt != null && { remindedAt: new Date(row.remindedAt).toISOString() }),
             },

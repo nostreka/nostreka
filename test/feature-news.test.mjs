@@ -242,7 +242,7 @@ test("a desktop feature waiting in a downloaded update comes with a restart requ
   w.matters.features.seen({
     app: "desktop", through: "2026-07-01", computer: "mac-1", name: "MacBook",
     version: "0.1a50", buildId: "20260701120000", keepsTabs: true,
-    pending: { version: "0.1a51", buildId: "20260702060000" },
+    pending: { version: "0.1a51", buildId: "20260702060000", through: "2026-07-02" },
   });
   w.turn = ({ say, offered }) => say("Nowe projekty — uruchom ponownie Nostrekę, karty zostaną.", offered);
   await w.at("2026-07-02T08:00:00Z");
@@ -307,7 +307,7 @@ test("an important security fix writes immediately outside quiet hours, waits du
   w.matters.features.seen({
     app: "desktop", through: "2026-07-01", computer: "mac-1", name: "MacBook",
     version: "0.1a50", buildId: "20260701120000", keepsTabs: true,
-    pending: { version: "0.1a51", buildId: "20260702220000" },
+    pending: { version: "0.1a51", buildId: "20260702220000", through: "2026-07-02" },
   });
   await w.at("2026-07-02T23:00:00Z");
   assert.equal(w.prompts.length, 0);
@@ -325,7 +325,7 @@ test("an important security fix writes immediately outside quiet hours, waits du
   w.matters.features.seen({
     app: "desktop", through: "2026-07-01", computer: "pc-2", name: "Draugr",
     version: "0.1a50", buildId: "20260701120000", keepsTabs: true,
-    pending: { version: "0.1a51", buildId: "20260702220000" },
+    pending: { version: "0.1a51", buildId: "20260702220000", through: "2026-07-02" },
   });
   assert.equal(w.matters.nextDue(), Date.parse("2026-07-03T14:30:00Z"));
   await w.at("2026-07-03T14:30:00Z");
@@ -368,4 +368,144 @@ test("update_reminders tool parses status as read-only and on/off as state chang
   assert.equal(parseCall("update_reminders", { action: "status" }).change, false);
   assert.equal(parseCall("update_reminders", { action: "off" }).change, true);
   assert.equal(parseCall("update_reminders", { action: "on" }).change, true);
+});
+
+test("an earlier build from the same day or a build without pending.through does not claim newer changes", async t => {
+  const w = start(t, [change("2026-06-30", "Old")]);
+  w.boot([
+    change("2026-07-02", "Same-day feature", { in: ["desktop"] }),
+    change("2026-07-02", "Same-day security", { in: ["desktop"], security: true }),
+  ]);
+  w.turn = ({ say, offered }) => say("Wiadomość.", offered);
+  // Morning build from 2026-07-02 whose changes.json only reaches 2026-07-01.
+  w.now = Date.parse("2026-07-02T07:00:00Z");
+  w.matters.features.seen({
+    app: "desktop", through: "2026-07-01", computer: "mac-1", name: "MacBook",
+    version: "0.1a50", buildId: "20260701120000", keepsTabs: true,
+    pending: { version: "0.1a51", buildId: "20260702060000", through: "2026-07-01" },
+  });
+  await w.at("2026-07-02T08:00:00Z");
+  assert.equal(w.prompts.length, 0);
+  // Build without pending.through also claims no specific changes or security fixes.
+  w.matters.features.seen({
+    app: "desktop", through: "2026-07-01", computer: "mac-1", name: "MacBook",
+    version: "0.1a50", buildId: "20260701120000", keepsTabs: true,
+    pending: { version: "0.1a52", buildId: "20260702120000" },
+  });
+  await w.at("2026-07-02T14:00:00Z");
+  assert.equal(w.prompts.length, 0);
+  // Later build that declares pending.through: 2026-07-02 triggers the urgent security fix immediately.
+  w.matters.features.seen({
+    app: "desktop", through: "2026-07-01", computer: "mac-1", name: "MacBook",
+    version: "0.1a53", buildId: "20260701120000", keepsTabs: true,
+    pending: { version: "0.1a53", buildId: "20260702180000", through: "2026-07-02" },
+  });
+  await w.at("2026-07-02T18:30:00Z");
+  assert.equal(w.prompts.length, 1);
+  assert.match(w.prompts[0], /Same-day security/);
+});
+
+test("a restart between turn start and say rejects the stale turn and re-queues remaining news", async t => {
+  const w = start(t, [change("2026-06-30", "Old")]);
+  w.boot([
+    change("2026-07-02", "Home feature", { in: ["home"] }),
+    change("2026-07-02", "Desktop feature", { in: ["desktop"] }),
+  ]);
+  w.now = Date.parse("2026-07-02T07:00:00Z");
+  w.matters.features.seen({
+    app: "desktop", through: "2026-07-01", computer: "mac-1", name: "MacBook",
+    version: "0.1a50", buildId: "20260701120000", keepsTabs: true,
+    pending: { version: "0.1a51", buildId: "20260702060000", through: "2026-07-02" },
+  });
+  let step = 0;
+  w.turn = async ({ say, offered }) => {
+    step += 1;
+    if (step === 1) {
+      // Computer restarts while Tet is composing its reply!
+      w.matters.features.seen({
+        app: "desktop", through: "2026-07-02", computer: "mac-1", name: "MacBook",
+        version: "0.1a51", buildId: "20260702060000", keepsTabs: true, pending: null,
+      });
+      await assert.rejects(say("Uruchom ponownie MacBooka.", offered), /no longer active/);
+      return;
+    }
+    await say("Nowa funkcja już działa.", offered);
+  };
+  await w.at("2026-07-02T08:00:00Z");
+  assert.equal(w.sent.length, 0);
+  // Next check reconciles the rejected turn and immediately delivers fresh news without needsRestart.
+  await w.at("2026-07-02T08:01:00Z");
+  assert.equal(w.prompts.length, 2);
+  assert.doesNotMatch(w.prompts[1], /needsRestart/);
+  assert.equal(w.sent.length, 1);
+  assert.equal(w.sent[0].text, "Nowa funkcja już działa.");
+});
+
+test("defer nextCheck and failure backoff are respected for both urgent and waiting restart reminders", async t => {
+  // 1) Urgent security reminder: defer nextCheck + failure backoff.
+  const w = start(t, [change("2026-06-30", "Old")]);
+  w.boot([change("2026-07-02", "Urgent sec", { in: ["desktop"], security: true })]);
+  w.now = Date.parse("2026-07-02T14:00:00Z");
+  w.matters.features.seen({
+    app: "desktop", through: "2026-07-01", computer: "mac-1", name: "MacBook",
+    version: "0.1a50", buildId: "20260701120000", keepsTabs: true,
+    pending: { version: "0.1a51", buildId: "20260702120000", through: "2026-07-02" },
+  });
+  const later = "2026-07-02T16:00:00Z";
+  w.turn = ({ defer }) => defer({ nextCheck: later });
+  await w.at("2026-07-02T14:00:00Z");
+  assert.equal(w.prompts.length, 1);
+  assert.equal(w.matters.nextDue(), Date.parse(later));
+  await w.at("2026-07-02T15:00:00Z");
+  assert.equal(w.prompts.length, 1, "must not re-run before nextCheck");
+  // Simulate turn failure at 16:00 -> exponential backoff (60s), no tight loop.
+  w.turn = ({ event }) => { w.results.set(event.eventId, "failed"); };
+  await w.at("2026-07-02T16:00:00Z");
+  assert.equal(w.prompts.length, 2);
+  await w.at("2026-07-02T16:00:10Z");
+  assert.equal(w.prompts.length, 2, "must respect failure backoff");
+  assert.equal(w.matters.nextDue(), Date.parse("2026-07-02T16:01:10Z"));
+
+  // 2) Bare 3-day waiting reminder: defer nextCheck + failure backoff.
+  const w2 = start(t, [change("2026-06-30", "Old")]);
+  w2.now = Date.parse("2026-07-01T10:00:00Z");
+  w2.matters.features.seen({
+    app: "desktop", through: "2026-07-01", computer: "pc-1", name: "Draugr",
+    version: "0.1a50", buildId: "20260701090000", keepsTabs: true,
+    pending: { version: "0.1a51", buildId: "20260701100000" },
+  });
+  const later2 = "2026-07-05T10:00:00Z";
+  w2.turn = ({ defer }) => defer({ nextCheck: later2 });
+  await w2.at("2026-07-05T08:00:00Z");
+  assert.equal(w2.prompts.length, 1);
+  assert.equal(w2.matters.nextDue(), Date.parse(later2));
+  await w2.at("2026-07-05T09:00:00Z");
+  assert.equal(w2.prompts.length, 1, "must not re-run waiting reminder before nextCheck");
+  w2.turn = ({ event }) => { w2.results.set(event.eventId, "failed"); };
+  await w2.at("2026-07-05T10:00:00Z");
+  assert.equal(w2.prompts.length, 2);
+  await w2.at("2026-07-05T10:00:10Z");
+  assert.equal(w2.prompts.length, 2, "must respect waiting reminder failure backoff");
+  assert.equal(w2.matters.nextDue(), Date.parse("2026-07-05T10:01:10Z"));
+});
+
+test("know_news on the last news piece allows defer to return closed:true, and withdrawn news invalidates cleanly", async t => {
+  const w = start(t, [change("2026-06-30", "Old")]);
+  const piece = await w.matters.news.share({}, { environmentId: "home", threadId: "worker" }, { task: "app#abcd", works: "Działa.", next: "Nic." }, signal);
+  let deferResult;
+  w.turn = async ({ defer }) => {
+    w.matters.news.know([piece.id], { id: piece.id, from: "conversation", reason: "Person already saw it in thread" });
+    deferResult = await defer({});
+  };
+  await w.at("2026-07-01T10:01:00Z");
+  assert.deepEqual(deferResult, { closed: true });
+
+  // Withdrawing a piece mid-turn makes active() reject with 409 instead of throwing a TypeError.
+  const piece2 = await w.matters.news.share({}, { environmentId: "home", threadId: "worker" }, { task: "app#efgh", works: "Działa 2.", next: "Nic." }, signal);
+  w.turn = async ({ say }) => {
+    await w.matters.news.share({}, { environmentId: "home", threadId: "worker" }, { withdraw: piece2.id }, signal);
+    await assert.rejects(say("Stara nowina."), /no longer active/);
+  };
+  await w.at("2026-07-01T11:00:00Z");
+  assert.equal(w.sent.length, 0);
 });

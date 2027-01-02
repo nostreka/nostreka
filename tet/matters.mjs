@@ -1222,11 +1222,11 @@ export function createMatters(db, {
     quietEnd, news, features,
     valid({ spaceId: s, kind, subject, eventId, status }, check) {
       if (kind === "news") {
-        const pendingRestarts = (check.restarts ?? []).some(id => features.stillPending(id));
-        const pendingUrgent = (check.urgent ?? []).some(item => item.computers.some(id => features.stillPending(id)));
-        return status === "ready"
-          ? (check.ids?.length ?? 0) + (check.features?.length ?? 0) > 0 || pendingRestarts || pendingUrgent
-          : !!news.left(check.ids ?? []).length || (check.features?.length ?? 0) > 0 || pendingRestarts || pendingUrgent;
+        if (check.restartSpells?.length && !features.spellsValid(check.restartSpells)) return false;
+        if (status === "ready") {
+          return (check.ids?.length ?? 0) + (check.features?.length ?? 0) + (check.restarts?.length ?? 0) + (check.urgent?.length ?? 0) > 0;
+        }
+        return Boolean(news.left(check.ids ?? []));
       }
       if (kind === "idea") {
         const idea = ideas.read(s, subject);

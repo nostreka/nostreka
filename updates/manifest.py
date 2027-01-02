@@ -4,6 +4,7 @@
 import configparser
 from datetime import datetime
 import hashlib
+import json
 import lzma
 import os
 from pathlib import Path
@@ -99,11 +100,20 @@ def write_update(image, resources, target, archive, out):
             digest.update(chunk)
             checksum.update(chunk)
     filename = f"nostreka-{version}-{build}-{platform}-{digest.hexdigest()[:12]}.mar"
+    changes_through = None
+    changes_file = resources / "nostreka-client" / "changes.json"
+    if changes_file.is_file():
+        value = json.loads(changes_file.read_text(encoding="utf-8")).get("through")
+        if isinstance(value, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+            changes_through = value
     root = ET.Element("updates")
-    update = ET.SubElement(
-        root, "update", type="minor", appVersion=version, displayVersion=version,
-        platformVersion=gecko, buildID=build,
-    )
+    update_attrs = {
+        "type": "minor", "appVersion": version, "displayVersion": version,
+        "platformVersion": gecko, "buildID": build,
+    }
+    if changes_through:
+        update_attrs["changesThrough"] = changes_through
+    update = ET.SubElement(root, "update", **update_attrs)
     ET.SubElement(
         update, "patch", type="complete", URL=f"{base.rstrip('/')}/{filename}",
         hashFunction="sha512", hashValue=digest.hexdigest(), size=str(archive.stat().st_size),

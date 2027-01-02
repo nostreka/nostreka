@@ -135,7 +135,12 @@ async function pendingUpdate() {
     const um = Cc["@mozilla.org/updates/update-manager;1"]?.getService(Ci.nsIUpdateManager);
     const ready = await um?.getReadyUpdate();
     if (!ready || !READY_UPDATE_STATES.has(ready.state)) return null;
-    return { version: ready.appVersion || "", buildId: ready.buildID || "" };
+    let through = null;
+    try {
+      const raw = ready.getProperty("changesThrough");
+      if (typeof raw === "string" && /^\d{4}-\d{2}-\d{2}$/.test(raw)) through = raw;
+    } catch {}
+    return { version: ready.appVersion || "", buildId: ready.buildID || "", ...(through && { through }) };
   } catch {
     return null;
   }

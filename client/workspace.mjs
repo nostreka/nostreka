@@ -243,7 +243,6 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
       name: info.name,
       version: info.version,
       buildId: info.buildId,
-      keepsTabs: info.keepsTabs,
       pending: info.pending ?? null,
     };
     if (JSON.stringify(next) === JSON.stringify(desktopInfo)) return;

@@ -127,8 +127,14 @@ test("when Tet is switched off after it took the news, it goes back to the sende
   await w.share("Praca w tle działa.");
   await w.check();
   assert.equal(w.sent.length, 0);
+  // After the second silent turn Tet takes it up again only in an hour.
+  await w.check();
+  await w.check();
+  assert.equal(w.matters.nextDue(), w.now + hour);
   w.on = false;
-  await w.check(hour);
+  assert.equal(w.matters.nextDue(), w.now);
+  await w.check();
+  assert.equal(w.back.length, 1);
   await w.check(48 * hour);
   assert.deepEqual([w.sent.length, w.back.length, w.shown], [0, 1, ["worker"]]);
   assert.match(w.back[0], /Praca w tle działa\.\n\nOtwórz ustawienia/);

@@ -46,13 +46,14 @@ export function createEvents(db, { home, now, quietHours, recent, startEvent, ev
   const restartKey = ({ computer, pendingSince }) => `${computer}:${pendingSince}`;
   const urgentKeysOf = list => list.flatMap(item =>
     (item.targets ?? []).map(t => `${item.id ?? item.entry?.id}:${t.computer}:${t.pendingSince}`));
+  const urgentRestartKeys = list => [...new Set(list.flatMap(item => (item.targets ?? []).map(restartKey)))];
   function plannedNews() {
     const row = sql.get`SELECT data FROM tet_events WHERE kind='news' AND status='ready' ORDER BY due LIMIT 1`;
     if (!row) return { urgent: new Set(), restarts: new Set() };
     const d = JSON.parse(row.data);
     return {
       urgent: new Set(d.plannedUrgent ?? urgentKeysOf(d.urgent ?? [])),
-      restarts: new Set(d.plannedRestarts ?? (d.restarts ?? []).map(restartKey)),
+      restarts: new Set([...(d.plannedRestarts ?? (d.restarts ?? []).map(restartKey)), ...urgentRestartKeys(d.urgent ?? [])]),
     };
   }
   function queueNews(due = now(), data = {}) {
@@ -87,12 +88,12 @@ export function createEvents(db, { home, now, quietHours, recent, startEvent, ev
       if (!sql.run`UPDATE tet_events SET status=${status},reason=${reason},due=${due ?? null}
           WHERE eventId=${eventId} AND status=${row.status}`.changes) return;
       if (kind === "news") {
-        const { ids = [], morning, features: offered = [], told = [], restarts = [], urgent = [], restartSpells = [] } = data;
+        const { ids = [], morning, features: offered = [], told = [], restarts = [], urgent = [], featureRestarts = {}, restartSpells = [] } = data;
         const staleRestarts = status !== "said" && restartSpells.length > 0 && !features.spellsValid(restartSpells);
         report?.settle(eventId, status === "said");
         if (status === "said") {
           news.told(ids, eventId);
-          features.settle(morning ? offered : [], morning ? told : [], eventId, { restarts, urgent });
+          features.settle(morning ? offered : [], morning ? told : [], eventId, { restarts, urgent, featureRestarts });
         } else if (morning && status === "seen" && reason !== silent && !staleRestarts) {
           features.settle(offered, told, eventId);
         }
@@ -114,7 +115,7 @@ export function createEvents(db, { home, now, quietHours, recent, startEvent, ev
           ...(status !== "said" && !staleRestarts && { reason }),
           ...(!fresh && {
             plannedUrgent: [...prevUrgent],
-            plannedRestarts: restarts.map(restartKey),
+            plannedRestarts: [...new Set([...restarts.map(restartKey), ...urgentRestartKeys(urgent)])],
           }),
         };
         queueNews(fresh ? now() : due ?? now() + 60 * minute, nextData);
@@ -236,8 +237,10 @@ export function createEvents(db, { home, now, quietHours, recent, startEvent, ev
     if (quiet()) return;
     await news.settle(signal);
     if (signal.aborted) return;
-    if (urgentDue()) queueNews(now(), { plannedUrgent: urgentKeysOf(features.urgentRestarts()) });
-    else {
+    if (urgentDue()) {
+      const urgentNow = features.urgentRestarts();
+      queueNews(now(), { plannedUrgent: urgentKeysOf(urgentNow), plannedRestarts: urgentRestartKeys(urgentNow) });
+    } else {
       const dueMorning = morningDue();
       if (dueMorning) queueNews(now(), dueMorning);
     }
@@ -276,7 +279,14 @@ export function createEvents(db, { home, now, quietHours, recent, startEvent, ev
       const restarts = features.waitingRestarts().filter(row => !urgentComputers.has(row.computer));
       const hasOther = pieces.length > 0 || restarts.length > 0 || urgent.length > 0;
       const spellMap = new Map();
-      for (const entry of added) for (const row of features.restartTargets(entry)) spellMap.set(row.computer, { computer: row.computer, pendingSince: row.pendingSince });
+      const featureRestarts = {};
+      for (const entry of added) {
+        const targets = features.restartTargets(entry);
+        if (targets.length) {
+          featureRestarts[entry.id] = targets.map(row => ({ computer: row.computer, pendingSince: row.pendingSince }));
+          for (const row of targets) spellMap.set(row.computer, { computer: row.computer, pendingSince: row.pendingSince });
+        }
+      }
       for (const row of restarts) spellMap.set(row.computer, { computer: row.computer, pendingSince: row.pendingSince });
       for (const { targets } of urgent) for (const row of targets) spellMap.set(row.computer, { computer: row.computer, pendingSince: row.pendingSince });
       Object.assign(data, {
@@ -284,6 +294,7 @@ export function createEvents(db, { home, now, quietHours, recent, startEvent, ev
         features: added.map(entry => entry.id),
         restarts: restarts.map(row => ({ computer: row.computer, pendingSince: row.pendingSince })),
         urgent: urgent.map(({ entry, targets }) => ({ id: entry.id, day: entry.day, targets: targets.map(row => ({ computer: row.computer, pendingSince: row.pendingSince })) })),
+        featureRestarts,
         restartSpells: [...spellMap.values()],
         morning: added.length ? features.morning() : undefined,
         text: [

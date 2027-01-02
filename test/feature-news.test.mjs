@@ -509,3 +509,63 @@ test("know_news on the last news piece allows defer to return closed:true, and w
   await w.at("2026-07-01T11:00:00Z");
   assert.equal(w.sent.length, 0);
 });
+
+test("morning defer and failure backoff hold when one computer qualifies for both urgent security and 3-day waiting", async t => {
+  const w = start(t, [change("2026-06-30", "Old")]);
+  // Update waits > 3 days (since 2026-07-01T10:00Z).
+  w.now = Date.parse("2026-07-01T10:00:00Z");
+  w.matters.features.seen({
+    app: "desktop", through: "2026-07-01", computer: "mac-1", name: "MacBook",
+    version: "0.1a50", buildId: "20260701090000", keepsTabs: true,
+    pending: { version: "0.1a51", buildId: "20260701100000", through: "2026-07-05" },
+  });
+  // On morning of 2026-07-05, an important security fix also matches the same computer.
+  w.boot([change("2026-07-05", "Morning urgent sec", { in: ["desktop"], security: true })]);
+  const later = "2026-07-05T10:00:00Z";
+  w.turn = ({ defer }) => defer({ nextCheck: later });
+  await w.at("2026-07-05T08:00:00Z");
+  assert.equal(w.prompts.length, 1);
+  assert.equal(w.matters.nextDue(), Date.parse(later));
+  await w.at("2026-07-05T09:00:00Z");
+  assert.equal(w.prompts.length, 1, "must not preempt deferred urgent+waiting reminder");
+  // Failure at 10:00 backs off instead of looping.
+  w.turn = ({ event }) => { w.results.set(event.eventId, "failed"); };
+  await w.at("2026-07-05T10:00:00Z");
+  assert.equal(w.prompts.length, 2);
+  await w.at("2026-07-05T10:00:10Z");
+  assert.equal(w.prompts.length, 2, "must not loop on failure for overlapping urgent+waiting");
+  assert.equal(w.matters.nextDue(), Date.parse("2026-07-05T10:01:10Z"));
+});
+
+test("a second computer downloading the update mid-turn is not marked reminded by a message that only named the first", async t => {
+  const w = start(t, [change("2026-06-30", "Old")]);
+  w.boot([change("2026-07-02", "New desktop UI", { in: ["desktop"] })]);
+  w.now = Date.parse("2026-07-02T07:00:00Z");
+  w.matters.features.seen({
+    app: "desktop", through: "2026-07-01", computer: "comp-a", name: "MacBook",
+    version: "0.1a50", buildId: "20260701120000", keepsTabs: true,
+    pending: { version: "0.1a51", buildId: "20260702060000", through: "2026-07-02" },
+  });
+  w.turn = async ({ say, offered }) => {
+    // Computer B downloads the update while Tet is composing the message that only names Computer A.
+    w.matters.features.seen({
+      app: "desktop", through: "2026-07-01", computer: "comp-b", name: "Draugr",
+      version: "0.1a50", buildId: "20260701120000", keepsTabs: true,
+      pending: { version: "0.1a51", buildId: "20260702073000", through: "2026-07-02" },
+    });
+    await say("Nowe UI na MacBooku — uruchom ponownie.", offered);
+  };
+  await w.at("2026-07-02T08:00:00Z");
+  assert.equal(w.sent.length, 1);
+  const status = w.matters.features.desktopStatus().computers;
+  const compA = status.find(c => c.name === "MacBook");
+  const compB = status.find(c => c.name === "Draugr");
+  assert.ok(compA.pendingUpdate.remindedAt, "comp-a was named in the message and should be marked reminded");
+  assert.equal(compB.pendingUpdate.remindedAt, undefined, "comp-b joined mid-turn and must NOT be marked reminded");
+  // After 3 days, comp-b still receives its own waiting reminder.
+  w.turn = ({ say }) => say("Przypomnienie dla Draugra.");
+  await w.at("2026-07-06T08:00:00Z");
+  assert.equal(w.sent.length, 2);
+  assert.match(w.prompts[1], /"name":"Draugr"/);
+  assert.doesNotMatch(w.prompts[1], /"name":"MacBook"/);
+});

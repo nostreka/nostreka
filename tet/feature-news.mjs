@@ -198,31 +198,23 @@ export function createFeatureNews(db, { now, quietHours, quietEnd, entries = [] 
       let room = ROOM;
       return rows.filter(entry => (room -= told(entry).length) >= 0);
     },
-    // Computers whose pending update was covered by the feature-news entries Tet actually told.
-    restartComputersFor(entryIds) {
-      const byId = new Map(entries.map(entry => [entry.id, entry]));
-      const ids = new Set();
-      for (const id of entryIds) {
-        const entry = byId.get(id);
-        if (!entry) continue;
-        for (const row of restartTargets(entry)) ids.add(row.computer);
-      }
-      return [...ids];
-    },
-    settle(ids, toldIds, eventId, { restarts = [], urgent = [] } = {}) {
+    settle(ids, toldIds, eventId, { restarts = [], urgent = [], featureRestarts = {} } = {}) {
       settleIds(toldIds, "told", eventId);
       settleIds(ids, "left out", eventId);
-      const reminded = new Set([...restarts.map(item => typeof item === "string" ? item : item.computer), ...this.restartComputersFor(toldIds)]);
-      for (const computer of reminded) {
-        sql.run`UPDATE tet_desktop_apps SET remindedAt=${now()} WHERE computer=${computer} AND pendingSince IS NOT NULL AND remindedAt IS NULL`;
+      const reminded = new Map();
+      for (const item of restarts) reminded.set(`${item.computer}:${item.pendingSince}`, item);
+      for (const id of toldIds) {
+        for (const item of featureRestarts[id] ?? []) reminded.set(`${item.computer}:${item.pendingSince}`, item);
+      }
+      for (const { computer, pendingSince } of reminded.values()) {
+        sql.run`UPDATE tet_desktop_apps SET remindedAt=${now()} WHERE computer=${computer} AND pendingSince=${pendingSince} AND remindedAt IS NULL`;
       }
       for (const { id, day: entryDay, targets = [] } of urgent) {
         settleIds([id], "told", eventId);
-        for (const target of targets) {
-          const computer = typeof target === "string" ? target : target.computer;
+        for (const { computer, pendingSince } of targets) {
           sql.run`UPDATE tet_desktop_apps SET remindedAt=COALESCE(remindedAt,${now()}),
             remindedSecurity=CASE WHEN remindedSecurity IS NULL OR remindedSecurity<${entryDay} THEN ${entryDay} ELSE remindedSecurity END
-            WHERE computer=${computer} AND pendingSince IS NOT NULL`;
+            WHERE computer=${computer} AND pendingSince=${pendingSince}`;
         }
       }
     },

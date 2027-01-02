@@ -411,6 +411,21 @@ test("only what changed and is not paused reaches the model, with what the perso
   assert.equal(records[1].before.text, "Waits for the laptop.");
 });
 
+test("a record says what the task asked for, and a new description alone is no news", async t => {
+  const s = setup(t);
+  const event = (uid, type, payload, created_at = "2026-03-28T10:00:00Z") => ({ issue_uid: uid, type, actor: "seszat", created_at, payload });
+  const decision = { "nostreka.decisions": [{ choice: "The mark covers reminders too." }] };
+  const long = "Background. ".repeat(200) + "Treat reminders the same way.";
+  s.eventsByProject = new Map([["two-project", []], ["one-project", [
+    event("mark", "issue.created", { title: "mark", body: "Old wording.", metadata: decision }),
+    event("mark", "issue.updated", { body: long }, "2026-03-28T11:00:00Z"),
+    event("reworded", "issue.created", { title: "reworded", body: "Old wording." }, "2026-03-27T05:00:00Z"),
+    event("reworded", "issue.updated", { body: "New wording." }),
+  ]]]);
+  await s.open().check();
+  assert.deepEqual(recordsIn(s.prompts[0]).map(row => [row.uid, row.asked]), [["mark", long]]);
+});
+
 test("an item without an answer to what the person could do is left out, and so is one that names no record", async t => {
   const s = setup(t), sent = [];
   const db = new DatabaseSync(":memory:");

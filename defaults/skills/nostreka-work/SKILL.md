@@ -37,7 +37,9 @@ Tasks and documents can be available independently. Check the service the
 work needs. A new home may simply have no projects yet.
 
 - Run `ntsk` only if `NTSK_SERVER` or a configured wrapper selects the
-  ledger. Otherwise the CLI may start a separate empty one. Never start a
+  ledger. Otherwise the CLI may start a separate empty one. Check the variable
+  with `printenv NTSK_SERVER`. Don't list or search the whole environment,
+  because that prints the access token into the conversation. Never start a
   second ledger or redirect the connection to work around an outage.
 - Document tools can be absent, disabled or visible without a working
   connection to the home. Use the result of the requested operation to

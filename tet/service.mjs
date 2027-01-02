@@ -2254,7 +2254,7 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
         return lib.finishHandoff(p) ? modified(true) : false;
       }
       case "catalog": {
-        if (p.client) features.seen(p.client);
+        if (p.client && features.seen(p.client)) void watches.updateWake().catch(() => {});
         const handoffs = ownerRequest ? lib.handoffs() : undefined;
         const refs = contactOnly ? [] : p.threads ?? [];
         const assignments = refs.length ? [] : lib.assignments();

@@ -1303,6 +1303,7 @@ export function createAssistant(db, { mailFiles, home, hosts, readers = hosts, l
       }
       // The home passes on the whole message of this turn, so the matter gets the person's words and not a retelling.
       case "whats_new": return matters.features.switch(args.action === "on");
+      case "update_reminders": return matters.features.switchReminders(args.action === "on");
       case "answer_news": return matters.news.answer(args.id, project => spaceOpen(s, project), { words, note: args.note, commandId }, signal);
       case "inform_agent": {
         const found = await threads.find(s, args, signal);
@@ -1587,7 +1588,7 @@ export function createAssistant(db, { mailFiles, home, hosts, readers = hosts, l
     if (["list_spaces", "space_status", "space_report", "edit_space", "move_to_space", "collect_into_project", "offer_project"].includes(name) && !ownerTurn) fail(403, "Only the owner’s current request can list or change Spaces.");
     if (name === "search_documents" && !ownerTurn) fail(403, "Only the owner’s current request can search documents.");
     if (name === "lookup_context" && !ownerTurn) fail(403, "Only the owner’s current request can look up project context.");
-    if (name === "whats_new" && !ownerTurn) fail(403, "Only the owner’s current message can ask what is new.");
+    if (["whats_new", "update_reminders"].includes(name) && !ownerTurn) fail(403, "Only the owner’s current message can ask what is new or change update reminders.");
     if (name === "answer_news" && !ownerTurn) fail(403, "Only the owner’s current message can answer news.");
     if (name === "know_news" && event?.kind !== "news") fail(403, "Only an event turn about news can record this.");
     if (name === "report_friction" && !ownerTurn) fail(403, "Reports can be saved only while answering the owner.");
@@ -1716,6 +1717,7 @@ export function createAssistant(db, { mailFiles, home, hosts, readers = hosts, l
         return memoryContext(result);
       }
       case "whats_new": return matters.features.list(args.days ?? 14, args.offset);
+      case "update_reminders": return matters.features.desktopStatus();
       case "standing_rules": return { rules: integrations.rules(s) };
       case "inspect_integration": return integrations.inspect(s, args.integration, signal);
       // An event turn reads in the background: no images for the person and no card for a question from the server.

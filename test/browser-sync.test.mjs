@@ -114,7 +114,7 @@ async function profile(client, devices, store, extra = {}) {
     ...sharing, ...settings, canonicalJSON, Services, AbortController, URL, managed: true, usingConnect: false,
     hasProtectedSidebar: () => false, checkSidebar() {}, allHosts: () => [], observePlaces: () => () => {},
     PathUtils: { join: (_, name) => name }, Connect: { restore: () => client },
-    protectLocal: value => value, readLocal: value => value,
+    protectLocal: value => value, readLocal: value => value, setDesktopName() {},
     IOUtils: {
       getChildren: () => [], exists: () => true, readJSON: () => ({ value: { credentials, local } }),
       writeJSON: (_, { value }) => { local = structuredClone(value.local); }, setPermissions() {},

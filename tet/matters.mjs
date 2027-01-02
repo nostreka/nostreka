@@ -1221,7 +1221,13 @@ export function createMatters(db, {
   const events = createEvents(db, { home, now, quietHours, recent, startEvent, eventResult, ideas, atomic, initiative, allowed, updateWake, changed,
     quietEnd, news, features,
     valid({ spaceId: s, kind, subject, eventId, status }, check) {
-      if (kind === "news") return status === "ready" ? check.ids.length + check.features.length > 0 : !!news.left(check.ids);
+      if (kind === "news") {
+        if (check.restartSpells?.length && !features.spellsValid(check.restartSpells)) return false;
+        if (status === "ready") {
+          return (check.ids?.length ?? 0) + (check.features?.length ?? 0) + (check.restarts?.length ?? 0) + (check.urgent?.length ?? 0) > 0;
+        }
+        return Boolean(news.left(check.ids ?? []));
+      }
       if (kind === "idea") {
         const idea = ideas.read(s, subject);
         return idea?.status === "ready" && idea.pending === eventId && enabled(s) && check.scope === hash(spaces.get(s)) &&

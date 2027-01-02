@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { createHash, randomUUID } from "node:crypto";
 import { aborted } from "node:util";
+import { readFileSync } from "node:fs";
 import { open as openFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { AuthOrchestrationOperateScope, managedCapabilityDenial, PROVIDER_SEND_TURN_MAX_FILE_BYTES, RuntimeMode, sessionGrantsScope, WS_METHODS } from "@seszat/contracts";
@@ -74,6 +75,10 @@ async function picked({ path, name, mime, size, modified, base64 }, stream) {
     } finally { await file.close(); }
   }
 }
+
+// The last day whose changes this copy has, so that Tet tells only about what is in it. Missing when it runs from the sources.
+let through;
+try { through = JSON.parse(readFileSync(new URL("../changes.json", import.meta.url), "utf8")).through; } catch {}
 
 export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFile = picked, localOwner = () => false, followThread = follow, standaloneLibrary, saved,
   useHost = (host, run) => run(host) }) {
@@ -1398,8 +1403,10 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     const base = catalog;
     // A copy saved before digests were stripped names lists that it lacks.
     const have = base?.marks && Object.fromEntries(Object.entries(base.marks).filter(([name]) => base[name]));
+    // The server of the web app reads this for every home. Only an open page means that somebody uses the web app.
+    const used = through && (native || views.size);
     const next = joinParts(base, await library("catalog", "personal",
-      { notices: true, ...(!homeConfig.remote && { threads }), have },
+      { notices: true, ...(!homeConfig.remote && { threads }), have, ...(used && { client: { app: native ? "desktop" : "web", through } }) },
       // A read stuck on a lost channel must not hold the old list for minutes. The web app gives it as long.
       AbortSignal.timeout(20_000)));
     // A cold web channel can open History while navigation or a change
@@ -1893,7 +1900,7 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     if (home && (!catalog || (homeOffline && (v.mode === "tet" || originRef)))) {
       if (shown || (v.mode === "thread" && !originRef)) scheduleRefresh();
       else await refresh().catch(() => {});
-    }
+    } else if (home && through && !native && views.size === 1) scheduleRefresh(); // Says that the web app is in use.
     ensure(v);
     if (v.mode === "space") return state(v);
     if (catalog && !homeOffline && shown) {

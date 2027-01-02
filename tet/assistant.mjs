@@ -21,6 +21,7 @@ import { createBackgroundWork } from "./background-work.mjs";
 import { createPages } from "./pages.mjs";
 import { createPeople } from "./people.mjs";
 import { agentThreads } from "./threads.mjs";
+import { installedChanges } from "./feature-news.mjs";
 import { createMatters, resultPrefix } from "./matters.mjs";
 import { createTaskReviews } from "./task-reviews.mjs";
 import { createGitSourceManager, validateRepoUrl } from "../shared/git-sources.mjs";
@@ -821,7 +822,7 @@ export function createAssistant(db, { mailFiles, home, hosts, readers = hosts, l
 
   const matters = createMatters(db, {
     home, integrations, changed, deliver, storeFiles, startEvent, eventResult, allowed, jobResult, recent, quietHours,
-    contact: () => conversation.contact(),
+    contact: () => conversation.contact(), featureChanges: config.featureChanges ?? installedChanges(),
     forgetFiles: id => conversation.forgetFiles(resultPrefix(id)),
     lookup, initiativeSpaces: config.initiativeSpaces ?? [{ spaceId: "personal" }], taskReviews, readable: ideaReadable, now,
     async respondJob(s, { ref, messageId }, response, signal) {
@@ -1301,6 +1302,7 @@ export function createAssistant(db, { mailFiles, home, hosts, readers = hosts, l
         return entry;
       }
       // The home passes on the whole message of this turn, so the matter gets the person's words and not a retelling.
+      case "whats_new": return matters.features.switch(args.action === "on");
       case "answer_news": return matters.news.answer(args.id, project => spaceOpen(s, project), { words, note: args.note, commandId }, signal);
       case "inform_agent": {
         const found = await threads.find(s, args, signal);
@@ -1585,6 +1587,7 @@ export function createAssistant(db, { mailFiles, home, hosts, readers = hosts, l
     if (["list_spaces", "space_status", "space_report", "edit_space", "move_to_space", "collect_into_project", "offer_project"].includes(name) && !ownerTurn) fail(403, "Only the owner’s current request can list or change Spaces.");
     if (name === "search_documents" && !ownerTurn) fail(403, "Only the owner’s current request can search documents.");
     if (name === "lookup_context" && !ownerTurn) fail(403, "Only the owner’s current request can look up project context.");
+    if (name === "whats_new" && !ownerTurn) fail(403, "Only the owner’s current message can ask what is new.");
     if (name === "answer_news" && !ownerTurn) fail(403, "Only the owner’s current message can answer news.");
     if (name === "know_news" && event?.kind !== "news") fail(403, "Only an event turn about news can record this.");
     if (name === "report_friction" && !ownerTurn) fail(403, "Reports can be saved only while answering the owner.");
@@ -1712,6 +1715,7 @@ export function createAssistant(db, { mailFiles, home, hosts, readers = hosts, l
         recordReadThreads(result.citations?.map(c => c.ref));
         return memoryContext(result);
       }
+      case "whats_new": return matters.features.list(args.days ?? 14, args.offset);
       case "standing_rules": return { rules: integrations.rules(s) };
       case "inspect_integration": return integrations.inspect(s, args.integration, signal);
       // An event turn reads in the background: no images for the person and no card for a question from the server.

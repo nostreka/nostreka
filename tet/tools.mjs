@@ -52,7 +52,8 @@ const routingPolicy = z.strictObject({
   }),
 });
 const actions = {
-  say: tool("Event turns only. End the turn with one message to the person about this event. Plain text is private.", { text: z.string().trim().min(1).max(64000) }, true),
+  say: tool("Event turns only. End the turn with one message to the person about this event. Plain text is private.", { text: z.string().trim().min(1).max(64000),
+    featureNews: z.array(key).optional().describe("Only for an event with changes in Nostreka: the ids of those that the text tells.") }, true),
   defer: tool("Event turns only. End silently with a reason and a future time to reconsider. For a matter that needs no further reply, omit nextCheck.",
     { reason: text, nextCheck: instant.optional() }, true),
   know_news: tool("Event turns about news only. Record that the person already knows one piece, so that it is not told. Check first: it has to follow from a conversation, their answer to a question or a task they accepted. Your own guess that it does not matter is no reason.",
@@ -60,6 +61,8 @@ const actions = {
   answer_news: tool("When the person answers news you or the home told them, pass their message to the conversation that leads the matter. The home sends this turn's message word for word. Ask first when it is unclear what they want, such as with “I don't want this”. Thanks alone needs no answer.",
     { id: key.describe("The id of the news, or the eventId of the message that told it. home lists both under news."),
       note: text.optional().describe("What the words refer to, when they do not say it themselves, such as your question before a short yes.") }, true),
+  whats_new: tool("What is new in Nostreka and in you, as installed here. Use list when the person asks what is new or what changed, and answer with what serves them, not with the whole list. An entry says when it is switched off here or waits for an update of an app. Everything else works, and switchedOn names parts that are on, so don't make those a condition. With nextOffset there is more: read on before you say what matters most. off stops your morning news about new features when the person does not want them (“nie pisz mi o nowościach”), and on brings them back. News about their own work is separate and goes on.",
+    { action: z.enum(["list", "on", "off"]), days: z.int().min(1).max(60).optional().describe("How far back to list. 14 days by default."), offset: z.int().min(0).optional().describe("nextOffset of the page before.") }, true),
   home: tool("Refresh the current Space's sources, personal instructions, skills, watches and work.", {}),
   ask_person: tool("Ask one connected person’s Tet. Use their exact name from home. A queued question has no answer yet.",
     { person: key, question: text }, true),
@@ -216,7 +219,7 @@ export function parseCall(name, input) {
   if (name === "threads" && (args.threadId ? !args.environmentId || args.status : args.cursor)) {
     fail(400, "To read, provide environmentId and threadId without a status filter.");
   }
-  const change = (operation.change && !(name === "standing_rules" && args.action === "list") && !(name === "move_to_space" && args.preview)) || (name === "call_helper" && result.data.name !== "compare_releases") ||
+  const change = (operation.change && !(["standing_rules", "whats_new"].includes(name) && args.action === "list") && !(name === "move_to_space" && args.preview)) || (name === "call_helper" && result.data.name !== "compare_releases") ||
     (name === "edit_helper" && !["read", "test"].includes(result.data.action)) ||
     (name === "run_skill" && !!result.data.helpers);
   return { args, change };

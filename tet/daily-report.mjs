@@ -4,6 +4,17 @@ import { isQuietTime } from "./watch-guidance.mjs";
 
 const day = 86_400_000;
 
+// The local day whose morning message may go out now: from 08:00 to noon, outside quiet hours.
+export function morningOf(quietHours, at) {
+  const [date, time] = new Date(at).toLocaleString("sv-SE", { timeZone: quietHours.timeZone }).split(" ");
+  const { start, end } = quietHours;
+  // A late end of quiet hours still leaves an hour for delivery.
+  const delayed = (start <= "08:00" || start > end) && end > "08:00";
+  const minutes = value => Number(value.slice(0, 2)) * 60 + Number(value.slice(3, 5));
+  const latest = delayed ? Math.max(12 * 60, minutes(end) + 60) : 12 * 60;
+  if (time >= "08:00" && minutes(time) < latest && !isQuietTime(quietHours, at)) return date;
+}
+
 function selection(spaces, care, { items, spaces: exceptions, levels }) {
   const personal = spaces.find(row => row.id === "personal");
   if (!personal) return { personal: null, holders: [], rows: [] };
@@ -226,27 +237,17 @@ function compose(items, records) {
 }
 
 export function createDailyReport(db, { spaces, care, settings, enabled, quietHours, events, pausedPlans,
-  reports = async () => ({ reports: [], partial: false }), write, deliver, news, now = Date.now }) {
+  reports = async () => ({ reports: [], partial: false }), write, deliver, news, features, now = Date.now }) {
   db.exec("CREATE TABLE IF NOT EXISTS tet_daily_report (id INTEGER PRIMARY KEY CHECK(id=1), date TEXT, until INTEGER, pending TEXT)");
   // What the last reports said, so that a matter which moved to a new task is not told again.
   db.exec("CREATE TABLE IF NOT EXISTS tet_daily_report_told (date TEXT PRIMARY KEY, text TEXT NOT NULL)");
   const sql = db.createTagStore();
-  const calendar = new Intl.DateTimeFormat("sv-SE", { timeZone: quietHours.timeZone, year: "numeric", month: "2-digit",
-    day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
   const stop = new AbortController();
+  // Tet has something of its own for the same message.
+  const waits = () => !!news?.waiting().length || !!features?.waiting().length;
   let active, timer;
 
-  function morning(at) {
-    const [date, time] = calendar.format(at).split(" ");
-    const { start, end } = quietHours;
-    // A late end of quiet hours still leaves an hour for delivery.
-    const delayed = (start <= "08:00" || start > end) && end > "08:00";
-    const minutes = value => Number(value.slice(0, 2)) * 60 + Number(value.slice(3));
-    const latest = delayed ? Math.max(12 * 60, minutes(end) + 60) : 12 * 60;
-    if (time >= "08:00" && minutes(time) < latest &&
-        !isQuietTime(quietHours, at)) return date;
-  }
-
+  const morning = at => morningOf(quietHours, at);
   const selected = () => selection(spaces(), care, settings());
   const key = ({ holders, rows }) => JSON.stringify([
     holders.map(space => [space.id, space.name]).sort(),
@@ -301,11 +302,11 @@ export function createDailyReport(db, { spaces, care, settings, enabled, quietHo
       pending = { scope, until, text, id: "daily-report/" + date };
       // Give Tet one report interval to tell the waiting news. A retry of a standalone
       // delivery must never join a new message, even after a lost acknowledgement.
-      if (text && news?.waiting().length) pending.joinUntil = now() + 300_000;
+      if (text && waits()) pending.joinUntil = now() + 300_000;
       sql.run`INSERT OR REPLACE INTO tet_daily_report VALUES(1,${last?.date ?? null},${since},${JSON.stringify(pending)})`;
     }
     if (pending.joinUntil) {
-      if (pending.joinUntil > now() && news.waiting().length) return;
+      if (pending.joinUntil > now() && waits()) return;
       delete pending.joinUntil;
       save(pending);
     }
@@ -334,6 +335,7 @@ export function createDailyReport(db, { spaces, care, settings, enabled, quietHo
         save(pending);
       }
     },
+    on: () => selected().holders.length > 0,
     // Whether what happens in this project reaches the person in the report.
     covers: project => selection(spaces(), care, settings()).rows.some(row => row.id === project),
     start() {

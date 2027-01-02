@@ -1072,6 +1072,16 @@ Set `"documentSearch": true` in the home's private configuration and restart the
 - With a query the answer has `content`: `files` counts the versions of supported documents and images in reach and `searched` those whose text was searched. The rest are `pending`, `withoutText` (probably scans), `unreadable` (damaged or protected with a password), `tooLarge` (over 20 MiB), `cloudOnly` or `queryTooShort`. A file read to the end without finding text (`withoutText`) is complete. Other omissions set `incomplete` and add a gap with the source `content`. `ocrPages` counts pages read by OCR. `blankPages` counts pages without readable text. Only pages skipped or left unread through errors or limits create a gap. A direct read reports their count in `unreadPages`.
 - Files that are only in the cloud are never downloaded for this. The text of a changed, deleted or hidden document stops matching at once. The home removes it from the file on its next pass.
 
+##### What is new, told by Tet
+
+Tet tells each person about new features that already work for them, in its morning message between 08:00 and noon, after quiet hours. A home that was off then waits for the next morning. It is on by default and needs no caretaker or tasks.
+
+- The package brings `changes.json`, made from `docs/changelog/index.html` by `seszat/changes.mjs`. The home fetches nothing for it and sends nothing out. `data-in` and `data-needs` in the changelog say where a change has to be installed and which part of the home has to be on. A comment in that file lists the values.
+- The first start passes over everything that is there already. A change that needs a part which is off, such as `projects`, waits and becomes news once the part is on.
+- Apps add `client: { app, through }` to `catalog`: `desktop`, `web` or `phone`, and the last day whose changes they have. A change in an app waits until an app used in the last 14 days has it. Older apps send nothing.
+- Tet gets what was added once and chooses what this person will use. When nothing fits, there is no message. `tet_feature_news` records what was told (`told`), what Tet left out (`left out`) and what was there before (`before`), without any text of the conversation.
+- “What's new?” answers from the same list. “Don't write to me about new features” turns the messages off, and asking for them turns them on again without catching up.
+
 ##### Optional projects for conversations
 
 Set `"projects": true` in the home's private configuration and restart the home to enable optional repository-free projects and persistent project assignment on threads. It is off by default; before it is enabled no `projectId` column is added to `lib_threads` and existing behavior is unchanged.

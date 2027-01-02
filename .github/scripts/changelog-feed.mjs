@@ -114,6 +114,33 @@ export function parseChangelogDays(html) {
   return days;
 }
 
+// What Tet needs to know about a change: where it has to be installed and which part of the home has to be on.
+const APPS = ["desktop", "web", "phone"];
+export const NEEDS = ["projects", "document-search", "library", "caretaker", "daily-report", "tasks", "backup"];
+const plain = html => decodeHtmlEntities(html.replace(/<[^>]+>/g, " ")).replace(/\s+/g, " ").trim();
+
+export function parseChangelogEntries(html) {
+  return parseChangelogDays(html).map(({ id, html: body }) => {
+    const seen = new Set();
+    const entries = [...body.matchAll(/<li\b([^>]*)>([\s\S]*?)<\/li>/g)].map(([, attrs, content]) => {
+      const title = plain(/<strong>([\s\S]*?)<\/strong>/.exec(content)?.[1] ?? "");
+      const words = name => (getAttr(attrs, name) ?? "").split(" ").filter(Boolean);
+      const places = words("data-in"), needs = words("data-needs");
+      if (!title || !places.length || !(places.every(app => APPS.includes(app)) || (places.length === 1 && ["home", "other"].includes(places[0]))))
+        throw new Error(`Say in data-in where "${title}" (${id}) has to be installed: home, other or apps out of ${APPS.join(", ")}`);
+      if (needs.some(need => !NEEDS.includes(need))) throw new Error(`Unknown data-needs of "${title}" (${id}). Use: ${NEEDS.join(", ")}`);
+      const refs = [...content.matchAll(/<a\b[^>]*>([\w.-]+#\d+)<\/a>/g)].map(match => match[1]);
+      // The first pull request names the entry, so that a better wording does not make it news again.
+      let key = `${id}/${refs[0] ?? title}`;
+      while (seen.has(key)) key += "+";
+      seen.add(key);
+      return { id: key, title, text: plain(content.replace(/<strong>[\s\S]*?<\/strong>/, "").replace(/<a\b[^>]*>[\w.-]+#\d+<\/a>/g, "")), in: places, needs, refs };
+    });
+    const releases = [...body.matchAll(/github\.com\/nostreka\/([\w.-]+)\/releases\/tag\/v?([\w.-]+)/g)].map(([, repo, version]) => ({ repo, version }));
+    return { id, entries, releases };
+  });
+}
+
 export function renderAtomFeed(html, { maxEntries = DEFAULT_MAX_ENTRIES } = {}) {
   const days = parseChangelogDays(html).slice(0, maxEntries);
   const feedUpdated = `${days[0].id}T12:00:00Z`;
@@ -128,7 +155,7 @@ export function renderAtomFeed(html, { maxEntries = DEFAULT_MAX_ENTRIES } = {}) 
       `    <link rel="alternate" type="text/html" href="${escapeXmlAttr(url)}"/>`,
       `    <published>${timestamp}</published>`,
       `    <updated>${timestamp}</updated>`,
-      `    <content type="html">${escapeXmlText(day.html)}</content>`,
+      `    <content type="html">${escapeXmlText(day.html.replace(/<li\b[^>]*>/g, "<li>"))}</content>`,
       "  </entry>",
     ].join("\n");
   });

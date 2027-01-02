@@ -4,6 +4,7 @@ import * as DateTime from "effect/DateTime";
 import { fail, granted } from "../shared/seszat.mjs";
 import { createEvents, requeued } from "./events.mjs";
 import { createIdeas } from "./ideas.mjs";
+import { createFeatureNews } from "./feature-news.mjs";
 import { createNews } from "./news.mjs";
 import { pageSite } from "../client/view/integration.js";
 import { requestKey, workerFiles, workPublication } from "./jobs.mjs";
@@ -211,7 +212,7 @@ function recentEntries(entries, budget, compact) {
 }
 
 export function createMatters(db, {
-  home, quietHours, backgroundWork, integrations, updateWake, changed, initiativeSpaces = [], lookup, taskReviews,
+  home, quietHours, backgroundWork, integrations, updateWake, changed, initiativeSpaces = [], lookup, taskReviews, featureChanges,
   recent, settings, jobResult: readResult, respondJob, jobInSpace, spaceOpen = () => true, keep = () => {}, recoverJob, taskHost, taskBrief, startTask, control, deliver, storeFiles, forgetFiles, startEvent, eventResult, allowed, readable, contact, dormant = () => false, now = Date.now,
   supports = () => true,
 }) {
@@ -1213,13 +1214,14 @@ export function createMatters(db, {
   const initiative = s => enabled(s) && !paused(s);
 
   const quietEnd = (at, time = quietHours.end) => occurrence({ days: [1, 2, 3, 4, 5, 6, 7], time, timeZone: quietHours.timeZone }, at);
+  const features = createFeatureNews(db, { now, quietHours, quietEnd, entries: featureChanges });
   // The observers whose changes an idea came from. Ideas queued before one check could cover several name just one.
   const observed = check => check.sources ?? (check.integration
     ? [{ integration: check.integration, revision: check.observerRevision, previous: check.previous }] : []);
   const events = createEvents(db, { home, now, quietHours, recent, startEvent, eventResult, ideas, atomic, initiative, allowed, updateWake, changed,
-    quietEnd, news,
+    quietEnd, news, features,
     valid({ spaceId: s, kind, subject, eventId, status }, check) {
-      if (kind === "news") return status === "ready" ? check.ids.length > 0 : !!news.left(check.ids);
+      if (kind === "news") return status === "ready" ? check.ids.length + check.features.length > 0 : !!news.left(check.ids);
       if (kind === "idea") {
         const idea = ideas.read(s, subject);
         return idea?.status === "ready" && idea.pending === eventId && enabled(s) && check.scope === hash(spaces.get(s)) &&
@@ -2070,7 +2072,7 @@ export function createMatters(db, {
     if (added(data) && data.work) return { space: row.spaceId, ref: data.work.ref };
   }
 
-  return { list, reminders, monitors, entrusted, allEntrusted, endedEntrusted, entrustedActive, add, launch, launched, adopt, agentMatter, threadMatters, adopts, holds, serves, spaceOfThread, write, stop, read, fileRun, tell, manage, postpone, check, afterMessage, unavailable, initiative, setInitiative, setIdeas, ideasOn, ideas, news,
+  return { list, reminders, monitors, entrusted, allEntrusted, endedEntrusted, entrustedActive, add, launch, launched, adopt, agentMatter, threadMatters, adopts, holds, serves, spaceOfThread, write, stop, read, fileRun, tell, manage, postpone, check, afterMessage, unavailable, initiative, setInitiative, setIdeas, ideasOn, ideas, news, features,
     onCard, contactWork, labelHelpers,
     cardStates(since = 0) {
       const result = [];

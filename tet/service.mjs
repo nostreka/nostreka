@@ -853,11 +853,12 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
       return { environmentId: target.environmentId, threadId: target.threadId };
     },
   });
+  const { features } = assistant.background;
   const taskHostOf = threadId => lib.environmentOf(threadId) ?? homeEnvironmentId;
   const dailyReport = caretaker && createDailyReport(db, {
     spaces: () => lib.spaces(), care: space => caretaker.read(space), settings: assistant.autonomy.settings,
     enabled: () => granted(home) && home.ready && assistant.backgroundWork.enabled, quietHours, now: config.now,
-    news, events: assistant.kata.events, pausedPlans: assistant.kata.pausedPlans,
+    news, features, events: assistant.kata.events, pausedPlans: assistant.kata.pausedPlans,
     reports: async (holders, options, signal) => {
       const results = await Promise.all(holders.map(space => frictionReports.serious(space, options, signal)));
       return { reports: results.flatMap(row => row.reports), partial: results.some(row => row.partial) };
@@ -867,6 +868,12 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
   });
 
   if (dailyReport) assistant.background.events.attachReport(dailyReport);
+  const switchable = {
+    projects: () => projectsEnabled, "document-search": () => !!documentText, library: () => !!deliveries, backup: () => !!config.backup,
+    tasks: () => !!assistant.kata, caretaker: () => !!caretaker && lib.spaces().some(space => !space.archived && !space.kataProject && caretaker.read(space).mode !== "off"),
+    "daily-report": () => !!dailyReport?.on(),
+  };
+  features.attach({ has: part => !!switchable[part]?.(), reachable: () => assistant.backgroundWork.enabled && !!conversation.contact() });
 
   addons = addonState({ home, readers, lib,
     label(rows) {
@@ -2247,6 +2254,7 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
         return lib.finishHandoff(p) ? modified(true) : false;
       }
       case "catalog": {
+        if (p.client) features.seen(p.client);
         const handoffs = ownerRequest ? lib.handoffs() : undefined;
         const refs = contactOnly ? [] : p.threads ?? [];
         const assignments = refs.length ? [] : lib.assignments();

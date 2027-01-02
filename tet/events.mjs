@@ -17,6 +17,7 @@ export const sentences = text => [...new Intl.Segmenter(undefined, { granularity
 export function createEvents(db, { home, now, quietHours, recent, startEvent, eventResult, ideas, atomic,
   initiative, updateWake, quietEnd, valid, allowed, fresh, changed, news }) {
   const sql = db.createTagStore();
+  let report;
   db.exec(`CREATE TABLE IF NOT EXISTS tet_events (
     eventId TEXT PRIMARY KEY, spaceId TEXT, kind TEXT, subject TEXT, data TEXT, status TEXT,
     due INTEGER, threadId TEXT, started INTEGER, reason TEXT, speech TEXT
@@ -59,6 +60,7 @@ export function createEvents(db, { home, now, quietHours, recent, startEvent, ev
           WHERE eventId=${eventId} AND status=${row.status}`.changes) return;
       if (kind === "news") {
         const { ids } = data;
+        report?.settle(eventId, status === "said");
         if (status === "said") news.told(ids, eventId);
         // Silence settles nothing. Something new need not wait for what Tet put off.
         const fresh = news.waiting().some(row => !ids.includes(row.id));
@@ -116,10 +118,14 @@ export function createEvents(db, { home, now, quietHours, recent, startEvent, ev
       fail(400, "Use at most two sentences about the matter.");
     const pieces = row.kind === "news" ? news.left(JSON.parse(row.data).ids) : [];
     if (row.kind === "news" && !pieces.length) fail(409, "The person knows all of this already. Use defer.");
-    const text = pieces.length ? args.text + "\n\n" + news.links(pieces) : link ? args.text + "\n\n[↩](" + link + ")" : args.text;
+    let text = pieces.length ? args.text + "\n\n" + news.links(pieces) : link ? args.text + "\n\n[↩](" + link + ")" : args.text;
     // Reserve the one disposition before awaiting the network. A lost acknowledgement
     // is reconciled against the actual assistant message when the run settles.
-    sql.run`UPDATE tet_events SET status='saying',speech=${text} WHERE eventId=${eventId}`;
+    atomic(() => {
+      const prefix = pieces.length && report?.reserve(eventId);
+      if (prefix) text = prefix + "\n\n" + text;
+      sql.run`UPDATE tet_events SET status='saying',speech=${text} WHERE eventId=${eventId}`;
+    });
     await send({ eventId, text });
     finish({ ...row, status: "saying", speech: text }, "said", null);
     return { eventId, said: true };
@@ -186,6 +192,17 @@ export function createEvents(db, { home, now, quietHours, recent, startEvent, ev
   async function offer(row, signal) {
     const { eventId, spaceId: s, kind } = row;
     const data = JSON.parse(row.data);
+    if (kind === "news" && report) {
+      if (isQuietTime({ timeZone: quietHours.timeZone, start: "00:00", end: "08:00" }, now()) &&
+          news.waiting().some(piece => isQuietTime(quietHours, piece.created))) {
+        sql.run`UPDATE tet_events SET due=${quietEnd(now(), "08:00")} WHERE eventId=${eventId}`;
+        return;
+      }
+      // The wake after quiet hours may beat the report timer. A failed report
+      // must not prevent Tet from telling the news on its own.
+      await report.check().catch(() => {});
+      if (signal.aborted || get(eventId)?.status !== "ready") return;
+    }
     const pieces = kind === "news" ? news.waiting() : [];
     if (kind === "news") Object.assign(data, { ids: pieces.map(piece => piece.id), text: news.prompt(pieces) });
     if (data.legacy && data.origin && await eventResult({ threadId: data.origin.threadId, eventId, legacy: true }) === "said")
@@ -263,5 +280,5 @@ export function createEvents(db, { home, now, quietHours, recent, startEvent, ev
     const at = Math.max(now(), Math.min(...times), retryAt);
     return isQuietTime(quietHours, at) ? quietEnd(at) : at;
   }
-  return { queue, newsArrived, active, respond, check, nextDue };
+  return { attachReport(value) { report = value; }, queue, newsArrived, active, respond, check, nextDue };
 }

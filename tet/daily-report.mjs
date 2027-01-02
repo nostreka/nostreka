@@ -219,7 +219,7 @@ function compose(items, records) {
 }
 
 export function createDailyReport(db, { spaces, care, settings, enabled, quietHours, events, pausedPlans,
-  reports = async () => ({ reports: [], partial: false }), write, deliver, now = Date.now }) {
+  reports = async () => ({ reports: [], partial: false }), write, deliver, news, now = Date.now }) {
   db.exec("CREATE TABLE IF NOT EXISTS tet_daily_report (id INTEGER PRIMARY KEY CHECK(id=1), date TEXT, until INTEGER, pending TEXT)");
   const sql = db.createTagStore();
   const calendar = new Intl.DateTimeFormat("sv-SE", { timeZone: quietHours.timeZone, year: "numeric", month: "2-digit",
@@ -238,25 +238,30 @@ export function createDailyReport(db, { spaces, care, settings, enabled, quietHo
         !isQuietTime(quietHours, at)) return date;
   }
 
+  const selected = () => selection(spaces(), care, settings());
+  const key = ({ holders, rows }) => JSON.stringify([
+    holders.map(space => [space.id, space.name]).sort(),
+    rows.map(row => [row.id, row.parentId, row.kataProject, row.holder]).sort(),
+  ]);
+  const read = () => sql.get`SELECT * FROM tet_daily_report`;
+  const save = pending => sql.run`UPDATE tet_daily_report SET pending=${JSON.stringify(pending)}`;
+  const complete = (date, until) => sql.run`UPDATE tet_daily_report SET date=${date},until=${until},pending=NULL`;
+
   async function run() {
     const until = now(), date = morning(until);
     if (!date || !enabled()) return;
-    const last = sql.get`SELECT * FROM tet_daily_report`;
+    const last = read();
     if (last?.date >= date) return;
-    const selected = () => selection(spaces(), care, settings());
+    let pending = JSON.parse(last?.pending ?? "null");
+    if (pending?.eventId) return; // Only the conversation can settle a reserved message.
     const { personal, holders, rows } = selected();
     if (!holders.length) {
       if (last) sql.run`DELETE FROM tet_daily_report WHERE date IS NULL OR date<${date}`;
       return;
     }
-    const key = ({ holders: h, rows: r }) => JSON.stringify([
-      h.map(space => [space.id, space.name]).sort(),
-      r.map(row => [row.id, row.parentId, row.kataProject, row.holder]).sort(),
-    ]);
     const scope = key({ holders, rows });
     const timed = () => AbortSignal.any([stop.signal, AbortSignal.timeout(240_000)]);
     const current = () => !stop.signal.aborted && enabled() && morning(now()) === date && scope === key(selected());
-    let pending = JSON.parse(last?.pending ?? "null");
     if (pending?.scope !== scope) {
       const since = last?.until ?? until - day;
       const readSignal = timed();
@@ -280,16 +285,41 @@ export function createDailyReport(db, { spaces, care, settings, enabled, quietHo
       }
       const text = compose(items, records);
       pending = { scope, until, text, id: "daily-report/" + date };
+      // Give Tet one report interval to tell the waiting news. A retry of a standalone
+      // delivery must never join a new message, even after a lost acknowledgement.
+      if (text && news?.waiting().length) pending.joinUntil = now() + 300_000;
       sql.run`INSERT OR REPLACE INTO tet_daily_report VALUES(1,${last?.date ?? null},${since},${JSON.stringify(pending)})`;
+    }
+    if (pending.joinUntil) {
+      if (pending.joinUntil > now() && news.waiting().length) return;
+      delete pending.joinUntil;
+      save(pending);
     }
     // A lost acknowledgement retries the same notification, including after a home restart.
     if (pending.text) await deliver(pending.id, pending.text, timed(), current);
-    sql.run`UPDATE tet_daily_report SET date=${date},until=${pending.until},pending=NULL`;
+    complete(date, pending.until);
   }
 
   const check = () => active ??= run().finally(() => { active = undefined; });
   return {
     check,
+    // Called in the same transactions as reserving and settling the news event.
+    reserve(eventId) {
+      const pending = JSON.parse(read()?.pending ?? "null");
+      if (!pending?.joinUntil || pending.eventId || pending.joinUntil <= now() || !enabled() ||
+          !morning(now()) || pending.scope !== key(selected())) return;
+      save({ ...pending, eventId, date: morning(now()) });
+      return pending.text;
+    },
+    settle(eventId, said) {
+      const pending = JSON.parse(read()?.pending ?? "null");
+      if (pending?.eventId !== eventId) return;
+      if (said) complete(pending.date, pending.until);
+      else {
+        delete pending.eventId;
+        save(pending);
+      }
+    },
     // Whether what happens in this project reaches the person in the report.
     covers: project => selection(spaces(), care, settings()).rows.some(row => row.id === project),
     start() {

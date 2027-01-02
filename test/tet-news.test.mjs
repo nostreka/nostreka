@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
+import { createDailyReport } from "../tet/daily-report.mjs";
 import { createMatters } from "../build/seszat/tet/matters.mjs";
 
 const hour = 3_600_000;
@@ -37,6 +38,21 @@ function start(t, { begin = "2026-07-01T10:00:00Z" } = {}) {
       sendBack: async (row, text) => { world.shown.push(row.from.threadId); world.back.push(text); },
       relay: async (row, text) => { world.relayed.push(text); return {}; },
     });
+  };
+  world.hours = hooks.quietHours;
+  world.report = (count = 30) => {
+    const report = createDailyReport(db, {
+      now: hooks.now, quietHours: hooks.quietHours, enabled: () => true, news: world.news,
+      spaces: () => [{ id: "personal", name: "Personal", seesOthers: true }], care: () => ({ mode: "care" }),
+      settings: () => ({ items: { report: "daily" }, spaces: {}, levels: {} }),
+      reports: async () => ({ reports: Array.from({ length: count }, (_, i) => ({
+        id: String(i), space: "Personal", symptom: `Risk ${i}`, link: `nostreka://task/${i}`,
+      })) }),
+      write: async () => ({ output: { items: Array.from({ length: count }, (_, i) => ({ record: i + 1, could: "Change", text: `Item ${i}` })) } }),
+      deliver: async (eventId, text) => world.sent.push({ eventId, text }),
+    });
+    world.matters.events.attachReport(report);
+    return report;
   };
   world.boot();
   world.share = (works, from = "worker") => world.news.share({}, { environmentId: "home", threadId: from }, { task: "app#abcd", works, now: "Otwórz ustawienia.", next: "Telefon jutro." }, signal);
@@ -177,4 +193,60 @@ test("the open conversation that leads the matter sends its news, and the person
   await assert.rejects(w.share("Więcej."), /Claim the task/);
   w.works = true;
   assert.equal((await w.share("Więcej.")).status, "ready");
+});
+
+test("the morning report stays intact before news, even when the wake beats the timer and the receipt is lost", async t => {
+  const w = start(t, { begin: "2026-07-01T23:00:00Z" });
+  w.hours.end = "07:00";
+  const report = w.report();
+  await w.share("Działa.");
+  await w.check(8 * hour);
+  assert.equal(w.prompts.length, 0);
+  w.turn = async ({ event }) => {
+    await w.matters.events.respond(event, "tet", "say", { text: "Nowiny." }, async message => {
+      w.sent.push(message);
+      w.results.set(event.eventId, "said");
+      throw Error("receipt lost");
+    });
+  };
+  await w.check(hour);
+  assert.equal(w.sent.length, 1);
+  assert.doesNotMatch(w.prompts[0], /Item 0/);
+  const lines = Array.from({ length: 30 }, (_, i) => `- Item ${i} [Risk ${i}](nostreka://task/${i})`);
+  assert.equal(w.sent[0].text, ["**Personal**", ...lines, "", "Nowiny.", "", "[Agenci dowożą sami](nostreka://task/uid)"].join("\n"));
+  await report.close();
+  w.boot();
+  const again = w.report();
+  w.now += hour;
+  await again.check(); // Timer first on restart, before the conversation is available.
+  await w.check();
+  await again.check();
+  assert.equal(w.prompts.length, 1);
+  assert.equal(w.sent.length, 1);
+  assert.equal((await w.share("Działa.")).status, "told");
+});
+
+test("a late news turn cannot repeat the report sent by the timer", async t => {
+  const w = start(t), report = w.report(1);
+  await w.share("Działa.");
+  await report.check();
+  w.turn = async ({ say }) => {
+    w.now += hour / 12;
+    await report.check();
+    await say("Nowiny.");
+  };
+  await w.check();
+  assert.deepEqual(w.sent.map(row => row.text), ["- Item 0 [Risk 0](nostreka://task/0)", "Nowiny.\n\n[Agenci dowożą sami](nostreka://task/uid)"]);
+});
+
+test("an empty morning starts no news turn and an empty report adds nothing to news", async t => {
+  const w = start(t), report = w.report(0);
+  await report.check();
+  await w.check();
+  assert.deepEqual(w.prompts, []);
+  assert.deepEqual(w.sent, []);
+  await w.share("Działa.");
+  w.turn = ({ say }) => say("Nowiny.");
+  await w.check();
+  assert.deepEqual(w.sent.map(row => row.text), ["Nowiny.\n\n[Agenci dowożą sami](nostreka://task/uid)"]);
 });

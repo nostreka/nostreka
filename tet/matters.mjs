@@ -1212,7 +1212,7 @@ export function createMatters(db, {
   const paused = s => !!sql.get`SELECT 1 FROM tet_paused WHERE spaceId=${s}`;
   const initiative = s => enabled(s) && !paused(s);
 
-  const quietEnd = at => occurrence({ days: [1, 2, 3, 4, 5, 6, 7], time: quietHours.end, timeZone: quietHours.timeZone }, at);
+  const quietEnd = (at, time = quietHours.end) => occurrence({ days: [1, 2, 3, 4, 5, 6, 7], time, timeZone: quietHours.timeZone }, at);
   // The observers whose changes an idea came from. Ideas queued before one check could cover several name just one.
   const observed = check => check.sources ?? (check.integration
     ? [{ integration: check.integration, revision: check.observerRevision, previous: check.previous }] : []);

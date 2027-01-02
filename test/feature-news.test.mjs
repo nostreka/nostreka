@@ -6,6 +6,7 @@ import { parseChangelogEntries } from "../.github/scripts/changelog-feed.mjs";
 import { packagedChanges } from "../seszat/changes.mjs";
 import { createDailyReport } from "../tet/daily-report.mjs";
 import { createMatters } from "../build/seszat/tet/matters.mjs";
+import { parseCall } from "../build/seszat/tet/tools.mjs";
 
 const hour = 3_600_000, signal = new AbortController().signal;
 const change = (day, title, more = {}) => ({ id: `${day}/${title}`, day, title, text: title + ".", in: ["home"], needs: [], ...more });
@@ -229,4 +230,142 @@ test("the package leaves out other products and waits for the Seszat release wit
     entries: [{ day: "2026-07-01", id: "2026-07-01/nostreka#1", title: "App.", text: "Text & more.", in: ["desktop", "web"], needs: ["projects"] }] });
   assert.throws(() => parseChangelogEntries(html.replace('data-in="other"', "")), /data-in/);
   assert.throws(() => parseChangelogEntries(html.replace("projects", "project")), /data-needs/);
+  const secHtml = section("2026-07-02", `<ul>${li('data-in="desktop" data-security="important"', "Sec fix", "nostreka#99")}</ul>`);
+  assert.equal(parseChangelogEntries(secHtml)[0].entries[0].security, true);
+  assert.throws(() => parseChangelogEntries(secHtml.replace("important", "high")), /data-security/);
+});
+
+test("a desktop feature waiting in a downloaded update comes with a restart request and tabs info, and counts as reminded", async t => {
+  const w = start(t, [change("2026-06-30", "Old")]);
+  w.boot([change("2026-07-02", "Projects UI", { in: ["desktop"] })]);
+  w.now = Date.parse("2026-07-02T07:00:00Z");
+  w.matters.features.seen({
+    app: "desktop", through: "2026-07-01", computer: "mac-1", name: "MacBook",
+    version: "0.1a50", buildId: "20260701120000", keepsTabs: true,
+    pending: { version: "0.1a51", buildId: "20260702060000" },
+  });
+  w.turn = ({ say, offered }) => say("Nowe projekty — uruchom ponownie Nostrekę, karty zostaną.", offered);
+  await w.at("2026-07-02T08:00:00Z");
+  assert.equal(w.prompts.length, 1);
+  assert.match(w.prompts[0], /"needsRestart":\[.*"name":"MacBook".*"keepsTabs":true/);
+  assert.match(w.prompts[0], /open tabs/);
+  // Already reminded via feature news, so waiting 4 more days sends no second bare reminder.
+  await w.at("2026-07-06T08:00:00Z");
+  assert.equal(w.prompts.length, 1);
+});
+
+test("a waiting update without news reminds once after 3 days, newer versions do not reset or repeat, and restart clears it", async t => {
+  const w = start(t, [change("2026-06-30", "Old")]);
+  w.turn = ({ say }) => say("Uruchom ponownie Nostrekę.");
+  w.now = Date.parse("2026-07-01T10:00:00Z");
+  w.matters.features.seen({
+    app: "desktop", through: "2026-07-01", computer: "pc-1", name: "Draugr",
+    version: "0.1a50", buildId: "20260701090000", keepsTabs: false,
+    pending: { version: "0.1a51", buildId: "20260701100000" },
+  });
+  // Too early on days 1 and 2.
+  await w.at("2026-07-02T08:00:00Z");
+  await w.at("2026-07-03T08:00:00Z");
+  assert.equal(w.prompts.length, 0);
+  // A newer pending version on day 3 keeps the original pendingSince (2026-07-01T10:00Z).
+  w.now = Date.parse("2026-07-03T12:00:00Z");
+  w.matters.features.seen({
+    app: "desktop", through: "2026-07-01", computer: "pc-1", name: "Draugr",
+    version: "0.1a50", buildId: "20260701090000", keepsTabs: false,
+    pending: { version: "0.1a52", buildId: "20260703110000" },
+  });
+  // Day 4 morning (>= 3 days since 2026-07-01T10:00Z): reminds once.
+  await w.at("2026-07-05T08:00:00Z");
+  assert.equal(w.prompts.length, 1);
+  assert.match(w.prompts[0], /"keepsTabs":false/);
+  assert.equal(w.sent.length, 1);
+  // Another newer version during the same waiting spell does NOT trigger a second reminder.
+  w.now = Date.parse("2026-07-06T07:00:00Z");
+  w.matters.features.seen({
+    app: "desktop", through: "2026-07-01", computer: "pc-1", name: "Draugr",
+    version: "0.1a50", buildId: "20260701090000", keepsTabs: false,
+    pending: { version: "0.1a53", buildId: "20260706060000" },
+  });
+  await w.at("2026-07-10T08:00:00Z");
+  assert.equal(w.prompts.length, 1);
+  // After restart (pending: null), status shows no pending update.
+  w.now = Date.parse("2026-07-10T09:00:00Z");
+  w.matters.features.seen({
+    app: "desktop", through: "2026-07-06", computer: "pc-1", name: "Draugr",
+    version: "0.1a53", buildId: "20260706060000", keepsTabs: false,
+    pending: null,
+  });
+  assert.equal(w.matters.features.desktopStatus().computers[0].pendingUpdate, undefined);
+});
+
+test("an important security fix writes immediately outside quiet hours, waits during quiet hours, and vanishes on restart", async t => {
+  const w = start(t, [change("2026-06-30", "Old")]);
+  w.boot([change("2026-07-02", "Critical fix", { in: ["desktop"], security: true })]);
+  w.turn = ({ say }) => say("Ważna poprawka bezpieczeństwa — uruchom ponownie Nostrekę.");
+  // Arrives during quiet hours (23:00): waits until 08:00.
+  w.now = Date.parse("2026-07-02T23:00:00Z");
+  w.matters.features.seen({
+    app: "desktop", through: "2026-07-01", computer: "mac-1", name: "MacBook",
+    version: "0.1a50", buildId: "20260701120000", keepsTabs: true,
+    pending: { version: "0.1a51", buildId: "20260702220000" },
+  });
+  await w.at("2026-07-02T23:00:00Z");
+  assert.equal(w.prompts.length, 0);
+  assert.equal(w.matters.nextDue(), Date.parse("2026-07-03T08:00:00Z"));
+  // User restarts before quiet hours end -> unsent reminder disappears.
+  w.now = Date.parse("2026-07-03T07:00:00Z");
+  w.matters.features.seen({
+    app: "desktop", through: "2026-07-02", computer: "mac-1", name: "MacBook",
+    version: "0.1a51", buildId: "20260702220000", keepsTabs: true, pending: null,
+  });
+  await w.at("2026-07-03T08:00:00Z");
+  assert.equal(w.prompts.length, 0);
+  // Second computer downloads the security fix in the afternoon (14:30): Tet writes immediately, not waiting for morning.
+  w.now = Date.parse("2026-07-03T14:30:00Z");
+  w.matters.features.seen({
+    app: "desktop", through: "2026-07-01", computer: "pc-2", name: "Draugr",
+    version: "0.1a50", buildId: "20260701120000", keepsTabs: true,
+    pending: { version: "0.1a51", buildId: "20260702220000" },
+  });
+  assert.equal(w.matters.nextDue(), Date.parse("2026-07-03T14:30:00Z"));
+  await w.at("2026-07-03T14:30:00Z");
+  assert.equal(w.prompts.length, 1);
+  assert.match(w.prompts[0], /Critical fix/);
+  assert.match(w.prompts[0], /"name":"Draugr".*"multipleComputers":true/);
+});
+
+test("unused computers do not trigger reminders and turning reminders off works independently of feature news", async t => {
+  const w = start(t, [change("2026-06-30", "Old")]);
+  w.turn = ({ say }) => say("Przypomnienie.");
+  w.now = Date.parse("2026-07-01T09:00:00Z");
+  w.matters.features.seen({
+    app: "desktop", through: "2026-07-01", computer: "old-laptop", name: "Stary",
+    version: "0.1a40", buildId: "20260701080000", keepsTabs: true,
+    pending: { version: "0.1a41", buildId: "20260701090000" },
+  });
+  // After 15 days without being seen, the unused computer triggers nothing.
+  await w.at("2026-07-16T08:00:00Z");
+  assert.equal(w.prompts.length, 0);
+  // Active computer with reminders switched off triggers nothing.
+  w.matters.features.switchReminders(false);
+  w.now = Date.parse("2026-07-16T09:00:00Z");
+  w.matters.features.seen({
+    app: "desktop", through: "2026-07-01", computer: "active-mac", name: "MacBook",
+    version: "0.1a50", buildId: "20260701080000", keepsTabs: true,
+    pending: { version: "0.1a51", buildId: "20260716080000" },
+  });
+  await w.at("2026-07-20T08:00:00Z");
+  assert.equal(w.prompts.length, 0);
+  assert.equal(w.matters.features.desktopStatus().updateReminders, "off");
+  // Switching reminders back on resumes them.
+  w.matters.features.switchReminders(true);
+  await w.at("2026-07-21T08:00:00Z");
+  assert.equal(w.prompts.length, 1);
+  assert.doesNotMatch(w.prompts[0], /"multipleComputers":true/);
+});
+
+test("update_reminders tool parses status as read-only and on/off as state changes", () => {
+  assert.equal(parseCall("update_reminders", { action: "status" }).change, false);
+  assert.equal(parseCall("update_reminders", { action: "off" }).change, true);
+  assert.equal(parseCall("update_reminders", { action: "on" }).change, true);
 });

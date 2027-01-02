@@ -44,14 +44,21 @@ export function createEvents(db, { home, now, quietHours, recent, startEvent, ev
   // One event tells all the news that waits. What arrives while one runs gets the next. The rows in the ledger of news decide
   // what is told, so a newer event may replace this one.
   function queueNews(due = now(), data = {}) {
-    if (!news.waiting().length && !features.waiting().length || sql.get`SELECT 1 FROM tet_events WHERE kind='news' AND status IN ('running','saying')`) return;
+    if (!news.waiting().length && !features.waiting().length && !features.waitingRestarts().length && !features.urgentRestarts().length ||
+        sql.get`SELECT 1 FROM tet_events WHERE kind='news' AND status IN ('running','saying')`) return;
     queue("personal", "news", "news", "news/" + randomUUID(), data, due);
   }
-  // The morning brings what is new in Nostreka in the same event, also when nothing else waits. A try that waits for its time counts.
+  // The morning brings what is new in Nostreka and any waiting-update reminder in the same event, also when nothing else waits.
   const morningQueued = date => sql.get`SELECT 1 FROM tet_events WHERE kind='news' AND status='ready' AND (due<=${now()} OR data->>'morning'=${date})`;
+  const readyNews = () => sql.get`SELECT 1 FROM tet_events WHERE kind='news' AND status='ready' AND due<=${now()}`;
+  function urgentDue() {
+    return features.urgentRestarts().length > 0 && !readyNews();
+  }
   function morningDue() {
     const date = features.morning();
-    return !!date && !morningQueued(date) && features.waiting().length > 0;
+    if (date && !morningQueued(date) && features.waiting().length > 0) return { morning: date };
+    if (features.waitingRestarts().length > 0 && !readyNews()) return {};
+    return null;
   }
   function newsArrived() {
     queueNews();
@@ -65,19 +72,23 @@ export function createEvents(db, { home, now, quietHours, recent, startEvent, ev
       if (!sql.run`UPDATE tet_events SET status=${status},reason=${reason},due=${due ?? null}
           WHERE eventId=${eventId} AND status=${row.status}`.changes) return;
       if (kind === "news") {
-        const { ids, morning, features: offered = [], told = [] } = data;
+        const { ids = [], morning, features: offered = [], told = [], restarts = [], urgent = [] } = data;
         report?.settle(eventId, status === "said");
-        if (status === "said") news.told(ids, eventId);
+        if (status === "said") {
+          news.told(ids, eventId);
+          features.settle(morning ? offered : [], morning ? told : [], eventId, { restarts, urgent });
+        } else if (morning && status === "seen" && reason !== silent) {
+          features.settle(offered, told, eventId);
+        }
         if (morning) {
           // One finished turn settles the list, whatever it chose. Without other news Tet gets a second try after silence and a few
           // after a failure, and then the list waits for the next morning.
-          if (status === "said" || (status === "seen" && reason !== silent)) features.settle(offered, told, eventId);
           const over = status === "said" || (status === "seen" && (reason !== silent || data.seen)) || (status === "failed" && changes.delay >= 15 * minute);
           if (over) features.close(morning);
           else changes = { ...changes, morning };
         }
         // Silence settles nothing. Something new need not wait for what Tet put off.
-        const fresh = news.waiting().some(row => !ids.includes(row.id));
+        const fresh = news.waiting().some(row => !ids.includes(row.id)) || features.urgentRestarts().length > 0;
         queueNews(fresh ? now() : due ?? now() + 60 * minute, { ...changes, ...(status === "seen" && { seen: true }), ...(status !== "said" && { reason }) });
         return;
       }
@@ -117,7 +128,9 @@ export function createEvents(db, { home, now, quietHours, recent, startEvent, ev
         return { closed: true };
       }
       if (row.kind === "news" && !args.nextCheck) {
-        if (news.left(JSON.parse(row.data).ids).length) fail(400, "This news still waits. Tell it with say, record with know_news what the person already knows, or name a time in nextCheck.");
+        const d = JSON.parse(row.data);
+        if (news.left(d.ids ?? []).length || (d.restarts ?? []).length || (d.urgent ?? []).length)
+          fail(400, "This news still waits. Tell it with say, record with know_news what the person already knows, or name a time in nextCheck.");
         finish(row, "seen", args.reason);
         return { closed: true };
       }
@@ -130,12 +143,12 @@ export function createEvents(db, { home, now, quietHours, recent, startEvent, ev
     if (!available(row)) fail(409, "Delivery is paused. Use defer.");
     if (row.kind === "matter" && !consultation && sentences(args.text) > 2)
       fail(400, "Use at most two sentences about the matter.");
-    const { ids = [], features: offered = [] } = JSON.parse(row.data);
+    const { ids = [], features: offered = [], restarts = [], urgent = [] } = JSON.parse(row.data);
     const pieces = row.kind === "news" ? news.left(ids) : [];
     const told = args.featureNews ?? [];
     if (told.some(id => !offered.includes(id))) fail(400, "Name in featureNews only ids from this turn.");
     if (offered.length && !args.featureNews) fail(400, "Give in featureNews the ids of the changes in Nostreka that your message tells, or [] when it tells none.");
-    if (row.kind === "news" && !pieces.length && !told.length) fail(409, "Nothing is left to tell. Use defer.");
+    if (row.kind === "news" && !pieces.length && !told.length && !restarts.length && !urgent.length) fail(409, "Nothing is left to tell. Use defer.");
     let text = pieces.length ? args.text + "\n\n" + news.links(pieces) : link ? args.text + "\n\n[↩](" + link + ")" : args.text;
     // Reserve the one disposition before awaiting the network. A lost acknowledgement
     // is reconciled against the actual assistant message when the run settles.
@@ -195,7 +208,11 @@ export function createEvents(db, { home, now, quietHours, recent, startEvent, ev
     if (quiet()) return;
     await news.settle(signal);
     if (signal.aborted) return;
-    if (morningDue()) queueNews(now(), { morning: features.morning() });
+    if (urgentDue()) queueNews(now());
+    else {
+      const dueMorning = morningDue();
+      if (dueMorning) queueNews(now(), dueMorning);
+    }
     const row = first();
     if (!row) return;
     try { await offer(row, signal); }
@@ -213,7 +230,8 @@ export function createEvents(db, { home, now, quietHours, recent, startEvent, ev
     const data = JSON.parse(row.data);
     if (kind === "news" && report) {
       if (isQuietTime({ timeZone: quietHours.timeZone, start: "00:00", end: "08:00" }, now()) &&
-          news.waiting().some(piece => isQuietTime(quietHours, piece.created))) {
+          news.waiting().some(piece => isQuietTime(quietHours, piece.created)) &&
+          !features.urgentRestarts().length) {
         sql.run`UPDATE tet_events SET due=${quietEnd(now(), "08:00")} WHERE eventId=${eventId}`;
         return;
       }
@@ -225,8 +243,23 @@ export function createEvents(db, { home, now, quietHours, recent, startEvent, ev
     const pieces = kind === "news" ? news.waiting() : [];
     if (kind === "news") {
       const added = features.waiting();
-      Object.assign(data, { ids: pieces.map(piece => piece.id), features: added.map(entry => entry.id), morning: added.length ? features.morning() : undefined,
-        text: [pieces.length && news.prompt(pieces), added.length && features.prompt(added, pieces.length > 0)].filter(Boolean).join("\n\n") });
+      const urgent = features.urgentRestarts();
+      const urgentComputers = new Set(urgent.flatMap(({ targets }) => targets.map(row => row.computer)));
+      const restarts = features.waitingRestarts().filter(row => !urgentComputers.has(row.computer));
+      const hasOther = pieces.length > 0 || restarts.length > 0 || urgent.length > 0;
+      Object.assign(data, {
+        ids: pieces.map(piece => piece.id),
+        features: added.map(entry => entry.id),
+        restarts: restarts.map(row => row.computer),
+        urgent: urgent.map(({ entry, targets }) => ({ id: entry.id, day: entry.day, computers: targets.map(row => row.computer) })),
+        morning: added.length ? features.morning() : undefined,
+        text: [
+          pieces.length && news.prompt(pieces),
+          added.length && features.prompt(added, hasOther),
+          urgent.length && features.urgentPrompt(urgent, pieces.length > 0 || added.length > 0 || restarts.length > 0),
+          restarts.length && features.restartPrompt(restarts, pieces.length > 0 || added.length > 0 || urgent.length > 0),
+        ].filter(Boolean).join("\n\n"),
+      });
     }
     if (data.legacy && data.origin && await eventResult({ threadId: data.origin.threadId, eventId, legacy: true }) === "said")
       return finish(row, "said", null);
@@ -298,7 +331,7 @@ export function createEvents(db, { home, now, quietHours, recent, startEvent, ev
     if (sql.get`SELECT 1 FROM tet_events WHERE status IN ('running','saying')`) return Math.max(now(), retryAt);
     const due = sql.get`SELECT min(due) AS due FROM tet_events WHERE status='ready'
       AND (kind!='idea' OR spaceId NOT IN (SELECT spaceId FROM tet_paused))`.due;
-    const times = [due, news.nextDue(), morningDue() ? now() : features.nextDue()].filter(at => at != null);
+    const times = [due, news.nextDue(), (urgentDue() || morningDue()) ? now() : features.nextDue()].filter(at => at != null);
     if (!times.length) return null;
     const at = Math.max(now(), Math.min(...times), retryAt);
     return isQuietTime(quietHours, at) ? quietEnd(at) : at;

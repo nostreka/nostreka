@@ -111,6 +111,60 @@ export const hostsTopic = "nostreka-hosts-changed";
 let callbacks;
 let stopped = false;
 let loaded;
+let desktopName = "";
+const computerIdPref = "nostreka.computerId";
+const READY_UPDATE_STATES = new Set(["pending", "pending-service", "pending-elevate", "applied", "applied-service"]);
+
+function computerId() {
+  let id = Services.prefs.getStringPref(computerIdPref, "").trim();
+  if (!id) {
+    id = Services.uuid.generateUUID().toString().slice(1, -1);
+    Services.prefs.setStringPref(computerIdPref, id);
+  }
+  return id;
+}
+
+function defaultDesktopName() {
+  const hostName = Services.dns.myHostName.split(".")[0].slice(0, 60);
+  if (hostName && hostName !== "localhost") return hostName;
+  return Services.appinfo.OS === "Darwin" ? "Mac" : "Linux";
+}
+
+async function pendingUpdate() {
+  try {
+    const um = Cc["@mozilla.org/updates/update-manager;1"]?.getService(Ci.nsIUpdateManager);
+    const ready = await um?.getReadyUpdate();
+    if (!ready || !READY_UPDATE_STATES.has(ready.state)) return null;
+    return { version: ready.appVersion || "", buildId: ready.buildID || "" };
+  } catch {
+    return null;
+  }
+}
+
+export async function desktopInfo() {
+  return {
+    computer: computerId(),
+    name: desktopName || defaultDesktopName(),
+    version: Services.appinfo.version || "",
+    buildId: Services.appinfo.appBuildID || "",
+    keepsTabs: Services.prefs.getIntPref("browser.startup.page", 1) === 3,
+    pending: await pendingUpdate(),
+  };
+}
+
+function syncDesktopInfo() {
+  if (stopped || !viewOrigin) return Promise.resolve();
+  return desktopInfo().then(info => {
+    if (!stopped && viewOrigin) return broker("desktopInfo", info);
+  }).catch(() => {});
+}
+
+export function setDesktopName(name) {
+  const next = typeof name === "string" ? name.trim().slice(0, 80) : "";
+  if (next === desktopName) return;
+  desktopName = next;
+  void syncDesktopInfo();
+}
 
 function notify() {
   Services.obs.notifyObservers(null, hostsTopic);
@@ -1022,7 +1076,8 @@ async function start(ready) {
     }
     viewOrigin = hello.origin;
     // The servers this profile left decide which waiting messages stay.
-    loaded = managed ? callbacks.initialRoutes().then(restoreSaved).then(() => broker("configure", { path: config })) : loadRemotes();
+    loaded = (managed ? callbacks.initialRoutes().then(restoreSaved).then(() => broker("configure", { path: config })) : loadRemotes())
+      .then(() => syncDesktopInfo());
     loaded.then(() => {
       if (client !== processHandle) return;
       // Bind saved drafts to the encrypted registry even when the SDK is offline.
@@ -1124,8 +1179,17 @@ async function initialize() {
 export function startHost(listeners) {
   if (callbacks) return initialized;
   callbacks = listeners;
+  const onDesktopChange = () => { void syncDesktopInfo(); };
+  for (const topic of ["update-downloaded", "update-staged", "update-swap"]) {
+    Services.obs.addObserver(onDesktopChange, topic);
+  }
+  Services.prefs.addObserver("browser.startup.page", onDesktopChange);
   Services.obs.addObserver(() => {
     stopped = true;
+    for (const topic of ["update-downloaded", "update-staged", "update-swap"]) {
+      try { Services.obs.removeObserver(onDesktopChange, topic); } catch {}
+    }
+    try { Services.prefs.removeObserver("browser.startup.page", onDesktopChange); } catch {}
     clearTimeout(retryClient);
     clearTimeout(retryLocal);
     clearTimeout(updateTimer);

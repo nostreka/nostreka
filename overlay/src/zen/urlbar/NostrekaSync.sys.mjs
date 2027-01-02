@@ -2,7 +2,7 @@
 import { setTimeout, clearTimeout } from "resource://gre/modules/Timer.sys.mjs";
 import {
   agreeLocalMove, allHosts, broker, canSwitch, chooseAfterRestart, completeLocalMove, connectRoutes, ensureClient, draftOperators, host, localMove, localOperator, localOperators,
-  managed, moveLocalHosts, protectLocal, readLocal, usingConnect, withdrawHost,
+  managed, moveLocalHosts, protectLocal, readLocal, setDesktopName, usingConnect, withdrawHost,
 } from "./NostrekaHost.sys.mjs";
 import { Connect, fleetHosts, phraseKind } from "./NostrekaConnect.sys.mjs";
 import {
@@ -1093,6 +1093,7 @@ class SidebarSync {
         }
         const directory = await this.#endpoint(result, this.#attached);
         const snapshot = { ...await this.initialRoutes(), routes, names: this.computerNames, directory, direct: { hosts: local.directHosts ?? {} } };
+        setDesktopName(this.#fleet?.devices?.[this.#client?.id]?.name || this.#client?.name || "");
         if (this.#stopping || this.fleet !== fleet) return;
         this.#editors = snapshot.routes.filter(r => r.side === "device" && r.service === "guidance" &&
           r.guidance?.access === "edit" && r.fleetUnlocked && r.expires === undefined)
@@ -1284,6 +1285,7 @@ class SidebarSync {
         row.kind = devices[id].kind;
       }
       if (!managed) await broker("computerNames", { names: this.computerNames }).catch(() => {});
+      setDesktopName(this.#fleet?.devices?.[this.#client?.id]?.name || this.#client?.name || "");
       this.#status(this.status);
       return this.fleet;
     });

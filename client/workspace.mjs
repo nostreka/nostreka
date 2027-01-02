@@ -235,6 +235,21 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
   let personalFiles;
   let access = new AbortController();
   let metadataTimer, refreshDelay = 4000, refreshing = false, changedMeanwhile = false;
+  let desktopInfo = null;
+  function setDesktopInfo(info) {
+    if (!native || !info || typeof info !== "object") return;
+    const next = {
+      computer: info.computer,
+      name: info.name,
+      version: info.version,
+      buildId: info.buildId,
+      keepsTabs: info.keepsTabs,
+      pending: info.pending ?? null,
+    };
+    if (JSON.stringify(next) === JSON.stringify(desktopInfo)) return;
+    desktopInfo = next;
+    if (home) scheduleRefresh();
+  }
 
   function active(v) {
     return views.get(v.id) === v;
@@ -1404,9 +1419,11 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     // A copy saved before digests were stripped names lists that it lacks.
     const have = base?.marks && Object.fromEntries(Object.entries(base.marks).filter(([name]) => base[name]));
     // The server of the web app reads this for every home. Only an open page means that somebody uses the web app.
-    const used = through && (native || views.size);
+    const client = native
+      ? (through || desktopInfo ? { app: "desktop", ...(through && { through }), ...desktopInfo } : undefined)
+      : (through && views.size ? { app: "web", through } : undefined);
     const next = joinParts(base, await library("catalog", "personal",
-      { notices: true, ...(!homeConfig.remote && { threads }), have, ...(used && { client: { app: native ? "desktop" : "web", through } }) },
+      { notices: true, ...(!homeConfig.remote && { threads }), have, ...(client && { client }) },
       // A read stuck on a lost channel must not hold the old list for minutes. The web app gives it as long.
       AbortSignal.timeout(20_000)));
     // A cold web channel can open History while navigation or a change
@@ -3891,5 +3908,5 @@ export function workspace({ hosts, emit, native, watchJobs, answerLink, pickedFi
     for (const id of editors.keys()) setGuidance(id, null);
     disconnectHome();
   }
-  return { routingSettings, setHome, restoreHome, homeInterrupted, restoreMessages, endAccess, forgetMessages, forgetRestored, setBrowserHost, browserAdmin, setStorageHost, suspendStorageHost, setStandalone, suspendHome, refresh, setGuidance, changed, warm, open, close, update, call, file, resolve, resolveConversation, searchConversations, findMessageFiles, similarThreads, stopListedThread, peekThreads, resolveIntegrationAction, deleteThreadFiles, dispose };
+  return { routingSettings, setHome, restoreHome, homeInterrupted, restoreMessages, endAccess, forgetMessages, forgetRestored, setBrowserHost, browserAdmin, setStorageHost, suspendStorageHost, setStandalone, suspendHome, refresh, setDesktopInfo, setGuidance, changed, warm, open, close, update, call, file, resolve, resolveConversation, searchConversations, findMessageFiles, similarThreads, stopListedThread, peekThreads, resolveIntegrationAction, deleteThreadFiles, dispose };
 }

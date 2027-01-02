@@ -282,6 +282,7 @@ async function command(method, args, transfer) {
     case "ownerBlock": return updateRoutes.blockDevice(args.block, args.hosts);
     case "networkChanged": return updateRoutes.networkChanged();
     case "computerNames": return pool.setNames(args.names);
+    case "desktopInfo": return app.setDesktopInfo(args);
     case "usageLimits": return readLimits(pool.hosts);
     case "modelRouting": {
       const host = online(pool.hosts, args.environmentId);

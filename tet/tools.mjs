@@ -63,6 +63,8 @@ const actions = {
       note: text.optional().describe("What the words refer to, when they do not say it themselves, such as your question before a short yes.") }, true),
   whats_new: tool("What is new in Nostreka and in you, as installed here. Use list when the person asks what is new or what changed, and answer with what serves them, not with the whole list. An entry says when it is switched off here or waits for an update of an app. Everything else works, and switchedOn names parts that are on, so don't make those a condition. With nextOffset there is more: read on before you say what matters most. off stops your morning news about new features when the person does not want them (“nie pisz mi o nowościach”), and on brings them back. News about their own work is separate and goes on.",
     { action: z.enum(["list", "on", "off"]), days: z.int().min(1).max(60).optional().describe("How far back to list. 14 days by default."), offset: z.int().min(0).optional().describe("nextOffset of the page before.") }, true),
+  update_reminders: tool("Reminders to restart the desktop Nostreka app when a downloaded update waits. Use status to see each computer's installed version and whether an update is waiting for restart. off stops these reminders when the person does not want them (“nie przypominaj mi”), and on brings them back. Separate from feature news.",
+    { action: z.enum(["status", "on", "off"]) }, true),
   home: tool("Refresh the current Space's sources, personal instructions, skills, watches and work.", {}),
   ask_person: tool("Ask one connected person’s Tet. Use their exact name from home. A queued question has no answer yet.",
     { person: key, question: text }, true),
@@ -219,7 +221,7 @@ export function parseCall(name, input) {
   if (name === "threads" && (args.threadId ? !args.environmentId || args.status : args.cursor)) {
     fail(400, "To read, provide environmentId and threadId without a status filter.");
   }
-  const change = (operation.change && !(["standing_rules", "whats_new"].includes(name) && args.action === "list") && !(name === "move_to_space" && args.preview)) || (name === "call_helper" && result.data.name !== "compare_releases") ||
+  const change = (operation.change && !(["standing_rules", "whats_new"].includes(name) && args.action === "list") && !(name === "update_reminders" && args.action === "status") && !(name === "move_to_space" && args.preview)) || (name === "call_helper" && result.data.name !== "compare_releases") ||
     (name === "edit_helper" && !["read", "test"].includes(result.data.action)) ||
     (name === "run_skill" && !!result.data.helpers);
   return { args, change };

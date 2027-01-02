@@ -125,16 +125,17 @@ export function parseChangelogEntries(html) {
     const entries = [...body.matchAll(/<li\b([^>]*)>([\s\S]*?)<\/li>/g)].map(([, attrs, content]) => {
       const title = plain(/<strong>([\s\S]*?)<\/strong>/.exec(content)?.[1] ?? "");
       const words = name => (getAttr(attrs, name) ?? "").split(" ").filter(Boolean);
-      const places = words("data-in"), needs = words("data-needs");
+      const places = words("data-in"), needs = words("data-needs"), security = getAttr(attrs, "data-security");
       if (!title || !places.length || !(places.every(app => APPS.includes(app)) || (places.length === 1 && ["home", "other"].includes(places[0]))))
         throw new Error(`Say in data-in where "${title}" (${id}) has to be installed: home, other or apps out of ${APPS.join(", ")}`);
       if (needs.some(need => !NEEDS.includes(need))) throw new Error(`Unknown data-needs of "${title}" (${id}). Use: ${NEEDS.join(", ")}`);
+      if (security != null && security !== "important") throw new Error(`Unknown data-security of "${title}" (${id}). Use: important`);
       const refs = [...content.matchAll(/<a\b[^>]*>([\w.-]+#\d+)<\/a>/g)].map(match => match[1]);
       // The first pull request names the entry, so that a better wording does not make it news again.
       let key = `${id}/${refs[0] ?? title}`;
       while (seen.has(key)) key += "+";
       seen.add(key);
-      return { id: key, title, text: plain(content.replace(/<strong>[\s\S]*?<\/strong>/, "").replace(/<a\b[^>]*>[\w.-]+#\d+<\/a>/g, "")), in: places, needs, refs };
+      return { id: key, title, text: plain(content.replace(/<strong>[\s\S]*?<\/strong>/, "").replace(/<a\b[^>]*>[\w.-]+#\d+<\/a>/g, "")), in: places, needs, ...(security === "important" && { security: true }), refs };
     });
     const releases = [...body.matchAll(/github\.com\/nostreka\/([\w.-]+)\/releases\/tag\/v?([\w.-]+)/g)].map(([, repo, version]) => ({ repo, version }));
     return { id, entries, releases };

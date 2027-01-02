@@ -26,6 +26,7 @@ function start(t, entries = []) {
       recent: () => ({ messages: [], lastAt: 0, threadId: "tet" }), home: { ready: true, client: { threads: { wait: () => new Promise(() => {}) } } },
       eventResult: async ({ eventId }) => w.results.get(eventId) ?? "completed",
       async startEvent(s, event, signal, claim) {
+        if (w.startError) throw w.startError;
         if (!claim("tet", { messages: [], lastAt: 0, threadId: "tet" })) return;
         w.prompts.push(event.text);
         const offered = JSON.parse(db.prepare("SELECT data FROM tet_events WHERE eventId=?").get(event.eventId).data).features;
@@ -568,4 +569,66 @@ test("a second computer downloading the update mid-turn is not marked reminded b
   assert.equal(w.sent.length, 2);
   assert.match(w.prompts[1], /"name":"Draugr"/);
   assert.doesNotMatch(w.prompts[1], /"name":"MacBook"/);
+});
+
+test("startEvent failure before claim backs off 5 minutes when morning news kinds overlap", async t => {
+  const cases = [
+    {
+      name: "home feature news + 3-day waiting update",
+      setup(w) {
+        w.now = Date.parse("2026-07-01T10:00:00Z");
+        w.matters.features.seen({
+          app: "desktop", through: "2026-07-01", computer: "comp-a", name: "MacBook",
+          version: "0.1a50", buildId: "20260701090000", keepsTabs: true,
+          pending: { version: "0.1a51", buildId: "20260701100000", through: "2026-07-01" },
+        });
+        w.boot([change("2026-07-05", "Morning home news")]);
+      },
+    },
+    {
+      name: "urgent security on B + 3-day waiting update on A",
+      setup(w) {
+        w.now = Date.parse("2026-07-01T10:00:00Z");
+        w.matters.features.seen({
+          app: "desktop", through: "2026-07-01", computer: "comp-a", name: "MacBook",
+          version: "0.1a50", buildId: "20260701090000", keepsTabs: true,
+          pending: { version: "0.1a51", buildId: "20260701100000", through: "2026-07-01" },
+        });
+        w.now = Date.parse("2026-07-05T07:00:00Z");
+        w.matters.features.seen({
+          app: "desktop", through: "2026-07-01", computer: "comp-b", name: "Draugr",
+          version: "0.1a50", buildId: "20260701090000", keepsTabs: true,
+          pending: { version: "0.1a52", buildId: "20260705060000", through: "2026-07-05" },
+        });
+        w.boot([change("2026-07-05", "Urgent sec on B", { in: ["desktop"], security: true })]);
+      },
+    },
+    {
+      name: "urgent security + home feature news",
+      setup(w) {
+        w.now = Date.parse("2026-07-05T07:00:00Z");
+        w.matters.features.seen({
+          app: "desktop", through: "2026-07-01", computer: "comp-b", name: "Draugr",
+          version: "0.1a50", buildId: "20260701090000", keepsTabs: true,
+          pending: { version: "0.1a52", buildId: "20260705060000", through: "2026-07-05" },
+        });
+        w.boot([
+          change("2026-07-05", "Morning home news"),
+          change("2026-07-05", "Urgent sec on B", { in: ["desktop"], security: true }),
+        ]);
+      },
+    },
+  ];
+  for (const c of cases) {
+    const w = start(t, [change("2026-06-30", "Old")]);
+    c.setup(w);
+    w.startError = Object.assign(new Error("Conversation unavailable"), { status: 404 });
+    const t0 = Date.parse("2026-07-05T08:00:00Z");
+    w.now = t0;
+    await w.matters.check(signal);
+    assert.equal(w.matters.nextDue(), t0 + 5 * 60_000, `${c.name}: first retry should be +5m`);
+    w.now = w.matters.nextDue();
+    await w.matters.check(signal);
+    assert.equal(w.matters.nextDue(), t0 + 10 * 60_000, `${c.name}: second retry should be +5m`);
+  }
 });

@@ -63,6 +63,15 @@ export function createEvents(db, { home, now, quietHours, recent, startEvent, ev
   }
   // The morning brings what is new in Nostreka and any waiting-update reminder in the same event, also when nothing else waits.
   const morningQueued = date => sql.get`SELECT 1 FROM tet_events WHERE kind='news' AND status='ready' AND (due<=${now()} OR data->>'morning'=${date})`;
+  function newsPlan() {
+    const urgent = features.urgentRestarts();
+    const morning = features.morning();
+    return {
+      ...(morning && { morning }),
+      plannedUrgent: urgentKeysOf(urgent),
+      plannedRestarts: [...new Set([...features.waitingRestarts().map(restartKey), ...urgentRestartKeys(urgent)])],
+    };
+  }
   function urgentDue() {
     const { urgent: planned } = plannedNews();
     return features.urgentRestarts().some(({ entry, targets }) =>
@@ -70,11 +79,9 @@ export function createEvents(db, { home, now, quietHours, recent, startEvent, ev
   }
   function morningDue() {
     const date = features.morning();
-    if (date && !morningQueued(date) && features.waiting().length > 0) return { morning: date };
+    if (date && !morningQueued(date) && features.waiting().length > 0) return true;
     const { restarts: planned } = plannedNews();
-    const waiting = features.waitingRestarts();
-    if (waiting.some(row => !planned.has(restartKey(row)))) return { plannedRestarts: waiting.map(restartKey) };
-    return null;
+    return features.waitingRestarts().some(row => !planned.has(restartKey(row)));
   }
   function newsArrived() {
     queueNews();
@@ -237,13 +244,7 @@ export function createEvents(db, { home, now, quietHours, recent, startEvent, ev
     if (quiet()) return;
     await news.settle(signal);
     if (signal.aborted) return;
-    if (urgentDue()) {
-      const urgentNow = features.urgentRestarts();
-      queueNews(now(), { plannedUrgent: urgentKeysOf(urgentNow), plannedRestarts: urgentRestartKeys(urgentNow) });
-    } else {
-      const dueMorning = morningDue();
-      if (dueMorning) queueNews(now(), dueMorning);
-    }
+    if (urgentDue() || morningDue()) queueNews(now(), newsPlan());
     const row = first();
     if (!row) return;
     try { await offer(row, signal); }

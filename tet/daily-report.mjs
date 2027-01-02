@@ -172,8 +172,9 @@ These never pass:
 - Something unverified that an agent can check, or an invitation to try or confirm finished work.
 - A plan that only repeats what the record of one of its parts says.
 - What \`before\`, the state at the last report, already said, even in other words.
+- What the recent reports in \`told\` already said, also when it comes from another task now or in other words, unless it got worse or the person can now do something they could not do then.
 "The person may want to know", "could check it" or "could ask for a change" is no answer. Name what would bother them in daily use, or what they would lose. When you hesitate about a technical matter, leave it out. When you hesitate about a risk to data or access, keep it.
-Go through your choice once more before you answer. Drop each item where the person could only tune, narrow, undo or work around something that works, unless it would clearly bother them in daily use.
+Go through your choice once more before you answer. Drop each item where the person could only tune, narrow, undo or work around something that works, unless it would clearly bother them in daily use. Drop it too when a click in the product is the way out, such as pinning what they want to see, or when it only says how a list, a switcher or a view they asked for is laid out.
 
 For each record that passes return one item:
 - \`record\`: its number.
@@ -187,8 +188,9 @@ const PROMPT_LIMIT = 127_900;
 
 // A tool-free prompt accepts 128,000 characters. Split into several when needed, so that no record is ever dropped.
 // A matter stays in one prompt where it fits, because a plan that repeats one of its parts is left out.
-function prompts(records) {
+function prompts(records, told = []) {
   const batches = [], matters = new Map();
+  const head = instructions + (told.length ? JSON.stringify({ told: told.join("\n\n").slice(0, 20_000) }) + "\n" : "");
   const fits = length => batches.length && batches.at(-1).length + length <= PROMPT_LIMIT;
   for (const [index, record] of records.entries()) {
     const line = JSON.stringify({ record: index + 1, ...record }, (key, value) =>
@@ -198,9 +200,9 @@ function prompts(records) {
     matters.get(matter).push(line);
   }
   for (const lines of matters.values()) {
-    if (!fits(lines.join("").length)) batches.push(instructions);
+    if (!fits(lines.join("").length)) batches.push(head);
     for (const line of lines) {
-      if (!fits(line.length)) batches.push(instructions);
+      if (!fits(line.length)) batches.push(head);
       batches[batches.length - 1] += line;
     }
   }
@@ -226,6 +228,8 @@ function compose(items, records) {
 export function createDailyReport(db, { spaces, care, settings, enabled, quietHours, events, pausedPlans,
   reports = async () => ({ reports: [], partial: false }), write, deliver, news, now = Date.now }) {
   db.exec("CREATE TABLE IF NOT EXISTS tet_daily_report (id INTEGER PRIMARY KEY CHECK(id=1), date TEXT, until INTEGER, pending TEXT)");
+  // What the last reports said, so that a matter which moved to a new task is not told again.
+  db.exec("CREATE TABLE IF NOT EXISTS tet_daily_report_told (date TEXT PRIMARY KEY, text TEXT NOT NULL)");
   const sql = db.createTagStore();
   const calendar = new Intl.DateTimeFormat("sv-SE", { timeZone: quietHours.timeZone, year: "numeric", month: "2-digit",
     day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
@@ -250,7 +254,11 @@ export function createDailyReport(db, { spaces, care, settings, enabled, quietHo
   ]);
   const read = () => sql.get`SELECT * FROM tet_daily_report`;
   const save = pending => sql.run`UPDATE tet_daily_report SET pending=${JSON.stringify(pending)}`;
-  const complete = (date, until) => sql.run`UPDATE tet_daily_report SET date=${date},until=${until},pending=NULL`;
+  const complete = (date, { until, text }) => {
+    sql.run`UPDATE tet_daily_report SET date=${date},until=${until},pending=NULL`;
+    if (text) sql.run`INSERT OR REPLACE INTO tet_daily_report_told VALUES(${date},${text})`;
+    sql.run`DELETE FROM tet_daily_report_told WHERE date NOT IN (SELECT date FROM tet_daily_report_told ORDER BY date DESC LIMIT 7)`;
+  };
 
   async function run() {
     const until = now(), date = morning(until);
@@ -283,7 +291,8 @@ export function createDailyReport(db, { spaces, care, settings, enabled, quietHo
       // Remember the start even if a model call fails and the next morning is a day later.
       if (records.length) sql.run`INSERT OR IGNORE INTO tet_daily_report(id,until) VALUES(1,${since})`;
       const items = [];
-      for (const batch of prompts(records)) {
+      const told = sql.all`SELECT text FROM tet_daily_report_told ORDER BY date DESC`.map(row => row.text);
+      for (const batch of prompts(records, told)) {
         const { output } = await write(batch, schema, timed());
         if (!current() || !Array.isArray(output?.items)) return;
         items.push(...output.items);
@@ -302,7 +311,7 @@ export function createDailyReport(db, { spaces, care, settings, enabled, quietHo
     }
     // A lost acknowledgement retries the same notification, including after a home restart.
     if (pending.text) await deliver(pending.id, pending.text, timed(), current);
-    complete(date, pending.until);
+    complete(date, pending);
   }
 
   const check = () => active ??= run().finally(() => { active = undefined; });
@@ -319,7 +328,7 @@ export function createDailyReport(db, { spaces, care, settings, enabled, quietHo
     settle(eventId, said) {
       const pending = JSON.parse(read()?.pending ?? "null");
       if (pending?.eventId !== eventId) return;
-      if (said) complete(pending.date, pending.until);
+      if (said) complete(pending.date, pending);
       else {
         delete pending.eventId;
         save(pending);

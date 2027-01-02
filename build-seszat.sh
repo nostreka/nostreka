@@ -7,7 +7,8 @@
 # SESZAT_TARGET=darwin-arm64 cross-stages a Mac runtime on Linux.
 set -euo pipefail
 unset CDPATH
-cd "$(dirname "$0")"
+# npm ci rejects a --prefix that goes through a symlink, so use the physical path.
+cd -P "$(dirname "$0")"
 root=$PWD
 release=1.2.108
 release_commit=cac6fb728cd35b88f7ac694ac148bf91ed6437eb

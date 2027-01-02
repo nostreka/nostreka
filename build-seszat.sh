@@ -336,6 +336,7 @@ if [[ $mode == --client ]]; then
   cp "$host_bin_dir/nostreka-install" "$stage/nostreka-install"
   cp ai-release.mjs "$stage/ai-release.mjs"
   cp "${NOSTREKA_AI_UPDATE_KEY:-updates/nostreka-ai.pub.pem}" "$stage/nostreka-ai.pub.pem"
+  node seszat/changes.mjs "$stage"
   cp shared/{seszat,providers,management,answer,remote,notify,media,routes,transport,traffic,control,channel,direct-tcp,storage-protocol,browser-protocol,dictation,parallel,spaces,file-ref}.mjs "$stage/shared/"
   bash seszat/inputs.sh --client > "$stage/inputs.sha256"
 else
@@ -359,6 +360,7 @@ else
   fi
   cp ai-release.mjs HOST.md seszat/{COPYING,COPYING.LESSER} "$stage/"
   NOSTREKA_REVISION="$revision" node ai-release.mjs stage "$stage"
+  node seszat/changes.mjs "$stage" "$release" "$tasks_release"
   cp web/*.mjs "$stage/web/"
   cp web/page/* overlay/nostreka/nostreka.svg "$stage/web/page/"
   cp connect/{*.mjs,OWNER.md,README.md} "$stage/connect/"

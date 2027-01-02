@@ -226,7 +226,7 @@ function compose(items, records) {
 }
 
 export function createDailyReport(db, { spaces, care, settings, enabled, quietHours, events, pausedPlans,
-  reports = async () => ({ reports: [], partial: false }), write, deliver, news, now = Date.now }) {
+  reports = async () => ({ reports: [], partial: false }), write, deliver, news, features, now = Date.now }) {
   db.exec("CREATE TABLE IF NOT EXISTS tet_daily_report (id INTEGER PRIMARY KEY CHECK(id=1), date TEXT, until INTEGER, pending TEXT)");
   // What the last reports said, so that a matter which moved to a new task is not told again.
   db.exec("CREATE TABLE IF NOT EXISTS tet_daily_report_told (date TEXT PRIMARY KEY, text TEXT NOT NULL)");
@@ -234,6 +234,8 @@ export function createDailyReport(db, { spaces, care, settings, enabled, quietHo
   const calendar = new Intl.DateTimeFormat("sv-SE", { timeZone: quietHours.timeZone, year: "numeric", month: "2-digit",
     day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
   const stop = new AbortController();
+  // Tet has something of its own for the same message.
+  const waits = () => !!news?.waiting().length || !!features?.waiting().length;
   let active, timer;
 
   function morning(at) {
@@ -301,11 +303,11 @@ export function createDailyReport(db, { spaces, care, settings, enabled, quietHo
       pending = { scope, until, text, id: "daily-report/" + date };
       // Give Tet one report interval to tell the waiting news. A retry of a standalone
       // delivery must never join a new message, even after a lost acknowledgement.
-      if (text && news?.waiting().length) pending.joinUntil = now() + 300_000;
+      if (text && waits()) pending.joinUntil = now() + 300_000;
       sql.run`INSERT OR REPLACE INTO tet_daily_report VALUES(1,${last?.date ?? null},${since},${JSON.stringify(pending)})`;
     }
     if (pending.joinUntil) {
-      if (pending.joinUntil > now() && news.waiting().length) return;
+      if (pending.joinUntil > now() && waits()) return;
       delete pending.joinUntil;
       save(pending);
     }

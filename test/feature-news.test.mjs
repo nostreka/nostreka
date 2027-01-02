@@ -1,0 +1,193 @@
+// SPDX-License-Identifier: MPL-2.0
+import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
+import test from "node:test";
+import { parseChangelogEntries } from "../.github/scripts/changelog-feed.mjs";
+import { packagedChanges } from "../seszat/changes.mjs";
+import { createDailyReport } from "../tet/daily-report.mjs";
+import { createMatters } from "../build/seszat/tet/matters.mjs";
+
+const hour = 3_600_000, signal = new AbortController().signal;
+const change = (day, title, more = {}) => ({ id: `${day}/${title}`, day, title, text: title + ".", in: ["home"], needs: [], ...more });
+
+// One home whose package gets newer. `turn` is what Tet does when it is woken, and `sent` is what the person sees.
+function start(t, entries = []) {
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  const w = { now: Date.parse("2026-07-01T10:00:00Z"), entries, on: new Set(), sent: [], prompts: [], turn: null, results: new Map(), background: true };
+  const quietHours = { start: "22:00", end: "08:00", timeZone: "UTC" };
+  w.boot = (more = []) => {
+    w.entries = [...more, ...w.entries];
+    w.matters = createMatters(db, {
+      now: () => w.now, backgroundWork: { enabled: true }, changed() {}, settings: () => ({}), integrations: { list: () => [] }, featureChanges: w.entries,
+      quietHours, updateWake: async () => {}, allowed: () => true, readable: () => true,
+      recent: () => ({ messages: [], lastAt: 0, threadId: "tet" }), home: { ready: true, client: { threads: { wait: () => new Promise(() => {}) } } },
+      eventResult: async ({ eventId }) => w.results.get(eventId) ?? "completed",
+      async startEvent(s, event, signal, claim) {
+        if (!claim("tet", { messages: [], lastAt: 0, threadId: "tet" })) return;
+        w.prompts.push(event.text);
+        const offered = JSON.parse(db.prepare("SELECT data FROM tet_events WHERE eventId=?").get(event.eventId).data).features;
+        await w.turn?.({ offered, event,
+          say: (text, featureNews) => w.matters.events.respond(event, "tet", "say", { text, featureNews }, async message => { w.sent.push(message); if (w.crash) throw new Error("crash"); }),
+          defer: args => w.matters.events.respond(event, "tet", "defer", { reason: "Nothing fits", ...args }) });
+      },
+    });
+    w.matters.news.attach({ arrived: () => w.matters.events.newsArrived(), reachable: () => true, deliver: async () => {}, show: async () => {},
+      task: async (caller, from, name) => ({ uid: "uid", name, title: "Tło", matter: "Sprawa", projectId: "kata-x", works: true }) });
+    w.matters.features.attach({ has: need => w.on.has(need), reachable: () => w.background });
+  };
+  w.report = text => {
+    const report = createDailyReport(db, { now: () => w.now, quietHours, enabled: () => true, news: w.matters.news, features: w.matters.features,
+      spaces: () => [{ id: "personal", name: "Personal", seesOthers: true }], care: () => ({ mode: "care" }),
+      settings: () => ({ items: { report: "daily" }, spaces: {}, levels: {} }),
+      reports: async () => ({ reports: text ? [{ id: "1", space: "Personal", symptom: text, link: "nostreka://task/1" }] : [] }),
+      write: async () => ({ output: { items: [{ record: 1, could: "Change", text }] } }),
+      deliver: async (eventId, text) => w.sent.push({ eventId, text }) });
+    w.matters.events.attachReport(report);
+    return report;
+  };
+  w.at = async time => { w.now = Date.parse(time); await w.matters.check(signal); };
+  w.boot();
+  return w;
+}
+
+test("the first start tells no history, and a new change comes once in the morning, also after a restart", async t => {
+  const w = start(t, [change("2026-06-30", "Old")]);
+  w.turn = ({ say, offered }) => say("Nowe.", offered);
+  await w.at("2026-07-02T08:00:00Z");
+  assert.equal(w.prompts.length, 0);
+  w.boot([change("2026-07-01", "New")]);
+  await w.at("2026-07-02T14:00:00Z");
+  assert.equal(w.prompts.length, 0, "an update in the afternoon waits");
+  assert.equal(w.matters.nextDue(), Date.parse("2026-07-03T08:00:00Z"));
+  await w.at("2026-07-03T08:00:00Z");
+  assert.deepEqual(w.sent.map(row => row.text), ["Nowe."]);
+  w.boot();
+  await w.at("2026-07-03T12:00:00Z");
+  await w.at("2026-07-04T08:00:00Z");
+  assert.equal(w.prompts.length, 1);
+  assert.deepEqual(w.matters.features.list(14).changes.map(row => [row.title, !!row.told]), [["New", true], ["Old", false]]);
+});
+
+test("a part that is off becomes news when it is switched on, however late", async t => {
+  const w = start(t, [change("2026-06-30", "Projects", { needs: ["projects"] }), change("2026-06-30", "Old")]);
+  w.turn = ({ say, offered }) => say("Projekty.", offered);
+  await w.at("2026-07-02T08:00:00Z");
+  assert.equal(w.prompts.length, 0);
+  assert.deepEqual(w.matters.features.list(14).changes[0].switchedOffHere, ["projects"]);
+  w.on.add("projects");
+  w.boot();
+  await w.at("2026-09-20T08:00:00Z");
+  assert.match(w.prompts[0], /"title":"Projects"/);
+  assert.doesNotMatch(w.prompts[0], /"title":"Old"/);
+});
+
+test("a change in an app waits until an app the person uses has it", async t => {
+  const w = start(t);
+  w.boot();
+  w.matters.features.attach({ has: () => false, reachable: () => true });
+  w.entries = [change("2026-06-01", "Old")];
+  w.boot([change("2026-07-02", "Phone", { in: ["phone"] }), change("2026-07-02", "Both", { in: ["desktop", "web"] })]);
+  // The first package with a list passes over what is there, so the changes come with the next one.
+  w.boot([change("2026-07-03", "Phone 2", { in: ["phone"] }), change("2026-07-03", "Both 2", { in: ["desktop", "web"] })]);
+  w.turn = ({ say, offered }) => say("Nowe.", offered);
+  w.now = Date.parse("2026-07-04T07:00:00Z");
+  w.matters.features.seen({ app: "desktop", through: "2026-07-02" });
+  w.matters.features.seen({ app: "fridge", through: "2026-07-09" });
+  await w.at("2026-07-04T08:00:00Z");
+  assert.equal(w.prompts.length, 0);
+  w.matters.features.seen({ app: "desktop", through: "2026-07-03" });
+  await w.at("2026-07-05T08:00:00Z");
+  assert.match(w.prompts[0], /"title":"Both 2".*"worksIn":\["desktop"\]/);
+  assert.doesNotMatch(w.prompts[0], /Phone/);
+});
+
+test("when nothing fits the person hears nothing and the list does not come back", async t => {
+  const w = start(t, [change("2026-06-30", "Old")]);
+  w.boot([change("2026-07-01", "New")]);
+  w.turn = ({ defer }) => defer({});
+  await w.at("2026-07-02T08:00:00Z");
+  await w.at("2026-07-02T09:00:00Z");
+  await w.at("2026-07-03T08:00:00Z");
+  assert.deepEqual([w.prompts.length, w.sent.length], [1, 0]);
+});
+
+test("silence gets one more try and then the next morning", async t => {
+  const w = start(t, [change("2026-06-30", "Old")]);
+  w.boot([change("2026-07-01", "New")]);
+  for (const minute of ["00", "01", "02", "30"]) await w.at(`2026-07-02T08:${minute}:00Z`);
+  await w.at("2026-07-02T15:00:00Z");
+  assert.equal(w.prompts.length, 2);
+  await w.at("2026-07-03T08:00:00Z");
+  assert.equal(w.prompts.length, 3);
+});
+
+test("report, news about own work and new features share one message, and the report goes alone when nothing fits", async t => {
+  const w = start(t, [change("2026-06-30", "Old")]);
+  w.boot([change("2026-07-01", "New")]);
+  let report = w.report("Kopia nie działa.");
+  await w.matters.news.share({}, { environmentId: "home", threadId: "worker" }, { task: "app#abcd", works: "Działa tło.", next: "Nic." }, signal);
+  w.turn = async ({ say, offered }) => {
+    await assert.rejects(say("Dwie rzeczy."), /featureNews/);
+    await assert.rejects(say("Dwie rzeczy.", ["other"]), /only ids/);
+    return say("Dwie rzeczy.", offered);
+  };
+  await w.at("2026-07-02T08:00:00Z");
+  assert.equal(w.sent.length, 1);
+  assert.match(w.sent[0].text, /Kopia nie działa.*Dwie rzeczy\..*\[Sprawa\]/s);
+  w.boot([change("2026-07-02", "Newer")]);
+  report = w.report("Druga rzecz.");
+  w.turn = ({ defer }) => defer({});
+  await w.at("2026-07-03T08:00:00Z");
+  w.now += 5 * 60_000;
+  await report.check();
+  assert.equal(w.sent.length, 2);
+  assert.match(w.sent[1].text, /Druga rzecz/);
+});
+
+test("a crash after the message went out tells nothing twice", async t => {
+  const w = start(t, [change("2026-06-30", "Old")]);
+  w.boot([change("2026-07-01", "New")]);
+  w.crash = true;
+  w.turn = ({ say, offered, event }) => { w.results.set(event.eventId, "said"); return say("Nowe.", offered); };
+  await w.at("2026-07-02T08:00:00Z");
+  w.boot();
+  await w.at("2026-07-02T09:00:00Z");
+  await w.at("2026-07-03T08:00:00Z");
+  assert.deepEqual([w.sent.length, w.prompts.length], [1, 1]);
+  assert.ok(w.matters.features.list(14).changes[0].told);
+});
+
+test("switched off it stays silent but still answers, and back on it does not catch up", async t => {
+  const w = start(t, [change("2026-06-30", "Old")]);
+  w.turn = ({ say, offered }) => say("Nowe.", offered);
+  w.matters.features.switch(false);
+  w.boot([change("2026-07-01", "Missed")]);
+  await w.at("2026-07-02T08:00:00Z");
+  assert.equal(w.matters.nextDue(), null);
+  assert.equal(w.matters.features.list(14).featureNews, "off");
+  assert.equal(w.matters.features.list(14).changes.length, 2);
+  w.matters.features.switch(true);
+  await w.at("2026-07-03T08:00:00Z");
+  assert.equal(w.prompts.length, 0);
+  w.boot([change("2026-07-03", "New")]);
+  await w.at("2026-07-04T08:00:00Z");
+  assert.equal(w.prompts.length, 1);
+  assert.doesNotMatch(w.prompts[0], /Missed/);
+});
+
+test("the package leaves out other products and waits for the Seszat release with the change", () => {
+  const section = (id, body) => `<section class="details day" id="${id}"><h2><a href="#${id}"><time datetime="${id}">Day</time></a></h2><div>${body}</div></section>`;
+  const li = (attrs, title, ref) => `<li ${attrs}><strong>${title}.</strong> Text &amp; more. <a href="https://github.com/nostreka/x/pull/1">${ref}</a></li>`;
+  const shipped = version => `<p class="shipped">Released <a href="https://github.com/nostreka/seszat/releases/tag/v${version}">Seszat ${version}</a></p>`;
+  const html = section("2026-07-02", `<ul>${li('data-in="home"', "Late", "seszat#3")}</ul>${shipped("1.2.10")}`) +
+    section("2026-07-01", `<ul>${li('data-in="desktop web" data-needs="projects"', "App", "nostreka#1")}${li('data-in="other"', "Khnum", "khnum#1")}${li('data-in="home"', "Engine", "seszat#2")}</ul>${shipped("1.2.9")}`);
+  const days = parseChangelogEntries(html);
+  const titles = seszat => packagedChanges(days, { seszat, tasks: "0.1.0" }).entries.map(entry => entry.title);
+  assert.deepEqual(titles("1.2.9"), ["App."]);
+  assert.deepEqual(titles("1.2.10"), ["App.", "Engine."]);
+  assert.deepEqual(packagedChanges(days, { seszat: "1.2.9" }), { through: "2026-07-02",
+    entries: [{ day: "2026-07-01", id: "2026-07-01/nostreka#1", title: "App.", text: "Text & more.", in: ["desktop", "web"], needs: ["projects"] }] });
+  assert.throws(() => parseChangelogEntries(html.replace('data-in="other"', "")), /data-in/);
+  assert.throws(() => parseChangelogEntries(html.replace("projects", "project")), /data-needs/);
+});

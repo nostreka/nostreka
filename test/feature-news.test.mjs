@@ -16,6 +16,7 @@ function start(t, entries = []) {
   t.after(() => db.close());
   const w = { now: Date.parse("2026-07-01T10:00:00Z"), entries, on: new Set(), sent: [], prompts: [], turn: null, results: new Map(), background: true };
   const quietHours = { start: "22:00", end: "08:00", timeZone: "UTC" };
+  w.quietHours = quietHours;
   w.boot = (more = []) => {
     w.entries = [...more, ...w.entries];
     w.matters = createMatters(db, {
@@ -143,6 +144,44 @@ test("report, news about own work and new features share one message, and the re
   await report.check();
   assert.equal(w.sent.length, 2);
   assert.match(w.sent[1].text, /Druga rzecz/);
+});
+
+test("the whole list reaches Tet, and only what it got is settled", async t => {
+  const w = start(t, [change("2026-06-30", "Old")]);
+  const many = Array.from({ length: 110 }, (_, i) => change("2026-07-01", "Entry " + i));
+  w.boot(many);
+  w.turn = ({ say }) => say("Nowe.", ["2026-07-01/Entry 109"]);
+  await w.at("2026-07-02T08:00:00Z");
+  assert.match(w.prompts[0], /"title":"Entry 109"/);
+  const first = w.matters.features.list(14), second = w.matters.features.list(14, first.nextOffset);
+  assert.equal(first.changes.length + second.changes.length, 111);
+  assert.ok(second.changes.find(row => row.title === "Entry 109").told);
+  // More than one turn takes: the rest comes the next morning.
+  w.boot(Array.from({ length: 30 }, (_, i) => change("2026-07-02", "Long " + i, { text: "x".repeat(4000) })));
+  w.turn = ({ say, offered }) => say("Nowe.", offered.slice(0, 1));
+  await w.at("2026-07-03T08:00:00Z");
+  assert.ok(w.prompts[1].length < 100_000);
+  assert.doesNotMatch(w.prompts[1], /"title":"Long 29"/);
+  await w.at("2026-07-03T09:00:00Z");
+  assert.equal(w.prompts.length, 2);
+  await w.at("2026-07-04T08:00:00Z");
+  assert.match(w.prompts[2], /"title":"Long 29"/);
+  assert.doesNotMatch(w.prompts[2], /"title":"Long 0"/);
+});
+
+test("a home that was off in the morning waits for the next one, and a late end of quiet hours still counts", async t => {
+  const w = start(t, [change("2026-06-30", "Old")]);
+  w.turn = ({ say, offered }) => say("Nowe.", offered);
+  w.boot([change("2026-07-01", "New")]);
+  await w.at("2026-07-02T17:00:00Z");
+  assert.equal(w.prompts.length, 0);
+  assert.equal(w.matters.nextDue(), Date.parse("2026-07-03T08:00:00Z"));
+  w.quietHours.end = "12:30";
+  await w.at("2026-07-03T12:00:00Z");
+  assert.equal(w.prompts.length, 0);
+  assert.equal(w.matters.nextDue(), Date.parse("2026-07-03T12:30:00Z"));
+  await w.at("2026-07-03T12:30:00Z");
+  assert.equal(w.sent.length, 1);
 });
 
 test("a crash after the message went out tells nothing twice", async t => {

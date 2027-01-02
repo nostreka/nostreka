@@ -1715,7 +1715,7 @@ export function createAssistant(db, { mailFiles, home, hosts, readers = hosts, l
         recordReadThreads(result.citations?.map(c => c.ref));
         return memoryContext(result);
       }
-      case "whats_new": return matters.features.list(args.days ?? 14);
+      case "whats_new": return matters.features.list(args.days ?? 14, args.offset);
       case "standing_rules": return { rules: integrations.rules(s) };
       case "inspect_integration": return integrations.inspect(s, args.integration, signal);
       // An event turn reads in the background: no images for the person and no card for a question from the server.

@@ -854,11 +854,6 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
     },
   });
   const { features } = assistant.background;
-  const switchable = {
-    projects: () => projectsEnabled, "document-search": () => !!documentText, library: () => !!deliveries, backup: () => !!config.backup,
-    tasks: () => !!assistant.kata, caretaker: () => !!caretaker && lib.spaces().some(space => !space.archived && !space.kataProject && caretaker.read(space).mode !== "off"),
-  };
-  features.attach({ has: part => !!switchable[part]?.(), reachable: () => assistant.backgroundWork.enabled && !!conversation.contact() });
   const taskHostOf = threadId => lib.environmentOf(threadId) ?? homeEnvironmentId;
   const dailyReport = caretaker && createDailyReport(db, {
     spaces: () => lib.spaces(), care: space => caretaker.read(space), settings: assistant.autonomy.settings,
@@ -873,6 +868,12 @@ export function createHome(path, config, announce = () => {}, tasks = null) {
   });
 
   if (dailyReport) assistant.background.events.attachReport(dailyReport);
+  const switchable = {
+    projects: () => projectsEnabled, "document-search": () => !!documentText, library: () => !!deliveries, backup: () => !!config.backup,
+    tasks: () => !!assistant.kata, caretaker: () => !!caretaker && lib.spaces().some(space => !space.archived && !space.kataProject && caretaker.read(space).mode !== "off"),
+    "daily-report": () => !!dailyReport?.on(),
+  };
+  features.attach({ has: part => !!switchable[part]?.(), reachable: () => assistant.backgroundWork.enabled && !!conversation.contact() });
 
   addons = addonState({ home, readers, lib,
     label(rows) {

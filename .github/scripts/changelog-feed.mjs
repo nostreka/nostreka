@@ -116,7 +116,7 @@ export function parseChangelogDays(html) {
 
 // What Tet needs to know about a change: where it has to be installed and which part of the home has to be on.
 const APPS = ["desktop", "web", "phone"];
-export const NEEDS = ["projects", "document-search", "library", "caretaker", "tasks", "backup"];
+export const NEEDS = ["projects", "document-search", "library", "caretaker", "daily-report", "tasks", "backup"];
 const plain = html => decodeHtmlEntities(html.replace(/<[^>]+>/g, " ")).replace(/\s+/g, " ").trim();
 
 export function parseChangelogEntries(html) {
